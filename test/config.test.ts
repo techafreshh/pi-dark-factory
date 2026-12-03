@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadRepoConfig, parseModelString, resolveModels } from "../src/config";
+import { loadRepoConfig, parseModelString, parseRepoConfig, resolveModels } from "../src/config";
 import type { RepoConfig } from "../src/types";
 
 const cfg = (models: any): RepoConfig => ({
@@ -10,7 +10,7 @@ const cfg = (models: any): RepoConfig => ({
   slug: "app",
   default_branch: "main",
   attempts: 3,
-  merge: { method: "squash", required_checks: [], delete_branch: true },
+  merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
   models,
   timeouts: { stage_minutes: 30, checks_minutes: 30, readiness_seconds: 120, probe_ms: 10000 },
   scenario: { ports: [] },
@@ -99,6 +99,18 @@ describe("resolveModels", () => {
     expect(() =>
       resolveModels(cfg({ default: { provider: "a", model: "m" }, plan: "river/x:low" as any }), "plan")
     ).toThrow(/must be an object/);
+  });
+});
+
+describe("merge.ci_grace_seconds", () => {
+  const raw = (merge: any) => ({ repo: "acme/app", models: { default: { provider: "zai", model: "glm" } }, merge });
+  test("defaults to 600s (the old hard-coded 240s was too short for the Actions queue)", () => {
+    expect(parseRepoConfig(raw({}), "test").merge.ci_grace_seconds).toBe(600);
+  });
+  test("accepts a per-repo override and rejects junk at write time", () => {
+    expect(parseRepoConfig(raw({ ci_grace_seconds: 1200 }), "test").merge.ci_grace_seconds).toBe(1200);
+    for (const bad of [-1, 1.5, 3601, "600"])
+      expect(() => parseRepoConfig(raw({ ci_grace_seconds: bad }), "test")).toThrow(/ci_grace_seconds/);
   });
 });
 

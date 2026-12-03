@@ -158,7 +158,9 @@ export async function runVerify(
 
   // 2. CI gate
   if (opts.pr !== null) {
-    const ci = await waitChecks(gh, opts.pr, cfg.merge.required_checks, cfg.timeouts.checks_minutes * 60_000);
+    const ci = await waitChecks(gh, opts.pr, cfg.merge.required_checks, cfg.timeouts.checks_minutes * 60_000, {
+      graceMs: cfg.merge.ci_grace_seconds * 1000,
+    });
     if (!ci.pass) failures.push({ gate: "ci", detail: ci.detail });
   }
 

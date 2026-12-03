@@ -41,6 +41,21 @@ function checkRunState(status: unknown, conclusion: unknown): string {
   return "FAILURE";
 }
 
+/**
+ * `gh api repos/<repo>/actions/workflows` returns
+ * `{total_count, workflows: [{id, name, path, state, ...}]}` (recorded
+ * 2026-12-03 from scrapline). `total_count` includes disabled workflows, and
+ * a disabled workflow never produces a check-run — counting it as CI would
+ * fail every lap against a repo whose only workflows are off. Only
+ * `state: "active"` workflows can gate a merge. A malformed answer throws so
+ * the CI gate fails closed instead of reading it as "no CI".
+ */
+export function activeWorkflowCount(raw: unknown): number {
+  const workflows = (raw as any)?.workflows;
+  if (!Array.isArray(workflows)) throw new Error("malformed workflow list");
+  return workflows.filter((w: any) => w && w.state === "active").length;
+}
+
 const CHECK_FAILED = /FAIL|ERROR|CANCEL/i;
 const CHECK_PENDING = /PENDING|QUEUED|IN_PROGRESS|EXPECTED|ACTION_REQUIRED|WAITING/i;
 
@@ -64,6 +79,11 @@ export interface GhApi {
   prCreate(head: string, base: string, title: string, body: string): Promise<number>;
   prClose(n: number): Promise<void>;
   prChecks(n: number): Promise<CheckState[]>;
+  /** how many ACTIVE Actions workflows the repo has (disabled workflows never
+   *  produce a check-run) — the autodetect CI gate's evidence that "no checks
+   *  reported" is a CI-configured repo that has not reported, not a repo with
+   *  no CI */
+  workflowCount(): Promise<number>;
   prHeadSha(n: number): Promise<string | null>;
   prMerge(n: number, method: "squash" | "merge" | "rebase", deleteBranch: boolean, matchHeadCommit?: string): Promise<void>;
   /** the gh token's own login, or null when it cannot be read */
@@ -238,6 +258,20 @@ export class Gh implements GhApi {
     return checkStates(raw.statusCheckRollup);
   }
 
+  /** deliberately uncached on the Gh instance: waitChecks asks once per wait
+   *  (the repo-level answer cannot change mid-PR), and a failed read must be
+   *  retried rather than pinned for the life of a long-lived client */
+  async workflowCount(): Promise<number> {
+    const res = await sh(["gh", "api", `repos/${this.repo}/actions/workflows`]);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(shOk(res, "gh api actions/workflows"));
+    } catch (e) {
+      throw new Error(`could not parse workflow list: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return activeWorkflowCount(raw);
+  }
+
   /** The PR's head commit sha — the provenance anchor: what verify probed and
    *  what merge must still see (a moved head between the two is a refused merge). */
   async prHeadSha(n: number): Promise<string | null> {
@@ -297,33 +331,68 @@ export async function repoVisibility(repo: string): Promise<string | null> {
  * CI gate: poll the PR's checks until every required check is present and
  * non-PENDING. Any required FAILURE fails fast. A required check that never
  * reports or never settles fails after the timeout — fail closed.
+ *
+ * `["*"]` is the autodetect form: everything the PR reports must pass. A repo
+ * with no ACTIVE Actions workflows stays ungated; a repo with active workflows
+ * is strict — if no check-run appears within `graceMs`
+ * (`merge.ci_grace_seconds`, default 10 min), the lap fails instead of
+ * merging. The grace is a reporting window, never a "no CI" conclusion for a
+ * repo that has CI: a queued workflow run attaches no check-run until a job
+ * starts, so an empty rollup is only trustworthy as "no CI" when the repo has
+ * no active workflows at all.
  */
 export const CI_AUTODETECT = "*";
-const CI_GRACE_MS = 240_000; // window for Actions to report at least one check before "no CI" is concluded
+/** how long a CI-configured repo gets to report its first check-run */
+export const CI_GRACE_DEFAULT_MS = 600_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function waitChecks(
   gh: GhApi,
   pr: number,
   required: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  opts: { graceMs?: number; pollMs?: number } = {}
 ): Promise<{ pass: boolean; detail: string }> {
   if (required.length === 0) return { pass: true, detail: "no required checks configured" };
   const auto = required.includes(CI_AUTODETECT);
   const names = required.filter((r) => r !== CI_AUTODETECT);
   const deadline = Date.now() + timeoutMs;
-  const grace = Date.now() + CI_GRACE_MS;
+  // the reporting window never outlives the overall check budget
+  const graceMs = Math.min(opts.graceMs ?? CI_GRACE_DEFAULT_MS, timeoutMs);
+  const pollMs = opts.pollMs ?? 15_000;
+  const grace = Date.now() + graceMs;
+  // fetched once per wait; a failed read is retried on the next poll
+  let workflowCount: number | null = null;
   for (;;) {
     const checks = await gh.prChecks(pr);
     if (auto) {
-      // ["*"]: whatever CI the product ships gates the merge — and a repo
-      // with no workflows stays ungated. The grace window absorbs Actions'
-      // startup lag (a fresh PR reports nothing for the first minute or so).
       if (checks.length === 0) {
+        if (workflowCount === null) {
+          try {
+            workflowCount = await gh.workflowCount();
+          } catch {
+            // an unreadable workflow list is not evidence of no CI; retry next poll
+          }
+        }
+        // a repo with no workflows genuinely has no CI to gate on
+        if (workflowCount === 0) return { pass: true, detail: "no CI workflows in the repo — nothing to gate on" };
         if (Date.now() < grace) {
-          await new Promise((r) => setTimeout(r, 15000));
+          await sleep(pollMs);
           continue;
         }
-        return { pass: true, detail: "no CI on the PR — nothing to gate on" };
+        const minutes = Math.max(1, Math.round(graceMs / 60_000));
+        if (workflowCount === null)
+          return {
+            pass: false,
+            detail: `CI is configured but its workflows could not be read within ${minutes}m — refusing to merge without CI`,
+          };
+        return {
+          pass: false,
+          detail:
+            `CI is configured (${workflowCount} active workflow${workflowCount === 1 ? "" : "s"}) but no checks were reported within ${minutes}m — ` +
+            `refusing to merge without CI (make a workflow run on pull_request, or set merge.required_checks to [] to disable the CI gate)`,
+        };
       }
       const failed = checks.filter((c) => CHECK_FAILED.test(c.state));
       if (failed.length > 0) {
@@ -337,7 +406,7 @@ export async function waitChecks(
           detail: `CI checks never settled within ${Math.round(timeoutMs / 60000)}m: ${checks.filter((c) => !done.includes(c)).map((c) => c.name).join(", ")}`,
         };
       }
-      await new Promise((r) => setTimeout(r, 15000));
+      await sleep(pollMs);
       continue;
     }
     // one name can carry several runs (the rollup listed three "VS Code PR
@@ -363,6 +432,6 @@ export async function waitChecks(
         detail: `required checks not green within ${Math.round(timeoutMs / 60000)}m — ${why}`,
       };
     }
-    await new Promise((r) => setTimeout(r, 15000));
+    await sleep(pollMs);
   }
 }

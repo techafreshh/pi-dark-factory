@@ -3,7 +3,11 @@ import { MACHINE_MODES, SECURITY_SEVERITIES, isMachineMode, type ModelEntry, typ
 
 const DEFAULTS = {
   attempts: 3,
-  merge: { method: "squash" as const, required_checks: [] as string[], delete_branch: true },
+  // ci_grace_seconds: the reporting window for ["*"] on a repo that has
+  // ACTIVE workflows. 10 min absorbs a slow Actions runner queue; a repo with
+  // no active workflows is not gated at all, so this costs CI-less repos
+  // nothing.
+  merge: { method: "squash" as const, required_checks: [] as string[], ci_grace_seconds: 600, delete_branch: true },
   timeouts: { stage_minutes: 60, checks_minutes: 30, readiness_seconds: 120, probe_ms: 10000 },
   // default ON (2026-11-03): the settled fleet policy is auto-filing, and a
   // false default made every fresh onboard silently miss it — the flag had to
@@ -206,6 +210,13 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
       instavm: { ...DEFAULTS.env.instavm!, ...(raw.env?.instavm ?? {}) },
     },
   };
+  // the CI reporting window is a whole number of seconds; a typo'd negative
+  // or 10e9 turns a stalled workflow into either an instant fail or a day-long
+  // hang, so reject it at write time like the other numeric knobs
+  if (!Number.isInteger(cfg.merge.ci_grace_seconds) || cfg.merge.ci_grace_seconds < 0 || cfg.merge.ci_grace_seconds > 3600)
+    throw new Error(
+      `config merge.ci_grace_seconds must be a whole number of seconds from 0 to 3600 (got ${JSON.stringify(cfg.merge.ci_grace_seconds)})`
+    );
   if (cfg.env.mode === "boxd" && !cfg.env.boxd?.repo_dir)
     throw new Error(`config env.mode "boxd" requires env.boxd.repo_dir (the in-machine clone path)`);
   if (cfg.env.mode === "daytona" && !cfg.env.daytona?.repo_dir)
