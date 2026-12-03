@@ -258,12 +258,10 @@ export class Gh implements GhApi {
     return checkStates(raw.statusCheckRollup);
   }
 
-  /** cached after the first successful read; a failed read is not cached, so
-   *  the CI gate's poll retries it instead of failing on one blip */
-  private workflowCountCache: number | null = null;
-
+  /** deliberately uncached on the Gh instance: waitChecks asks once per wait
+   *  (the repo-level answer cannot change mid-PR), and a failed read must be
+   *  retried rather than pinned for the life of a long-lived client */
   async workflowCount(): Promise<number> {
-    if (this.workflowCountCache !== null) return this.workflowCountCache;
     const res = await sh(["gh", "api", `repos/${this.repo}/actions/workflows`]);
     let raw: unknown;
     try {
@@ -271,9 +269,7 @@ export class Gh implements GhApi {
     } catch (e) {
       throw new Error(`could not parse workflow list: ${e instanceof Error ? e.message : String(e)}`);
     }
-    const n = activeWorkflowCount(raw);
-    this.workflowCountCache = n;
-    return n;
+    return activeWorkflowCount(raw);
   }
 
   /** The PR's head commit sha — the provenance anchor: what verify probed and
