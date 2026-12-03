@@ -946,10 +946,10 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
         repoReceipt(cfg.slug, stateDir, `post-merge regression pass errored (chain unaffected): ${e instanceof Error ? e.message : e}`);
       }
     }
-    // acceptance extras (docs/acceptance.md): the penthera security scan and
-    // the authored e2e suite against merged main — every mode, report-only,
-    // each step individually caught (the chain always moves on)
-    if (cfg.acceptance?.security || cfg.acceptance?.e2e) {
+    // acceptance extras (docs/acceptance.md): the penthera security scan of
+    // merged main — every mode, report-only, individually caught (the chain
+    // always moves on). The e2e suite is a verify-stage gate, not post-merge.
+    if (cfg.acceptance?.security) {
       try {
         const extra = await runPostMergeExtras(cfg, deps.gh, { stateDir, pr, openMachineFor: (c, log) => openLapMachineFor(c, 0, log, 0, stateDir) });
         if (extra) repoReceipt(cfg.slug, stateDir, `post-merge extras: ${extra}`);
@@ -1166,9 +1166,9 @@ async function landViaQueue(a: {
   set("merging");
   await deps.gh.prMerge(pr, cfg.merge.method, cfg.merge.delete_branch, anchor);
   set("merged");
-  // acceptance extras ride every landing path (docs/acceptance.md) — the
+  // the security scan rides every landing path (docs/acceptance.md) — the
   // queue holds its turn through re-verify, so main is fresh here too
-  if (cfg.acceptance?.security || cfg.acceptance?.e2e) {
+  if (cfg.acceptance?.security) {
     try {
       const extra = await runPostMergeExtras(cfg, deps.gh, { stateDir, pr, openMachineFor: (c, log) => openLapMachineFor(c, 0, log, 0, stateDir) });
       if (extra) repoReceipt(cfg.slug, stateDir, `post-merge extras: ${extra}`);
