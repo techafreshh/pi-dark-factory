@@ -33,7 +33,7 @@ const cfg: RepoConfig = {
   slug: "app",
   default_branch: "main",
   attempts: 3,
-  merge: { method: "squash", required_checks: [], delete_branch: true },
+  merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
   models: { default: { provider: "x", model: "y" } },
   timeouts: { stage_minutes: 30, checks_minutes: 30, readiness_seconds: 10, probe_ms: 1000 },
   scenario: { ports: [] },

@@ -63,6 +63,9 @@ class FakeGh implements GhApi {
   prChecks(n: number): Promise<CheckState[]> {
     return Promise.resolve([{ name: "test", state: "SUCCESS" }]);
   }
+  workflowCount(): Promise<number> {
+    return Promise.resolve(0);
+  }
   prMerge(n: number, method: "squash" | "merge" | "rebase", deleteBranch: boolean): Promise<void> {
     return Promise.resolve();
   }
@@ -80,7 +83,7 @@ const cfg: RepoConfig = {
   slug: "app",
   default_branch: "main",
   attempts: 3,
-  merge: { method: "squash", required_checks: [], delete_branch: true },
+  merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
   models: { default: { provider: "x", model: "y" } },
   timeouts: { stage_minutes: 30, checks_minutes: 30, readiness_seconds: 120, probe_ms: 10000 },
   scenario: { ports: [] },

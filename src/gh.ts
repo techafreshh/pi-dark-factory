@@ -64,6 +64,10 @@ export interface GhApi {
   prCreate(head: string, base: string, title: string, body: string): Promise<number>;
   prClose(n: number): Promise<void>;
   prChecks(n: number): Promise<CheckState[]>;
+  /** how many Actions workflows the repo has (including disabled ones) —
+   *  the autodetect CI gate's evidence that "no checks reported" is a
+   *  CI-configured repo that has not reported, not a repo with no CI */
+  workflowCount(): Promise<number>;
   prHeadSha(n: number): Promise<string | null>;
   prMerge(n: number, method: "squash" | "merge" | "rebase", deleteBranch: boolean, matchHeadCommit?: string): Promise<void>;
   /** the gh token's own login, or null when it cannot be read */
@@ -238,6 +242,19 @@ export class Gh implements GhApi {
     return checkStates(raw.statusCheckRollup);
   }
 
+  /** cached after the first successful read; a failed read is not cached, so
+   *  the CI gate's poll retries it instead of failing on one blip */
+  private workflowCountCache: number | null = null;
+
+  async workflowCount(): Promise<number> {
+    if (this.workflowCountCache !== null) return this.workflowCountCache;
+    const res = await sh(["gh", "api", `repos/${this.repo}/actions/workflows`, "--jq", ".total_count"]);
+    const n = Number(shOk(res, "gh api actions/workflows").trim());
+    if (!Number.isFinite(n) || n < 0) throw new Error(`could not parse workflow count: ${res.stdout.slice(0, 200)}`);
+    this.workflowCountCache = n;
+    return n;
+  }
+
   /** The PR's head commit sha — the provenance anchor: what verify probed and
    *  what merge must still see (a moved head between the two is a refused merge). */
   async prHeadSha(n: number): Promise<string | null> {
@@ -297,33 +314,67 @@ export async function repoVisibility(repo: string): Promise<string | null> {
  * CI gate: poll the PR's checks until every required check is present and
  * non-PENDING. Any required FAILURE fails fast. A required check that never
  * reports or never settles fails after the timeout — fail closed.
+ *
+ * `["*"]` is the autodetect form: everything the PR reports must pass. A repo
+ * with no Actions workflows stays ungated; a repo WITH workflows is strict —
+ * if no check-run appears within `graceMs` (`merge.ci_grace_seconds`, default
+ * 10 min), the lap fails instead of merging. The grace is a reporting window,
+ * never a "no CI" conclusion for a repo that has CI: a queued workflow run
+ * attaches no check-run until a job starts, so an empty rollup is only
+ * trustworthy as "no CI" when the repo has no workflows at all.
  */
 export const CI_AUTODETECT = "*";
-const CI_GRACE_MS = 240_000; // window for Actions to report at least one check before "no CI" is concluded
+/** how long a CI-configured repo gets to report its first check-run */
+export const CI_GRACE_DEFAULT_MS = 600_000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function waitChecks(
   gh: GhApi,
   pr: number,
   required: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  opts: { graceMs?: number; pollMs?: number } = {}
 ): Promise<{ pass: boolean; detail: string }> {
   if (required.length === 0) return { pass: true, detail: "no required checks configured" };
   const auto = required.includes(CI_AUTODETECT);
   const names = required.filter((r) => r !== CI_AUTODETECT);
   const deadline = Date.now() + timeoutMs;
-  const grace = Date.now() + CI_GRACE_MS;
+  // the reporting window never outlives the overall check budget
+  const graceMs = Math.min(opts.graceMs ?? CI_GRACE_DEFAULT_MS, timeoutMs);
+  const pollMs = opts.pollMs ?? 15_000;
+  const grace = Date.now() + graceMs;
+  // fetched once per wait; a failed read is retried on the next poll
+  let workflowCount: number | null = null;
   for (;;) {
     const checks = await gh.prChecks(pr);
     if (auto) {
-      // ["*"]: whatever CI the product ships gates the merge — and a repo
-      // with no workflows stays ungated. The grace window absorbs Actions'
-      // startup lag (a fresh PR reports nothing for the first minute or so).
       if (checks.length === 0) {
+        if (workflowCount === null) {
+          try {
+            workflowCount = await gh.workflowCount();
+          } catch {
+            // an unreadable workflow list is not evidence of no CI; retry next poll
+          }
+        }
+        // a repo with no workflows genuinely has no CI to gate on
+        if (workflowCount === 0) return { pass: true, detail: "no CI workflows in the repo — nothing to gate on" };
         if (Date.now() < grace) {
-          await new Promise((r) => setTimeout(r, 15000));
+          await sleep(pollMs);
           continue;
         }
-        return { pass: true, detail: "no CI on the PR — nothing to gate on" };
+        const minutes = Math.max(1, Math.round(graceMs / 60_000));
+        if (workflowCount === null)
+          return {
+            pass: false,
+            detail: `CI is configured but its workflows could not be read within ${minutes}m — refusing to merge without CI`,
+          };
+        return {
+          pass: false,
+          detail:
+            `CI is configured (${workflowCount} workflow${workflowCount === 1 ? "" : "s"}) but no checks were reported within ${minutes}m — ` +
+            `refusing to merge without CI (set merge.required_checks to [] to disable the CI gate)`,
+        };
       }
       const failed = checks.filter((c) => CHECK_FAILED.test(c.state));
       if (failed.length > 0) {
@@ -337,7 +388,7 @@ export async function waitChecks(
           detail: `CI checks never settled within ${Math.round(timeoutMs / 60000)}m: ${checks.filter((c) => !done.includes(c)).map((c) => c.name).join(", ")}`,
         };
       }
-      await new Promise((r) => setTimeout(r, 15000));
+      await sleep(pollMs);
       continue;
     }
     // one name can carry several runs (the rollup listed three "VS Code PR
@@ -363,6 +414,6 @@ export async function waitChecks(
         detail: `required checks not green within ${Math.round(timeoutMs / 60000)}m — ${why}`,
       };
     }
-    await new Promise((r) => setTimeout(r, 15000));
+    await sleep(pollMs);
   }
 }

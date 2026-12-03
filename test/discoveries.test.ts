@@ -41,6 +41,7 @@ function stubGh(opts: { openTitles?: string[] } = {}) {
     prCreate: () => Promise.resolve(0),
     prClose: () => Promise.resolve(),
     prChecks: () => Promise.resolve([]),
+    workflowCount: () => Promise.resolve(0),
     prHeadSha: () => Promise.resolve(null),
     prMerge: () => Promise.resolve(),
     viewerLogin: () => Promise.resolve("factory-bot"),

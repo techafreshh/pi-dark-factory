@@ -86,6 +86,9 @@ class FakeGh implements GhApi {
   prChecks(n: number): Promise<CheckState[]> {
     return Promise.resolve([]);
   }
+  workflowCount(): Promise<number> {
+    return Promise.resolve(0);
+  }
   // merges anchor on the head sha verify read (TOCTOU guard): no sha, no merge
   prHeadSha(n: number): Promise<string | null> {
     return Promise.resolve("f".repeat(40));
@@ -145,7 +148,7 @@ function makeWorld(opts: { attempts?: number } = {}): World {
     default_branch: "main",
     origin_url: origin,
     attempts: opts.attempts ?? 3,
-    merge: { method: "squash", required_checks: [], delete_branch: true },
+    merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
     models: { default: { provider: "x", model: "y" } },
     timeouts: { stage_minutes: 5, checks_minutes: 1, readiness_seconds: 10, probe_ms: 3000 },
     scenario: { ports: [] },

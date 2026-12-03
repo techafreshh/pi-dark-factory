@@ -32,7 +32,14 @@ export interface RepoConfig {
   attempts: number;
   merge: {
     method: "squash" | "merge" | "rebase";
+    /** names of GitHub checks that must pass before merge; ["*"] autodetects
+     *  and is strict: a repo with no workflows is ungated, but a repo with
+     *  workflows that reports no checks within ci_grace_seconds fails the lap
+     *  (no silent "no CI" merge); [] disables the CI gate entirely */
     required_checks: string[];
+    /** how long a CI-configured repo gets to report its first check-run
+     *  before the lap fails (default 600 = 10 min) */
+    ci_grace_seconds: number;
     delete_branch: boolean;
   };
   models: {

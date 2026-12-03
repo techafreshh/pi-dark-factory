@@ -97,6 +97,9 @@ export class FakeGh implements GhApi {
   prChecks(): Promise<CheckState[]> {
     return Promise.resolve([]);
   }
+  workflowCount(): Promise<number> {
+    return Promise.resolve(0);
+  }
   prHeadSha(n: number): Promise<string | null> {
     if (this.heads[n]) return Promise.resolve(this.heads[n]);
     // like GitHub: the PR head is the branch tip on the remote right now
@@ -156,7 +159,7 @@ export function makeMachineWorld(opts: { mode?: "instabox" | "boxd"; attempts?: 
     default_branch: "main",
     origin_url: origin,
     attempts: opts.attempts ?? 3,
-    merge: { method: "squash", required_checks: [], delete_branch: true },
+    merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
     models: { default: { provider: "x", model: "y" } },
     timeouts: { stage_minutes: 5, checks_minutes: 1, readiness_seconds: 10, probe_ms: 3000 },
     scenario: { ports: [] },

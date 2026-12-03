@@ -15,7 +15,7 @@ function cfg(over: any = {}): RepoConfig {
     slug: "r",
     default_branch: "main",
     attempts: 3,
-    merge: { method: "squash", required_checks: [], delete_branch: true },
+    merge: { method: "squash", required_checks: [], ci_grace_seconds: 600, delete_branch: true },
     models: { default: { provider: "p", model: "m" } },
     timeouts: { stage_minutes: 10, checks_minutes: 10, readiness_seconds: 60, probe_ms: 1000 },
     scenario: { ports: [] },
