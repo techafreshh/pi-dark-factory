@@ -152,7 +152,7 @@ docs/                deep dives (below)
 | doc | contents |
 |---|---|
 | [Design decisions](docs/design-decisions.md) | every failure class of the previous engine, answered structurally |
-| [Lap lifecycle](docs/lap-lifecycle.md) | the six stages of one lap, in detail |
+| [Lap lifecycle](docs/lap-lifecycle.md) | the six steps of one lap, in detail |
 | [Execution modes](docs/execution-modes.md) | host · compose · instabox · boxd · daytona · e2b · instavm (where the work runs) |
 | [Docker install](docs/docker.md) | the factory on your own computer: Compose stack, auth, limits, updating |
 | [Operations](docs/operations.md) | guided install, remote clients, commands, state layout, models, safe deploys |
