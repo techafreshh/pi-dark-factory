@@ -31,10 +31,9 @@ import type { RepoConfig } from "./types";
  *  supplies it (its injected test factory wins; else the per-mode dispatch). */
 export type OpenMachineFor = (cfg: RepoConfig, log: (m: string) => void) => LapMachineLike;
 
-/** Everything that runs after a merge: penthera (every mode — it is a
- *  static host-side scan) and the e2e suite (host/compose host-side,
- *  machine modes on a short-lived acceptance machine). Every step is
- *  individually try/caught: a hook failure is a receipt, never a lap error. */
+/** Everything that runs after a merge: the penthera security scan (every
+ *  mode — it is a static host-side scan). Every step is individually
+ *  try/caught: a hook failure is a receipt, never a lap error. */
 export async function runPostMergeExtras(
   cfg: RepoConfig,
   gh: GhApi,

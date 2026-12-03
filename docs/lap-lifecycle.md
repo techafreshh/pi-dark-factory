@@ -1,7 +1,10 @@
 # Lap lifecycle
 
-Each repo works its claimable issues one lap at a time, oldest first, through six stages. The plan, implement and review stages are model calls; every gate between
-stages is deterministic.
+Each repo works its claimable issues one lap at a time, oldest first, through six steps:
+**intake**, **plan**, **implement**, **verify**, **review** and **merge**. Plan, implement and
+review are model-call stages; intake, verify and merge are deterministic, and every gate
+between them passes on git truth, GitHub checks or black-box probes — never an agent's
+self-report.
 
 A merge (or a block) re-intakes at once, so one tick chains up to 6 laps per repo inside a
 12-minute budget (`PDF_CHAIN_BUDGET_MS`), re-syncing the source checkout to main before each
