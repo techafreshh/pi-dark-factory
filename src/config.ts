@@ -3,9 +3,10 @@ import { MACHINE_MODES, SECURITY_SEVERITIES, isMachineMode, type ModelEntry, typ
 
 const DEFAULTS = {
   attempts: 3,
-  // ci_grace_seconds: the reporting window for ["*"] on a repo that HAS
-  // workflows. 10 min absorbs a slow Actions runner queue; a repo with no
-  // workflows is not gated at all, so this costs CI-less repos nothing.
+  // ci_grace_seconds: the reporting window for ["*"] on a repo that has
+  // ACTIVE workflows. 10 min absorbs a slow Actions runner queue; a repo with
+  // no active workflows is not gated at all, so this costs CI-less repos
+  // nothing.
   merge: { method: "squash" as const, required_checks: [] as string[], ci_grace_seconds: 600, delete_branch: true },
   timeouts: { stage_minutes: 60, checks_minutes: 30, readiness_seconds: 120, probe_ms: 10000 },
   // default ON (2026-11-03): the settled fleet policy is auto-filing, and a

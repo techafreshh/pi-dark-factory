@@ -23,6 +23,8 @@ class FakeGh implements GhApi {
   labelsAdded: Record<number, string[]> = {};
   nextPr = 101;
   merged: number[] = [];
+  /** active Actions workflows reported by the repo (the ["*"] gate's evidence) */
+  workflows = 0;
 
   issueList(state: "open" | "all", limit?: number): Promise<IssueLite[]> {
     return Promise.resolve(
@@ -87,7 +89,7 @@ class FakeGh implements GhApi {
     return Promise.resolve([]);
   }
   workflowCount(): Promise<number> {
-    return Promise.resolve(0);
+    return Promise.resolve(this.workflows);
   }
   // merges anchor on the head sha verify read (TOCTOU guard): no sha, no merge
   prHeadSha(n: number): Promise<string | null> {
@@ -253,6 +255,23 @@ describe("tickRepo (real git, fake GitHub, fake Pi stages)", () => {
     expect(comment).toContain("no commits ahead of base");
     // blocked rows are terminal — a fresh intake finds nothing claimable
     expect((await import("../src/stages/intake")).pickClaimable(w.cfg, w.ledger, w.gh).then((p) => p.issue)).resolves.toBeNull();
+  }, 60000);
+
+  test("CI fail-closed: a workflow-bearing repo with no reported checks blocks instead of merging", async () => {
+    const w = makeWorld({ attempts: 1 });
+    w.cfg.merge.required_checks = ["*"];
+    w.cfg.merge.ci_grace_seconds = 0; // pins the config→waitChecks wiring without a real wait
+    w.gh.workflows = 1;
+    const outcome = await tickRepo(w.cfg, w.stateDir, {
+      ledger: w.ledger,
+      gh: w.gh,
+      callStage: makeCallStage(w),
+    });
+    expect(outcome).toBe("blocked");
+    expect(w.gh.merged).toEqual([]);
+    const row = w.ledger.getIssue(w.cfg.repo, 1)!;
+    expect(row.state).toBe("blocked");
+    expect(row.last_error).toContain("no checks were reported");
   }, 60000);
 
   test("failed stages record their usage tokens — the diagnosis blind spot (P0-5)", async () => {

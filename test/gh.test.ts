@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { authorLogin, labelNames, parseRepoVisibility, waitChecks } from "../src/gh";
+import { activeWorkflowCount, authorLogin, labelNames, parseRepoVisibility, waitChecks } from "../src/gh";
 import type { CheckState, GhApi } from "../src/gh";
 
 describe("authorLogin (gh boundary normalization)", () => {
@@ -50,6 +50,27 @@ const gateGh = (checks: CheckState[], workflows: number | (() => Promise<number>
     prChecks: async () => checks,
     workflowCount: typeof workflows === "function" ? workflows : async () => workflows,
   }) as unknown as GhApi;
+
+describe("activeWorkflowCount (CI evidence)", () => {
+  test("counts only active workflows — disabled ones can never produce a check-run", () => {
+    // the wire shape is `gh api repos/<repo>/actions/workflows` (recorded
+    // 2026-12-03 from scrapline): a workflows array with per-entry state
+    const raw = {
+      total_count: 2,
+      workflows: [
+        { id: 415002176, name: "ci", path: ".github/workflows/ci.yml", state: "active" },
+        { id: 415002177, name: "old", path: ".github/workflows/old.yml", state: "disabled_manually" },
+      ],
+    };
+    expect(activeWorkflowCount(raw)).toBe(1);
+    expect(activeWorkflowCount({ total_count: 0, workflows: [] })).toBe(0);
+  });
+
+  test("a malformed answer throws so the gate fails closed", () => {
+    expect(() => activeWorkflowCount({ total_count: 1 })).toThrow(/malformed workflow list/);
+    expect(() => activeWorkflowCount(null)).toThrow(/malformed workflow list/);
+  });
+});
 
 describe("waitChecks (CI gate)", () => {
   test("required_checks [] disables the gate", async () => {
