@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { activeWorkflowCount, authorLogin, labelNames, parseRepoVisibility, waitChecks } from "../src/gh";
+import { authorLogin, labelNames, parseRepoVisibility, sumWorkflowCounts, waitChecks } from "../src/gh";
 import type { CheckState, GhApi } from "../src/gh";
 
 describe("authorLogin (gh boundary normalization)", () => {
@@ -51,24 +51,18 @@ const gateGh = (checks: CheckState[], workflows: number | (() => Promise<number>
     workflowCount: typeof workflows === "function" ? workflows : async () => workflows,
   }) as unknown as GhApi;
 
-describe("activeWorkflowCount (CI evidence)", () => {
-  test("counts only active workflows — disabled ones can never produce a check-run", () => {
-    // the wire shape is `gh api repos/<repo>/actions/workflows` (recorded
-    // 2026-12-03 from scrapline): a workflows array with per-entry state
-    const raw = {
-      total_count: 2,
-      workflows: [
-        { id: 415002176, name: "ci", path: ".github/workflows/ci.yml", state: "active" },
-        { id: 415002177, name: "old", path: ".github/workflows/old.yml", state: "disabled_manually" },
-      ],
-    };
-    expect(activeWorkflowCount(raw)).toBe(1);
-    expect(activeWorkflowCount({ total_count: 0, workflows: [] })).toBe(0);
+describe("sumWorkflowCounts (CI evidence)", () => {
+  test("sums the per-page active counts from gh api --paginate --jq", () => {
+    // recorded 2026-12-03 with per_page=1 on decision-cortex (4 workflows):
+    // gh prints one count per page, one per line
+    expect(sumWorkflowCounts("1\n1\n1\n1\n")).toBe(4);
+    expect(sumWorkflowCounts("0\n")).toBe(0);
+    expect(sumWorkflowCounts("")).toBe(0);
   });
 
-  test("a malformed answer throws so the gate fails closed", () => {
-    expect(() => activeWorkflowCount({ total_count: 1 })).toThrow(/malformed workflow list/);
-    expect(() => activeWorkflowCount(null)).toThrow(/malformed workflow list/);
+  test("a malformed line throws so the gate fails closed", () => {
+    expect(() => sumWorkflowCounts("1\nnope\n")).toThrow(/malformed workflow count/);
+    expect(() => sumWorkflowCounts("-1\n")).toThrow(/malformed workflow count/);
   });
 });
 

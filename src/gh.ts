@@ -42,18 +42,24 @@ function checkRunState(status: unknown, conclusion: unknown): string {
 }
 
 /**
- * `gh api repos/<repo>/actions/workflows` returns
- * `{total_count, workflows: [{id, name, path, state, ...}]}` (recorded
- * 2026-12-03 from scrapline). `total_count` includes disabled workflows, and
- * a disabled workflow never produces a check-run — counting it as CI would
- * fail every lap against a repo whose only workflows are off. Only
- * `state: "active"` workflows can gate a merge. A malformed answer throws so
- * the CI gate fails closed instead of reading it as "no CI".
+ * `gh api --paginate .../actions/workflows --jq '[.workflows[] |
+ * select(.state == "active")] | length'` prints one count per page, one per
+ * line (recorded 2026-12-03: `1\n1\n1\n1\n` with per_page=1 on
+ * decision-cortex; `0\n` on a workflow-less repo). `total_count` is not used:
+ * it includes disabled workflows, and a disabled workflow never produces a
+ * check-run — counting it as CI would fail every lap against a repo whose only
+ * workflows are off. Sum the pages; a malformed line throws so the CI gate
+ * fails closed instead of reading it as "no CI".
  */
-export function activeWorkflowCount(raw: unknown): number {
-  const workflows = (raw as any)?.workflows;
-  if (!Array.isArray(workflows)) throw new Error("malformed workflow list");
-  return workflows.filter((w: any) => w && w.state === "active").length;
+export function sumWorkflowCounts(stdout: string): number {
+  const lines = stdout.trim().split("\n").filter((l) => l.trim() !== "");
+  let total = 0;
+  for (const line of lines) {
+    const n = Number(line.trim());
+    if (!Number.isInteger(n) || n < 0) throw new Error(`malformed workflow count: ${JSON.stringify(line)}`);
+    total += n;
+  }
+  return total;
 }
 
 const CHECK_FAILED = /FAIL|ERROR|CANCEL/i;
@@ -262,14 +268,11 @@ export class Gh implements GhApi {
    *  (the repo-level answer cannot change mid-PR), and a failed read must be
    *  retried rather than pinned for the life of a long-lived client */
   async workflowCount(): Promise<number> {
-    const res = await sh(["gh", "api", `repos/${this.repo}/actions/workflows`]);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(shOk(res, "gh api actions/workflows"));
-    } catch (e) {
-      throw new Error(`could not parse workflow list: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    return activeWorkflowCount(raw);
+    const res = await sh([
+      "gh", "api", "--paginate", `repos/${this.repo}/actions/workflows`,
+      "--jq", '[.workflows[] | select(.state == "active")] | length',
+    ]);
+    return sumWorkflowCounts(shOk(res, "gh api actions/workflows"));
   }
 
   /** The PR's head commit sha — the provenance anchor: what verify probed and
