@@ -217,7 +217,7 @@ describe("loadRepoConfig scheduling", () => {
     // defaults, so a spill target's absence is discovered at machine-create
     // time, loudly, instead of by a config gate that would need updating for
     // every new platform
-    for (const mode of ["instabox", "boxd", "daytona", "e2b", "instavm"]) {
+    for (const mode of ["instabox", "boxd", "daytona", "e2b", "instavm", "docker-cloud"]) {
       expect(load({ env: { mode }, scheduling: { spill_over: true } }).scheduling!.spill_over).toBe(true);
     }
     // the merged config still exposes the platform blocks for the operator to
@@ -226,5 +226,6 @@ describe("loadRepoConfig scheduling", () => {
     expect(cfg.env.daytona!.repo_dir).toBe("/home/daytona/repo");
     expect(cfg.env.e2b!.snapshot).toBe(""); // unset until baked, like instabox
     expect(cfg.env.instavm!.api_base).toBe("https://api.instavm.io");
+    expect(cfg.env.docker_cloud!.repo_dir).toBe("/home/agent/workspace/repo");
   });
 });

@@ -41,11 +41,11 @@ Commands:
   host-tools                          install/verify the host browser + scanner toolchain
   base list                           shared base aliases and their per-platform snapshots
   base bake --platform <p> --name <n> bake a shared DEV base on instabox | boxd | daytona |
-                                         e2b from the provider's richest stock image: node,
-                                         python, go, git, gh, bun, pi, Chromium + the e2e
-                                         toolchain and penthera; records it as
-                                         shared-base.platforms.<p>
-                                         [--seed <value>] [--seed-kind template|snapshot|image]
+                                         e2b | docker-cloud from the provider's richest
+                                         stock image: node, python, go, git, gh, bun, pi,
+                                         Chromium + the e2e toolchain and penthera; records
+                                         it as shared-base.platforms.<p>
+                                         [--seed <value>] [--seed-kind template|snapshot|image|kit]
                                          [--alias <alias>]
 
 Options:
@@ -286,7 +286,7 @@ async function main() {
         const platform = typeof flags.platform === "string" ? flags.platform : undefined;
         const name = typeof flags.name === "string" ? flags.name : undefined;
         if (!platform || !name)
-          throw new Error("base bake needs --platform <instabox|boxd|daytona|e2b> and --name <versioned-name>");
+          throw new Error("base bake needs --platform <instabox|boxd|daytona|e2b|docker-cloud> and --name <versioned-name>");
         const statusFile = typeof flags["status-file"] === "string" ? flags["status-file"] : undefined;
         const alias = typeof flags.alias === "string" ? flags.alias : undefined;
         const lockKey = `base-${platform}`;

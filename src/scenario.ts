@@ -396,7 +396,7 @@ export interface MachineScenarioTarget {
 const b64s = (s: string) => Buffer.from(s, "utf8").toString("base64");
 
 /**
- * Machine-mode scenario (instabox, boxd, daytona, e2b, instavm): setup, the
+ * Machine-mode scenario (instabox, boxd, daytona, e2b, instavm, docker-cloud): setup, the
  * foreground `start` server, readiness, probes and teardown ALL run inside
  * the machine over its exec/bash channel, against the machine's own
  * 127.0.0.1 — that is where the product and its dependencies live, and no

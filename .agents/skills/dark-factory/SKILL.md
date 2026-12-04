@@ -257,8 +257,8 @@ Decisions to walk with the user:
     `Depends on:` between them). Slicing a new PRD with it on adds a
     foundation-issue rule to the slicer, so set it **before** `backlog`.
   - `spill_over: true`: when the repo's own platform pool is full, a lap may
-    run on any other machine platform (instabox, boxd, daytona, e2b, instavm
-    — own mode first, then the rest in fleet order). A `shared-base` alias
+    run on any other machine platform (instabox, boxd, daytona, e2b, instavm,
+    docker-cloud — own mode first, then the rest in fleet order). A `shared-base` alias
     resolves per platform, so the dev base follows the spilled lap; run
     `scenario SLUG --test` on every platform you spill to anyway, because a
     repo may point at a literal snapshot whose toolchain differs.
@@ -338,8 +338,8 @@ To check status and body in one probe, use `curl -s -w '\n%{http_code}'`.
 - **`--test`** catches probes that assert something the product doesn't do,
   in minutes and for free. Use it before the first lap and after every fix.
   - instabox repos test in a throwaway machine.
-  - host, compose **and boxd/daytona/e2b/instavm** repos test in a worktree
-    on the VPS, so the product's code runs there.
+  - host, compose **and boxd/daytona/e2b/instavm/docker-cloud** repos test in
+    a worktree on the VPS, so the product's code runs there.
 - **`prove-gates`** exits 1 if no probe fails against the stub. Weak probes
   are listed in `survived[]` even when the verdict is `healthy`. It needs the
   repo idle.

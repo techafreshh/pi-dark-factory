@@ -80,6 +80,14 @@ export function startFactoryd(opts: FactorydOpts) {
           // parity with web_tools.key_set: doctor flags a half-provisioned
           // laptop-key rollout without shell access to the box
           laptop_key_set: !!process.env.DARK_FACTORY_LAPTOP_KEY,
+          // docker-cloud readiness without a shell: the SDK needs a Docker ID
+          // and a PAT with sandbox:use. No network call here — the doctor
+          // probes the API, /health only reports the configuration.
+          docker_cloud: {
+            configured: !!process.env.DOCKER_ID && !!process.env.DOCKER_PAT,
+            id_set: !!process.env.DOCKER_ID,
+            pat_set: !!process.env.DOCKER_PAT,
+          },
           // which snapshot `shared-base` resolves to right now — configs and
           // skills say the token and NEVER a version; this answer is the truth
           shared_base: readSharedBase(opts.stateDir),

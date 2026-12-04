@@ -11,8 +11,9 @@ Everything an operator touches day to day: the guided install, the remote client
 - One or more **LLM provider API keys** (the stages' fuel; per-stage models and fallbacks
   are configured per repo).
 - Optional: **Docker** on the VPS for compose-mode repos; an API key for a machine platform
-  (**InstaBox**, **boxd**, **Daytona**, **E2B** or **InstaVM**) for machine-mode repos; a
-  **DNS domain** if you want remote control over HTTPS.
+  (**InstaBox**, **boxd**, **Daytona**, **E2B** or **InstaVM**), or **Docker Cloud
+  Sandboxes** credentials (`DOCKER_ID` + `DOCKER_PAT` with `sandbox:use`, no host KVM), for
+  machine-mode repos; a **DNS domain** if you want remote control over HTTPS.
 
 ### The guided install (on the server)
 
@@ -29,7 +30,8 @@ install into an agent walk-through instead of a script:
 - one **decision batch up front** (factory user name; GitHub auth style; the model lineup
   per stage with thinking levels and fallback chains; pi packages/extensions; remote
   control + domain; optional ClinePass key router; container mode; a machine lane
-  (InstaBox, boxd, Daytona, E2B or InstaVM); a first smoke lap), then no more surprises;
+  (InstaBox, boxd, Daytona, E2B, InstaVM or Docker Cloud Sandboxes); a first smoke lap),
+  then no more surprises;
 - `DEPLOYMENT.md` executed **phase by phase with a verify after each** — factory user,
   runtimes, `gh` + provider auth, full `~/.pi` provisioning (custom `models.json`
   providers, packages, every `provider/model:thinking` string smoke-tested against the
@@ -119,9 +121,11 @@ bun src/foreman.ts host-tools                   # install/verify the host browse
   worktrees/<slug>/issue-<n>/ # the only place agents ever work (host + compose modes)
 ```
 
-Machine-mode lap machines (instabox, boxd, daytona, e2b, instavm) are remote: the only local trace of one is its stage
+Machine-mode lap machines (instabox, boxd, daytona, e2b, instavm, docker-cloud) are remote: the only local trace of one is its stage
 JSONLs in `issues/<n>/` — clones, sessions and the machine itself live and die on the
-platform's side.
+platform's side. Docker Cloud Sandboxes are the only machine lane that needs no host KVM
+(and therefore works in the Compose install); its credential is `DOCKER_ID` + `DOCKER_PAT`
+with the `sandbox:use` permission.
 
 A shared dev base (`foreman base bake`) is recorded under
 `base-snapshot.json` → `shared-base.platforms.<platform>`; repos say
@@ -203,6 +207,7 @@ inherit them:
 | `PDF_POOL_DAYTONA` | 5 | concurrent factory sandboxes on Daytona (Tier 1 org pool ≈ five 2-vCPU) |
 | `PDF_POOL_E2B` | 10 | concurrent factory sandboxes on E2B (Hobby plan cap) |
 | `PDF_POOL_INSTAVM` | 5 | concurrent factory VMs on InstaVM (Free plan cap) |
+| `PDF_POOL_DOCKER_CLOUD` | 5 | concurrent Docker Cloud Sandboxes (the account quota is 10; every sandbox is metered) |
 | `PDF_AGING_MINUTES` | 30 | a waiting request moves up one priority level per this many minutes |
 | `PDF_SLOT_WAIT_MS` | 840000 | how long a tick waits for a slot before it parks its request and exits |
 | `PDF_FLEET_DAILY_ATTEMPTS` | 0 (off) | implement attempts across every repo per UTC day |

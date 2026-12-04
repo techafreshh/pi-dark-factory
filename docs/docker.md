@@ -2,7 +2,7 @@
 
 The `docker/` directory runs the factory as a Docker Compose stack, so you need no VPS, no systemd and no Caddy. One image (Node 22, Bun, pi, gh, git, ssh) runs two services:
 
-- **`factoryd`**: the HTTP API and the built-in scheduler. Repos run in `host` mode inside this container, or on the cloud lanes (`instabox`, `boxd`, `daytona`, `e2b`, `instavm`).
+- **`factoryd`**: the HTTP API and the built-in scheduler. Repos run in `host` mode inside this container, or on the cloud lanes (`instabox`, `boxd`, `daytona`, `e2b`, `instavm`, `docker-cloud`). `docker-cloud` is the one machine lane that works from this container without host KVM — it needs only outbound HTTPS and `DOCKER_ID` / `DOCKER_PAT`.
 - **`dashboard`**: the read-only telemetry UI, from the same image.
 
 Both ports are published on `127.0.0.1` only. State lives in two named volumes, so it survives `docker compose down` and works the same on Linux, macOS (Apple Silicon included) and Windows.
@@ -85,6 +85,7 @@ The function is bash-only. On Windows PowerShell, install Node and use `npx @tec
 | `daytona` | yes | Needs `DAYTONA_API_KEY`. Tier 1/2 egress is allowlist-based (GitHub + AI providers whitelisted). |
 | `e2b` | yes | Needs `E2B_API_KEY`. Hobby caps sandboxes at 1 h continuous, 10 concurrent. |
 | `instavm` | yes | Needs `INSTAVM_API_KEY`. Young platform — run the gating smoke first. |
+| `docker-cloud` | yes | Needs `DOCKER_ID` + `DOCKER_PAT` (`sandbox:use`). The SDK is pure HTTPS; no KVM or Docker daemon. Bake the base once (`foreman base bake --platform docker-cloud`). |
 | `compose` | no | It needs a Docker daemon inside the container, which this image does not provide. Use the [systemd install](../DEPLOYMENT.md) for compose-mode repos. |
 
 Do not onboard the same repo on a Docker stack and on a VPS. Each factory has its own ledger, and they would claim the same issues.
@@ -115,7 +116,7 @@ Stopping the container ends running laps. There is no equivalent of the VPS unit
 The image has Node, Python, git and common build tools. A repo that needs more has two options:
 
 - Build extra packages into the image: `docker compose build --build-arg FACTORY_IMAGE_EXTRA="apt-get install -y golang" factoryd`, then `docker compose up -d`. The argument is a shell snippet run as root after `apt-get update`.
-- Run the repo in a cloud lane (`instabox`, `boxd`, `daytona`, `e2b` or `instavm`), which brings its own machine.
+- Run the repo in a cloud lane (`instabox`, `boxd`, `daytona`, `e2b`, `instavm` or `docker-cloud`), which brings its own machine.
 
 The per-repo `env.image` field belongs to compose mode and has no effect in host mode.
 

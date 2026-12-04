@@ -11,6 +11,7 @@ import { openBoxdLapMachine } from "./machine-boxd";
 import { openDaytonaLapMachine } from "./machine-daytona";
 import { openE2bLapMachine } from "./machine-e2b";
 import { openInstavmLapMachine } from "./machine-instavm";
+import { openDockerCloudLapMachine } from "./machine-docker-cloud";
 import { acquireSlot, bindLease, configForPool, lanePools, releaseSlot, type SlotLease } from "./allocator";
 import { maybeDrainAcceptance, runPostMergeExtras } from "./postmerge";
 import { runParallel, type MergeQueue } from "./parallel";
@@ -45,6 +46,8 @@ export function openLapMachineFor(cfg: RepoConfig, issue: number, log: (m: strin
       return openE2bLapMachine(cfg, issue, log, lapId, stateDir);
     case "instavm":
       return openInstavmLapMachine(cfg, issue, log, lapId, stateDir);
+    case "docker-cloud":
+      return openDockerCloudLapMachine(cfg, issue, log, lapId, stateDir);
     default:
       return openLapMachine(cfg, issue, log, lapId, stateDir);
   }
@@ -364,7 +367,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     return f;
   };
   let lastError = "attempts exhausted";
-  // machine modes (instabox/boxd/daytona/e2b/instavm): one machine per lap,
+  // machine modes (instabox/boxd/daytona/e2b/instavm/docker-cloud): one machine per lap,
   // created lazily by the first stage that needs it (plan, or implement when
   // a reclaimed lap reuses its saved plan) and kept across this lap's repair
   // rounds; the finally below destroys it however the lap ends (a reclaimed

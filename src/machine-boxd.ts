@@ -90,7 +90,7 @@ export function parseWrap(stdout: string, nonce: string): { rc: number; out: str
   return { rc: rcM ? Number(rcM[1]) : 125, out, err };
 }
 
-/** exported: every HTTP/SDK driver (daytona, e2b, instavm) races the same
+/** exported: every HTTP/SDK driver (daytona, e2b, instavm, docker-cloud) races the same
  *  hung-transport detector against its platform call */
 export const raceDeadline = <T,>(p: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((res, rej) => {
@@ -130,7 +130,7 @@ export async function boxdBash(
 /** The stage wire protocol over exec env instead of ssh stdin: the driver
  *  script is byte-identical, only its three `read` lines become assignments
  *  from exec env (base64 payload + "PDFENV " prefix ride env vars safely).
- *  Shared by every exec-transport driver (boxd, daytona, e2b; instavm embeds
+ *  Shared by every exec-transport driver (boxd, daytona, e2b, docker-cloud; instavm embeds
  *  the assignments in the script — its REST exec takes no env param). */
 export function stageScriptFor(): string {
   const body = STAGE_DRIVER.split("\n").filter((l) => !/^read -r L_(ENV|ARGS|PROMPT)/.test(l.trim())).join("\n");

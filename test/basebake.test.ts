@@ -29,9 +29,10 @@ afterEach(() => {
 });
 
 describe("base platforms and seeds", () => {
-  test("the four bakeable platforms exclude instavm (3 GiB snapshot build disk)", () => {
-    expect([...BASE_PLATFORMS]).toEqual(["instabox", "boxd", "daytona", "e2b"]);
+  test("the five bakeable platforms include docker-cloud and exclude instavm (3 GiB snapshot build disk)", () => {
+    expect([...BASE_PLATFORMS]).toEqual(["instabox", "boxd", "daytona", "e2b", "docker-cloud"]);
     expect(isBasePlatform("daytona")).toBe(true);
+    expect(isBasePlatform("docker-cloud")).toBe(true);
     expect(isBasePlatform("instavm")).toBe(false);
   });
 
@@ -40,12 +41,15 @@ describe("base platforms and seeds", () => {
     expect(BASE_SEEDS.boxd).toMatchObject({ kind: "image", value: "" });
     expect(BASE_SEEDS.daytona).toMatchObject({ kind: "snapshot", value: "daytona-medium" });
     expect(BASE_SEEDS.e2b).toMatchObject({ kind: "template", value: "base" });
+    expect(BASE_SEEDS["docker-cloud"]).toMatchObject({ kind: "kit", value: "shell" });
   });
 
   test("a platform only accepts seed kinds its API can boot", () => {
     expect(() => seedFor("instabox", { name: "x", seedKind: "image", seed: "ubuntu:24.04" })).toThrow(/cannot seed from a image/);
     expect(() => seedFor("e2b", { name: "x", seedKind: "snapshot", seed: "base" })).toThrow(/cannot seed from a snapshot/);
     expect(seedFor("daytona", { name: "x", seedKind: "image", seed: "node:22-bookworm" }).kind).toBe("image");
+    expect(seedFor("docker-cloud", { name: "x" })).toMatchObject({ kind: "kit", value: "shell" });
+    expect(() => seedFor("docker-cloud", { name: "x", seedKind: "image", seed: "ubuntu:24.04" })).toThrow(/cannot seed from a image/);
   });
 });
 

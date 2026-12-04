@@ -23,6 +23,12 @@ const BASE = [
  *  daemon/context selection (compose mode spawns `docker` with this env) */
 const PREFIXES = ["LC_", "XDG_", "NODE_", "SSL_CERT_", "DOCKER_"];
 
+/** Exceptions to the prefixes above: the DOCKER_ prefix is there for daemon
+ *  selection, not for the factory's Docker Cloud credential. Scenario
+ *  commands and host-mode stages run product code; they must not see the
+ *  PAT that can create billable sandboxes. */
+const DENY = new Set(["DOCKER_PAT"]);
+
 /** force-delivered to every stage regardless of a repo's pass_env, as the
  *  machine env file and compose -e flags already do: the web-grounding
  *  extension reads it, and pre-grounding pass_env lists never carried it */
@@ -38,7 +44,7 @@ export function agentEnv(
   const allow = new Set([...BASE, ...(opts.always === false ? [] : ALWAYS), ...passEnv]);
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {
-    if (v === undefined) continue;
+    if (v === undefined || DENY.has(k)) continue;
     if (allow.has(k) || PREFIXES.some((p) => k.startsWith(p))) out[k] = v;
   }
   return out;

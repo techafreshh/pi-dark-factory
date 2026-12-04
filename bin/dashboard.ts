@@ -222,7 +222,7 @@ async function factorydHealth(): Promise<any> {
 // ── machines (all five machine platforms), cached 30 s ──────────────────────
 
 const MACHINE_RE = /^pdf-(.+)-i(\d+)(?:-g(\d+))?$/;
-type MachineProvider = "instabox" | "boxd" | "daytona" | "e2b" | "instavm";
+type MachineProvider = "instabox" | "boxd" | "daytona" | "e2b" | "instavm" | "docker-cloud";
 interface MachineRow { provider: MachineProvider; name: string; state: string; slug: string | null; issue: number | null; created: string | null }
 interface MachinePool { provider: MachineProvider; configured: boolean; error: string | null; machines: MachineRow[] }
 
@@ -563,13 +563,14 @@ export function effectivePriority(base: string, requestedAtIso: string, nowMs: n
   return Math.min(2, (PRIORITY_LEVEL[base] ?? 1) + Math.floor(waitedMin / agingMin));
 }
 
-export const POOL_NAMES = ["instabox", "boxd", "daytona", "e2b", "instavm"] as const;
+export const POOL_NAMES = ["instabox", "boxd", "daytona", "e2b", "instavm", "docker-cloud"] as const;
 const poolCaps = () => ({
   instabox: Number(process.env.DASHBOARD_POOL_INSTABOX ?? process.env.PDF_POOL_INSTABOX ?? 5),
   boxd: Number(process.env.DASHBOARD_POOL_BOXD ?? process.env.PDF_POOL_BOXD ?? 10),
   daytona: Number(process.env.DASHBOARD_POOL_DAYTONA ?? process.env.PDF_POOL_DAYTONA ?? 5),
   e2b: Number(process.env.DASHBOARD_POOL_E2B ?? process.env.PDF_POOL_E2B ?? 10),
   instavm: Number(process.env.DASHBOARD_POOL_INSTAVM ?? process.env.PDF_POOL_INSTAVM ?? 5),
+  "docker-cloud": Number(process.env.DASHBOARD_POOL_DOCKER_CLOUD ?? process.env.PDF_POOL_DOCKER_CLOUD ?? 5),
 });
 
 /** The Scheduling page. Pure over the ledger + state dir; the server swaps in

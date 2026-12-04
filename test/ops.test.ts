@@ -458,6 +458,51 @@ describe("reapOrphanMachines (guarded janitor)", () => {
     const reaped = await reapOrphanMachines(empty, { getIssue: () => null } as any, () => {});
     expect(reaped).toBe(0);
   });
+
+  test("docker-cloud: live in_progress sandboxes survive, terminal/unknown/operator sandboxes are handled correctly", async () => {
+    const st = mkdtempSync(join(tmpdir(), "pdfcloud-"));
+    mkdirSync(join(st, "repos", "toy"), { recursive: true });
+    writeFileSync(
+      join(st, "repos", "toy", "config.json"),
+      JSON.stringify({
+        repo: "acme/toy",
+        slug: "toy",
+        default_branch: "main",
+        models: { default: { provider: "x", model: "y" } },
+        env: { mode: "docker-cloud", docker_cloud: { repo_dir: "/home/agent/workspace/repo", snapshot: "snap-1" } },
+      })
+    );
+    const deleted: string[] = [];
+    const mk = (displayName: string, repo?: string) => ({
+      displayName,
+      core: { labels: repo ? { repo } : {} },
+      delete: async () => {
+        deleted.push(displayName);
+        return {};
+      },
+      waitUntilDeleted: async () => {},
+    });
+    const sandboxes = [
+      mk("pdf-toy-i1", "acme/toy"),
+      mk("pdf-toy-i2-g7", "acme/toy"),
+      mk("pdf-toy-i3", "acme/toy"),
+      mk("pdf-gone-i9"),
+      mk("operator-owned"), // not a factory name — must never be touched
+    ];
+    const dockerCloudClient = { listSandboxes: async () => sandboxes, close: async () => {} };
+    const rows: Record<string, { state: string }> = {
+      "acme/toy#1": { state: "in_progress" },
+      "acme/toy#2": { state: "merged" },
+      "acme/toy#3": { state: "blocked" },
+    };
+    const ledger = { getIssue: (repo: string, n: number) => rows[`${repo}#${n}`] ?? null };
+    const log: string[] = [];
+    const reaped = await reapOrphanMachines(st, ledger as any, (m) => log.push(m), { dockerCloudClient });
+    expect(reaped).toBe(3);
+    expect(deleted).toEqual(["pdf-toy-i2-g7", "pdf-toy-i3", "pdf-gone-i9"]);
+    expect(log.join("\n")).not.toContain("pdf-toy-i1");
+    expect(log.join("\n")).toContain("docker-cloud");
+  });
 });
 
 describe("opsScenarioTest (host mode — the verifier's own test bench)", () => {
