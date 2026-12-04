@@ -10,7 +10,7 @@
  *   - host mode: ensureHostExtension() syncs it into ~/.pi/agent/extensions
  *     (pi auto-discovers user extensions there) — compose mode rides the same
  *     install because the stage container bind-mounts ~/.pi at /root/.pi
- *   - machine modes (instabox, boxd, daytona, e2b, instavm): machine.ts
+ *   - machine modes (instabox, boxd, daytona, e2b, instavm, docker-cloud): machine.ts
  *     embeds the file base64 into the stage env channel; the stage driver
  *     materializes it under the box's $HOME, for plan, implement and review
  *     alike

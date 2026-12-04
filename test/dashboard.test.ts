@@ -233,12 +233,13 @@ describe("computeScheduling (slot pools, queue, lanes, merge queues)", async () 
   });
 
   test("pools count leases against caps; waiting counts by first preference", () => {
-    // all five machine platforms appear on the Scheduling page, even with no
+    // all six machine platforms appear on the Scheduling page, even with no
     // repo using them yet
-    expect(s.pools.map((p) => p.pool)).toEqual(["instabox", "boxd", "daytona", "e2b", "instavm"]);
+    expect(s.pools.map((p) => p.pool)).toEqual(["instabox", "boxd", "daytona", "e2b", "instavm", "docker-cloud"]);
     expect(s.pools.find((p) => p.pool === "daytona")).toMatchObject({ cap: 5, used: 0, waiting: 0 });
     expect(s.pools.find((p) => p.pool === "e2b")).toMatchObject({ cap: 10, used: 0, waiting: 0 });
     expect(s.pools.find((p) => p.pool === "instavm")).toMatchObject({ cap: 5, used: 0, waiting: 0 });
+    expect(s.pools.find((p) => p.pool === "docker-cloud")).toMatchObject({ cap: 5, used: 0, waiting: 0 });
     expect(s.pools.find((p) => p.pool === "boxd")).toMatchObject({ cap: 10, used: 1 });
     expect(s.pools.find((p) => p.pool === "instabox")).toMatchObject({ cap: 5, used: 0, waiting: 2 });
   });

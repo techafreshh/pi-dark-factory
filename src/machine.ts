@@ -70,6 +70,7 @@ export function repoDirFor(cfg: RepoConfig): string {
     case "daytona": return cfg.env.daytona?.repo_dir ?? "";
     case "e2b": return cfg.env.e2b?.repo_dir ?? "";
     case "instavm": return cfg.env.instavm?.repo_dir ?? "";
+    case "docker-cloud": return cfg.env.docker_cloud?.repo_dir ?? "";
     default: return cfg.env.instabox.repo_dir;
   }
 }

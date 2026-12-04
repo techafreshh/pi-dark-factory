@@ -201,6 +201,10 @@ export function formatDoctor(health, status, P = NO_PAINT) {
     if (!wt.key_set) missing.push("TINYFISH_API_KEY unset in factoryd.env — web_search/web_fetch will error until it is");
     L.push(`${P.yellow("⚠")} web tools: ` + missing.join("; "));
   }
+  const dc = health.docker_cloud;
+  if (dc && dc.configured === true) L.push(`${P.green("✔")} docker-cloud: DOCKER_ID + DOCKER_PAT configured`);
+  else if (dc && dc.configured === false)
+    L.push(`${P.yellow("⚠")} docker-cloud: ${!dc.id_set ? "DOCKER_ID" : "DOCKER_PAT"} unset in factoryd.env — docker-cloud repos cannot create sandboxes`);
   const sb = health.shared_base ?? {};
   const bases = health.bases ?? (sb.snapshot ? { "shared-base": sb } : {});
   if (Object.keys(bases).length) {
@@ -222,7 +226,7 @@ export function formatDoctor(health, status, P = NO_PAINT) {
       }
     }
   } else {
-    L.push(`${P.red("✘")} shared base: UNMAPPED — bake one on the VPS with: bun src/foreman.ts base bake --platform <instabox|boxd|daytona|e2b> --name <versioned-name>`);
+    L.push(`${P.red("✘")} shared base: UNMAPPED — bake one on the VPS with: bun src/foreman.ts base bake --platform <instabox|boxd|daytona|e2b|docker-cloud> --name <versioned-name>`);
   }
   const n = (status.repos ?? []).length;
   L.push(``);
@@ -463,7 +467,7 @@ async function cmdConfig(a, ctx) {
   // switching to a machine mode: tell the operator NOW if the fleet dev base
   // for that platform is missing, instead of failing the first lap later
   const mode = patch?.env?.mode;
-  if (["instabox", "boxd", "daytona", "e2b"].includes(mode)) {
+  if (["instabox", "boxd", "daytona", "e2b", "docker-cloud"].includes(mode)) {
     try {
       const bases = (await ctx.api("GET", "/bases")).body;
       if (!bases?.bases?.["shared-base"]?.platforms?.[mode]?.snapshot)
@@ -721,7 +725,7 @@ async function cmdBase(a, ctx) {
 async function cmdBaseBake(a, ctx) {
   const platform = a.platform;
   const name = a.name;
-  if (!platform || !name) throw new Error("base bake needs --platform <instabox|boxd|daytona|e2b> and --name <versioned-name>");
+  if (!platform || !name) throw new Error("base bake needs --platform <instabox|boxd|daytona|e2b|docker-cloud> and --name <versioned-name>");
   const req = { platform, name };
   if (a.seed !== undefined) req.seed = a.seed;
   if (a["seed-kind"] !== undefined) req.seedKind = a["seed-kind"];
@@ -739,7 +743,7 @@ async function cmdBaseBake(a, ctx) {
 
 async function cmdBaseEnsure(a, ctx) {
   const platform = a.platform;
-  if (!platform) throw new Error("base ensure needs --platform <instabox|boxd|daytona|e2b>");
+  if (!platform) throw new Error("base ensure needs --platform <instabox|boxd|daytona|e2b|docker-cloud>");
   const alias = a.alias || "shared-base";
   const { body } = await ctx.api("GET", "/bases");
   const mapped = body.bases?.[alias]?.platforms?.[platform]?.snapshot;
@@ -950,9 +954,9 @@ laps then fix.`,
 Install/verify the HOST-side acceptance toolchain: Chromium, the e2e
 framework, agent-browser, penthera. Needed once per VPS for host/compose
 repos (machine-mode repos get the toolchain via a re-bake instead).`,
-  base: `base list | base bake --platform P --name N [--seed V] [--seed-kind template|snapshot|image] [--alias A] [--wait] | base ensure --platform P [--alias A] [--name N] [--yes] [--wait]
+  base: `base list | base bake --platform P --name N [--seed V] [--seed-kind template|snapshot|image|kit] [--alias A] [--wait] | base ensure --platform P [--alias A] [--name N] [--yes] [--wait]
 List the shared base aliases and their PER-PLATFORM snapshots, or start a
-server-side dev-base bake (instabox | boxd | daytona | e2b). The laptop only
+server-side dev-base bake (instabox | boxd | daytona | e2b | docker-cloud). The laptop only
 triggers it — the daemon runs a detached job (5–40 min) and the CLI polls
 with --wait. InstaVM is excluded (3 GiB snapshot build disk).
 base ensure is the "if needed" form: it exits 0 when shared-base already

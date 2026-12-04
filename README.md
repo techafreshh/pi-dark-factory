@@ -26,8 +26,9 @@ default laps run strictly one at a time per repo, in dependency order: a merge r
 tick chains up to 6 laps per repo inside a 12-minute budget and the next tick takes the rest.
 Repos fan out in parallel, and a repo can opt into parallel lanes: independent issues
 build at once and land one by one through a rebase-and-re-verify merge queue. Machine slots
-across five cloud platforms (InstaBox, boxd, Daytona, E2B, InstaVM) are shared fleet-wide
-by priority, and a lap whose own pool is full spills to another platform
+across five hosted platforms (InstaBox, boxd, Daytona, E2B, InstaVM) plus Docker Cloud
+Sandboxes (no host KVM needed) are shared fleet-wide by priority, and a lap whose own pool
+is full spills to another platform
 ([parallel mode](docs/parallel-mode.md)).
 
 From your **laptop** everything is remote: the factory exposes an HTTPS API (`factoryd`) —
@@ -69,7 +70,8 @@ evidence that shaped ordering and concurrency rules — is in
 
 You need a VPS (Ubuntu + systemd is the tested shape), a GitHub account for the product repos,
 and LLM provider API keys. Optional: Docker (compose-mode repos), an InstaBox, boxd, Daytona,
-E2B or InstaVM API key (machine-mode repos), a DNS domain (remote control over HTTPS).
+E2B or InstaVM API key, or Docker Cloud Sandboxes credentials (machine-mode repos), a DNS
+domain (remote control over HTTPS).
 
 ```sh
 ssh your-vps
@@ -135,7 +137,7 @@ Full verb manuals: [cli/README.md](cli/README.md).
 
 ```
 src/                 the engine: ledger, tick, stages, gates, the machine drivers (instabox, boxd,
-                        daytona, e2b, instavm) + compose, factoryd
+                        daytona, e2b, instavm, docker-cloud) + compose, factoryd
 pi-skills/           skill content shipped into every lap agent (ui router, agent-browser, prd-acceptance, …)
 cli/                 the @techafresh/dark-factory npm client
 bin/dashboard.ts     read-only telemetry dashboard server (UI in dashboard-ui/)
@@ -153,7 +155,7 @@ docs/                deep dives (below)
 |---|---|
 | [Design decisions](docs/design-decisions.md) | every failure class of the previous engine, answered structurally |
 | [Lap lifecycle](docs/lap-lifecycle.md) | the six steps of one lap, in detail |
-| [Execution modes](docs/execution-modes.md) | host · compose · instabox · boxd · daytona · e2b · instavm (where the work runs) |
+| [Execution modes](docs/execution-modes.md) | host · compose · instabox · boxd · daytona · e2b · instavm · docker-cloud (where the work runs) |
 | [Docker install](docs/docker.md) | the factory on your own computer: Compose stack, auth, limits, updating |
 | [Operations](docs/operations.md) | guided install, remote clients, commands, state layout, models, safe deploys |
 | [Scenarios](docs/scenarios.md) | the black-box probe contract and its grammar |
@@ -177,6 +179,10 @@ docs/                deep dives (below)
 - Browser acceptance (the e2e verify gate, the PRD walk) needs Chromium reachable from
   wherever it runs; a platform whose egress allowlist blocks the browser installs fails its
   bake loudly — [docs/acceptance.md](docs/acceptance.md) explains the smoke and the lanes.
+- Docker Cloud Sandboxes are metered (`$0.14/h` at the small size) and need a Docker
+  account PAT with `sandbox:use`; the lane defaults to a cloud-priced 10 implement
+  attempts/day, a 2h delete-on-timeout TTL and a 5-sandbox pool. The credit is finite —
+  keep the per-repo ceiling low and watch the Docker billing page.
 - Lap and backlog mutations spend real provider tokens. Spend is bounded by per-stage timeouts,
   attempt caps and a per-repo daily ceiling (`limits.daily_attempts`, default 60 implement
   attempts per UTC day), not by a dollar meter. When every model a stage tries answers `402`

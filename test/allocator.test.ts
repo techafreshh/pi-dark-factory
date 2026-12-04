@@ -21,7 +21,7 @@ import { Ledger } from "../src/ledger";
 const T0 = Date.parse("2026-11-11T12:00:00.000Z");
 const min = (m: number) => T0 + m * 60_000;
 const alive = () => true;
-const caps = (instabox: number, boxd: number) => ({ instabox, boxd, daytona: 0, e2b: 0, instavm: 0 });
+const caps = (instabox: number, boxd: number) => ({ instabox, boxd, daytona: 0, e2b: 0, instavm: 0, "docker-cloud": 0 });
 
 const req = (repo: string, o: Partial<SlotRequest> = {}): SlotRequest => ({
   repo,
@@ -214,10 +214,10 @@ describe("config helpers", () => {
     expect(lanePools(parseRepoConfig({ ...base, env: { mode: "instabox" } }, "t"))).toEqual(["instabox"]);
     // spill order: own mode, then the remaining pools in POOLS order
     expect(lanePools(parseRepoConfig({ ...base, env: { mode: "boxd" }, scheduling: { spill_over: true } }, "t"))).toEqual([
-      "boxd", "instabox", "daytona", "e2b", "instavm",
+      "boxd", "instabox", "daytona", "e2b", "instavm", "docker-cloud",
     ]);
     expect(lanePools(parseRepoConfig({ ...base, env: { mode: "e2b" }, scheduling: { spill_over: true } }, "t"))).toEqual([
-      "e2b", "instabox", "boxd", "daytona", "instavm",
+      "e2b", "instabox", "boxd", "daytona", "instavm", "docker-cloud",
     ]);
     expect(lanePools(parseRepoConfig(base, "t"))).toEqual([]);
   });

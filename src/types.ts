@@ -18,7 +18,7 @@ export interface ModelEntry extends Partial<ModelSpec> {
 /** The modes that run agent stages inside a disposable platform machine —
  *  the machine-mode family the slot allocator, the janitor and the runtime
  *  context all branch on (docs/execution-modes.md). */
-export const MACHINE_MODES = ["instabox", "boxd", "daytona", "e2b", "instavm"] as const;
+export const MACHINE_MODES = ["instabox", "boxd", "daytona", "e2b", "instavm", "docker-cloud"] as const;
 export type MachineMode = (typeof MACHINE_MODES)[number];
 export const isMachineMode = (mode: string | undefined | null): mode is MachineMode =>
   (MACHINE_MODES as readonly string[]).includes(mode ?? "");
@@ -80,6 +80,10 @@ export interface RepoConfig {
    * (https://e2b.dev, SDK lifecycle + commands transport; see env.e2b).
    * "instavm" = the same lap shape on InstaVM microVMs
    * (https://instavm.io, raw-REST lifecycle + async exec; see env.instavm).
+   * "docker-cloud" = Docker Cloud Sandboxes (https://docs.docker.com/ai/sandboxes/cloud/):
+   * a disposable cloud microVM booted from a per-account snapshot, driven by
+   * the official @docker/sandboxes SDK. No host KVM, no local images, no
+   * workspace mount — the clone lives in the sandbox (see env.docker_cloud).
    */
   env: {
     mode: "host" | "compose" | MachineMode;
@@ -162,6 +166,24 @@ export interface RepoConfig {
       bake?: string;
       /** REST base; default https://api.instavm.io/v1 */
       api_base?: string;
+    };
+    /** docker-cloud-mode settings (https://docs.docker.com/ai/sandboxes/cloud/).
+     *  Auth comes from DOCKER_ID + DOCKER_PAT on the factory host (a Docker
+     *  PAT with the sandbox:use permission). Cloud sandboxes have no host
+     *  workspace: the repo is cloned into repo_dir inside the sandbox. */
+    docker_cloud?: {
+      /** in-sandbox path the repo is cloned to; the workspace root is
+       *  WORKSPACE_DIR in the base image (default /home/agent/workspace) */
+      repo_dir: string;
+      /** cloud snapshot the lap restores; "shared-base" resolves through
+       *  state/base-snapshot.json (foreman base bake --platform docker-cloud).
+       *  A per-repo bake saves <slug>-base and switches this value. */
+      snapshot?: string;
+      /** shell run in the per-repo bake after the platform's clone */
+      bake?: string;
+      /** per-sandbox lifetime; the service deletes the sandbox when it lapses
+       *  (default 120; max 1440 = the cloud's 24h-from-creation ceiling) */
+      ttl_minutes?: number;
     };
   };
   skip_labels: string[];

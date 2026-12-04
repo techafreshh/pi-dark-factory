@@ -89,6 +89,17 @@ const DEFAULTS = {
       bake: "",
       api_base: "https://api.instavm.io",
     },
+    docker_cloud: {
+      repo_dir: "/home/agent/workspace/repo",
+      // the token resolves through state/base-snapshot.json; an un-baked
+      // install fails at lap time with the exact `foreman base bake` command
+      // (booting the bare shell kit would have no pi and fail every stage)
+      snapshot: "shared-base",
+      bake: "",
+      // long enough for a slow stage plus repair rounds; the service deletes
+      // the sandbox when it lapses, so a wedged lap never bills forever
+      ttl_minutes: 120,
+    },
   },
   pi: {
     binary: "pi",
@@ -208,6 +219,7 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
       daytona: { ...DEFAULTS.env.daytona!, ...(raw.env?.daytona ?? {}) },
       e2b: { ...DEFAULTS.env.e2b!, ...(raw.env?.e2b ?? {}) },
       instavm: { ...DEFAULTS.env.instavm!, ...(raw.env?.instavm ?? {}) },
+      docker_cloud: { ...DEFAULTS.env.docker_cloud!, ...(raw.env?.docker_cloud ?? {}) },
     },
   };
   // the CI reporting window is a whole number of seconds; a typo'd negative
@@ -225,6 +237,15 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     throw new Error(`config env.mode "e2b" requires env.e2b.repo_dir (the in-sandbox clone path)`);
   if (cfg.env.mode === "instavm" && !cfg.env.instavm?.repo_dir)
     throw new Error(`config env.mode "instavm" requires env.instavm.repo_dir (the in-VM clone path)`);
+  if (cfg.env.mode === "docker-cloud") {
+    if (!cfg.env.docker_cloud?.repo_dir)
+      throw new Error(`config env.mode "docker-cloud" requires env.docker_cloud.repo_dir (the in-sandbox clone path)`);
+    const ttl = cfg.env.docker_cloud.ttl_minutes;
+    if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > 1440))
+      throw new Error(
+        `config env.docker_cloud.ttl_minutes must be a whole number of minutes from 1 to 1440 (the cloud's 24h-from-creation ceiling); got ${JSON.stringify(ttl)}`
+      );
+  }
   // web flags must be booleans — a string "false" from a bad remote patch
   // would otherwise truthy through and flip the toggle the operator meant
   // to close (same fail-fast rule as the roster checks: reject at write time)
@@ -236,6 +257,11 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
   // fails fast like the boolean flags above
   if (!Array.isArray(cfg.trusted_authors) || cfg.trusted_authors.some((a) => typeof a !== "string" || !/^[^\s]+$/.test(a)))
     throw new Error(`config trusted_authors must be an array of GitHub logins (got ${JSON.stringify(cfg.trusted_authors)})`);
+  // Docker Cloud Sandboxes bill per sandbox-hour ($0.14/h at the small size),
+  // so the fleet's 60-attempt default would let one repo spend ~$8/day and a
+  // handful of repos drain a $250 credit in days. A repo that opts into the
+  // cloud lane and does not pick a ceiling gets a cloud-priced one instead.
+  if (cfg.env.mode === "docker-cloud" && raw.limits?.daily_attempts === undefined) cfg.limits!.daily_attempts = 10;
   const daily = cfg.limits!.daily_attempts;
   if (daily !== undefined && (!Number.isInteger(daily) || daily < 0))
     throw new Error(`config limits.daily_attempts must be a whole number, 0 for no ceiling (got ${JSON.stringify(daily)})`);

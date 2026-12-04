@@ -73,8 +73,10 @@ export interface SlotLease {
 /** pool caps: InstaBox entry tier = 5; boxd's account limit is 100, so its
  *  pool is a cost cap the owner picks (10); daytona's Tier 1 org pool is
  *  10 vCPU ≈ five 2-vCPU sandboxes; e2b's Hobby plan caps 10 concurrent
- *  sandboxes; instavm's Free plan caps 5 concurrent VMs. Read per call:
- *  tests and a daemon env change both take effect without a restart. */
+ *  sandboxes; instavm's Free plan caps 5 concurrent VMs; docker-cloud's
+ *  default account quota is 10 concurrent but every sandbox is metered, so
+ *  5 is the default cost cap. Read per call: tests and a daemon env change
+ *  both take effect without a restart. */
 export function poolCaps(): Record<Pool, number> {
   const num = (v: string | undefined, d: number) => {
     const n = Number(v);
@@ -86,6 +88,7 @@ export function poolCaps(): Record<Pool, number> {
     daytona: num(process.env.PDF_POOL_DAYTONA, 5),
     e2b: num(process.env.PDF_POOL_E2B, 10),
     instavm: num(process.env.PDF_POOL_INSTAVM, 5),
+    "docker-cloud": num(process.env.PDF_POOL_DOCKER_CLOUD, 5),
   };
 }
 

@@ -10,6 +10,8 @@ one at a time per repo (a tick chains up to 6 of them inside a 12-minute budget)
 run in parallel with each other. Where agent stages run is chosen per repo (`env.mode`, see
 [docs/execution-modes.md](docs/execution-modes.md)):
 - `instabox`, `boxd`, `daytona`, `e2b` and `instavm` run them in a disposable machine per lap;
+- `docker-cloud` runs them in a Docker Cloud Sandbox (SDK + PAT; no host KVM, works in the
+  Compose install too);
 - `compose` runs them as root inside the product's own Docker environment;
 - `host` runs them as plain processes.
 
@@ -172,7 +174,7 @@ WantedBy=multi-user.target
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now pi-factoryd
-curl -fsS http://127.0.0.1:8077/health     # ok:true, scheduler_minutes:15, pools: instabox 5, boxd 10, daytona 5, e2b 10, instavm 5
+curl -fsS http://127.0.0.1:8077/health     # ok:true, scheduler_minutes:15, pools: instabox 5, boxd 10, daytona 5, e2b 10, instavm 5, docker-cloud 5
 ```
 
 How scheduling behaves:
