@@ -40,7 +40,13 @@ const TOOLCHAIN_INSTALL = [
   // chromium + its headless deps — system packages beat the Playwright
   // download where the CDN is blocked; Playwright drives a system chrome
   // just as well, so the smoke accepts either route
-  `(command -v chromium >/dev/null 2>&1) || (sudo -n apt-get update && sudo -n apt-get install -y chromium chromium-driver fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2 || true)`,
+  // Ubuntu 24.04 renamed libasound2 -> libasound2t64; install the runtime
+  // deps separately from the distro chromium package (noble's chromium is a
+  // snap transitional package that cannot install in a container), so one
+  // missing package no longer aborts the whole dependency transaction.
+  `(command -v chromium >/dev/null 2>&1) || (sudo -n apt-get update || true)`,
+  `(command -v chromium >/dev/null 2>&1) || (sudo -n apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2t64 || sudo -n apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2 || true)`,
+  `(command -v chromium >/dev/null 2>&1) || (sudo -n apt-get install -y chromium chromium-driver || true)`,
   // the e2e toolchain: one shared project whose node_modules the suites
   // symlink (ESM import specifiers ignore NODE_PATH)
   `cd ${BOX_TOOLCHAIN_DIR}`,
@@ -91,7 +97,9 @@ export function hostToolsScript(): string {
     `TC=${TC}`,
     `mkdir -p "$TC" "$TC-browsers"`,
     `if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then`,
-    `  sudo -n apt-get update && sudo -n apt-get install -y chromium chromium-driver fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2 || echo "HOSTTOOLS: system chromium not installed (the playwright download will be used)"`,
+    `  sudo -n apt-get update || true`,
+    `  sudo -n apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2t64 || sudo -n apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2 || true`,
+    `  sudo -n apt-get install -y chromium chromium-driver || echo "HOSTTOOLS: system chromium not installed (the playwright download will be used)"`,
     `fi`,
     `cd "$TC"`,
     `[ -f package.json ] || echo '{"name":"pdf-e2e-toolchain","private":true,"type":"module"}' > package.json`,
