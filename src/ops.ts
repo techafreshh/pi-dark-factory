@@ -697,7 +697,7 @@ async function bakeDockerCloud(
     try {
       const old = await client.getSandbox(name);
       await old.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
-      await old.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+      if (old.waitUntilDeleted) await old.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
     } catch {}
     const base = await client.getSnapshot(bootFrom);
     sandbox = await base.restore(
@@ -709,7 +709,7 @@ async function bakeDockerCloud(
           "networkPolicies"
         ),
       },
-      { timeoutMs: 300_000, idempotencyKey: `repo-bake-${slug}` }
+      { timeoutMs: 300_000, idempotencyKey: `repo-bake-${slug}-${Date.now()}` }
     );
     await sandbox.waitUntilRunning({ timeoutMs: 300_000 });
     await sandbox.renewTimeout?.({ timeoutMs: 120 * 60_000 }).catch(() => {});
@@ -737,7 +737,7 @@ async function bakeDockerCloud(
     receipt(stateDir, `bake ${slug}: capturing cloud snapshot ${displayName}`, slug);
     const snap = await sandbox.snapshot(
       { displayName, description: `pi-dark-factory golden environment for ${cfg.repo}`, captureMode: "disk" },
-      { timeoutMs: 300_000, idempotencyKey: `repo-snapshot-${slug}` }
+      { timeoutMs: 300_000, idempotencyKey: `repo-snapshot-${slug}-${Date.now()}` }
     );
     await snap.waitUntilReady({ timeoutMs: 60 * 60_000 });
     // the resource name is always new after a snapshot; always repoint the
@@ -756,8 +756,10 @@ async function bakeDockerCloud(
   } finally {
     try {
       if (sandbox) {
-        await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
-        await sandbox.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+        // snapshot changed the resource version; refresh before deleting
+        if (sandbox.refresh) sandbox = await sandbox.refresh().catch(() => sandbox);
+        const deleted = await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => null);
+        if ((deleted ?? sandbox).waitUntilDeleted) await (deleted ?? sandbox).waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
       }
     } catch {}
     await client.close().catch(() => {});
@@ -2219,7 +2221,7 @@ async function reapDockerCloudSandboxes(
       if (row && row.state === "in_progress") continue; // a lap is live in it
       try {
         await s.delete({ force: true }, { timeoutMs: 60_000 });
-        await s.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+        if (s.waitUntilDeleted) await s.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
         reaped++;
         log(`janitor deleted docker-cloud sandbox ${name} (${row?.state ?? (repo ? "no ledger row" : "unknown repo")})`);
       } catch (e: any) {

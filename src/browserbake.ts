@@ -22,6 +22,11 @@ export const BOX_TOOLCHAIN_DIR = "/opt/pdf-e2e";
 
 const TOOLCHAIN_INSTALL = [
   `set -eu`,
+  // apt on a fresh cloud sandbox can meet the image's own apt-daily lock;
+  // wait for the lock and retry instead of failing the whole toolchain
+  `APT="sudo -n env DEBIAN_FRONTEND=noninteractive"`,
+  `apt_wait() { for i in 1 2 3 4 5 6; do $APT apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 "$@" && return 0; sleep 10; done; return 1; }`,
+  `apt_wait update || true`,
   // /opt is root-owned and the bake ssh user is non-root on instabox/boxd
   // (the lap clone block sudo-prepares /data for the same reason): create
   // the dirs with sudo and hand them to the invoking user so the installs
@@ -40,13 +45,13 @@ const TOOLCHAIN_INSTALL = [
   // chromium + its headless deps — system packages beat the Playwright
   // download where the CDN is blocked; Playwright drives a system chrome
   // just as well, so the smoke accepts either route
-  // Ubuntu 24.04 renamed libasound2 -> libasound2t64; install the runtime
-  // deps separately from the distro chromium package (noble's chromium is a
-  // snap transitional package that cannot install in a container), so one
-  // missing package no longer aborts the whole dependency transaction.
-  `(command -v chromium >/dev/null 2>&1) || (sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update || true)`,
-  `(command -v chromium >/dev/null 2>&1) || (sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2t64 || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y fonts-liberation libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 libasound2 || true)`,
-  `(command -v chromium >/dev/null 2>&1) || (sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y chromium chromium-driver || true)`,
+  // Ubuntu 24.04 renamed libasound2 -> libasound2t64; install the full
+  // Playwright Chromium dependency set (the shell kit lacks libglib et al),
+  // separately from the distro chromium package (noble's chromium is a snap
+  // transitional package that cannot install in a container).
+  `DEPS="fonts-liberation libnss3 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2"`,
+  `apt_wait install -y $DEPS libasound2t64 || apt_wait install -y $DEPS libasound2 || true`,
+  `apt_wait install -y chromium chromium-driver || true`,
   // the e2e toolchain: one shared project whose node_modules the suites
   // symlink (ESM import specifiers ignore NODE_PATH)
   `cd ${BOX_TOOLCHAIN_DIR}`,

@@ -98,7 +98,7 @@ const DEV_TOOLS_INSTALL = [
   `SUDO=""`,
   `if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi`,
   `export DEBIAN_FRONTEND=noninteractive`,
-  `apt_install() { if command -v apt-get >/dev/null 2>&1; then $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; fi; }`,
+  `apt_install() { if command -v apt-get >/dev/null 2>&1; then for i in 1 2 3 4 5; do $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 update -qq >/dev/null 2>&1 && break; sleep 10; done; for i in 1 2 3; do $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 install -y "$@" >/dev/null 2>&1 && return 0; sleep 5; done; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 install -y "$@"; fi; }`,
   // npm globals must land on the PATH the stage shell uses. On boxd the
   // image's node is nvm-managed: a plain `npm i -g` installs into
   // /home/boxd/.nvm/.../bin, which is NOT on that PATH — the install exits 0
@@ -118,16 +118,19 @@ const DEV_TOOLS_INSTALL = [
   `for t in git curl ca-certificates jq; do command -v "$t" >/dev/null 2>&1 || apt_install "$t"; done`,
   `command -v gcc >/dev/null 2>&1 || apt_install build-essential`,
   `command -v python3 >/dev/null 2>&1 || apt_install python3 python3-pip python3-venv`,
-  // a seed Node older than 22 cannot run pi/e2e. Install the official Node
-  // tarball under /usr/local rather than NodeSource+apt: on Debian the
-  // distro `npm` package conflicts with NodeSource `nodejs`, so the upgrade
-  // fails and the seed's Node 20 remains (daytona-medium, 2026-11-24).
-  `NODE_MAJOR=0`,
-  `command -v node >/dev/null 2>&1 && NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)`,
-  `if [ "\${NODE_MAJOR:-0}" -lt 22 ]; then`,
+  // pi/e2e need Node 22.22.3+ or 24.8+; a major-only check left the Docker
+  // Cloud shell kit's 22.22.1 in place and every e2e invocation failed at
+  // bake time (2026-12-05). Install the official Node tarball under /usr/local
+  // rather than NodeSource+apt: on Debian the distro `npm` package conflicts
+  // with NodeSource `nodejs`, so the upgrade fails and the seed's Node 20
+  // remains (daytona-medium, 2026-11-24).
+  `NODE_OK=0`,
+  `command -v node >/dev/null 2>&1 && NODE_OK=$(node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.stdout.write(((a>24)||(a===24&&b>=8)||(a===22&&(b>22||(b===22&&c>=3))))?"1":"0")' 2>/dev/null || echo 0)`,
+  `if [ "\${NODE_OK:-0}" != "1" ]; then`,
+  `  NODE_CUR=$(node -p 'process.versions.node' 2>/dev/null || echo none)`,
   `  NARCH=$(uname -m); case "$NARCH" in aarch64|arm64) NARCH=arm64 ;; *) NARCH=x64 ;; esac`,
   `  NODE_DIR=/usr/local/lib/nodejs/node-v${BASE_NODE_VERSION}-linux-\${NARCH}`,
-  `  echo "BASE_TOOLS: installing Node ${BASE_NODE_VERSION} ($NARCH, found \${NODE_MAJOR:-none})"`,
+  `  echo "BASE_TOOLS: installing Node ${BASE_NODE_VERSION} ($NARCH, found \${NODE_CUR})"`,
   `  curl -fsSL "https://nodejs.org/dist/v${BASE_NODE_VERSION}/node-v${BASE_NODE_VERSION}-linux-\${NARCH}.tar.gz" -o /tmp/pdf-node.tgz`,
   `  $SUDO mkdir -p /usr/local/lib/nodejs`,
   `  $SUDO tar -xzf /tmp/pdf-node.tgz -C /usr/local/lib/nodejs`,
@@ -642,7 +645,7 @@ async function bakeDockerCloudBase(
     try {
       const stale = await client.getSandbox(sandboxName);
       await stale.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
-      await stale.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+      if (stale.waitUntilDeleted) await stale.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
     } catch {}
     log(`launching Docker Cloud shell kit as ${sandboxName}`);
     sandbox = await client.launchKit(
@@ -657,7 +660,7 @@ async function bakeDockerCloudBase(
         dockerCloudNetworkPolicies(),
         "network"
       ),
-      { timeoutMs: 300_000, idempotencyKey: `base-bake-${name}` }
+      { timeoutMs: 300_000, idempotencyKey: `base-bake-${name}-${Date.now()}` }
     );
     await sandbox.waitUntilRunning({ timeoutMs: 300_000 });
     log(`shell kit ready — running the toolchain bake (this can take 15-30 min)`);
@@ -672,7 +675,7 @@ async function bakeDockerCloudBase(
     log("toolchain smokes passed — capturing a cloud snapshot");
     const snap = await sandbox.snapshot(
       { displayName: name, description: `pi-dark-factory shared dev base (${seed.label})`, captureMode: "disk" },
-      { timeoutMs: 300_000, idempotencyKey: `base-snapshot-${name}` }
+      { timeoutMs: 300_000, idempotencyKey: `base-snapshot-${name}-${Date.now()}` }
     );
     await snap.waitUntilReady({ timeoutMs: 60 * 60_000 });
     const contents = summarizeBase(seed, res.stdout);
@@ -695,8 +698,10 @@ async function bakeDockerCloudBase(
   } finally {
     try {
       if (sandbox) {
-        const current = await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => null);
-        await current?.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+        // the snapshot changed the resource version; refresh before deleting
+        if (sandbox.refresh) sandbox = await sandbox.refresh().catch(() => sandbox);
+        const deleted = await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => null);
+        if ((deleted ?? sandbox).waitUntilDeleted) await (deleted ?? sandbox).waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
         log("bake sandbox deleted");
       }
     } catch {}

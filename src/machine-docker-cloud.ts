@@ -106,6 +106,8 @@ export interface CloudSandbox {
   delete(options?: any, call?: any): Promise<any>;
   waitUntilRunning(options?: any): Promise<any>;
   waitUntilDeleted?(options?: any): Promise<any>;
+  /** re-read the resource so a later delete carries the current ETag */
+  refresh?(options?: any): Promise<CloudSandbox>;
   renewTimeout?(input: { timeoutMs?: number }, options?: any): Promise<any>;
   setOnTimeout?(input: { onTimeout: "delete" | "stop" | "keep" | "restart" }, options?: any): Promise<any>;
   snapshot(input: any, options?: any): Promise<CloudSnapshot>;
@@ -439,7 +441,7 @@ export class DockerCloudLapMachine implements LapMachineLike {
       if (old) {
         this.log(`docker-cloud sandbox ${this.name} already exists — removing the stale one before restore`);
         await old.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
-        await old.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+        if (old.waitUntilDeleted) await old.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
       }
     } catch {
       // best-effort: a 404 is the normal case, and a transient/auth error here
@@ -462,11 +464,21 @@ export class DockerCloudLapMachine implements LapMachineLike {
         await restored.waitUntilRunning({ timeoutMs: WAIT_MS });
         // set the billing bound AFTER the restore: the snapshot's own create
         // settings do not carry a factory TTL, and a wedged lap must die.
-        await restored.renewTimeout?.({ timeoutMs: ttl }).catch((e: any) => {
-          this.log(`docker-cloud TTL renewal failed (sandbox keeps its server default): ${String(e?.message ?? e).slice(0, 120)}`);
-        });
-        await restored.setOnTimeout?.({ onTimeout: "delete" }).catch(() => {});
-        this.sandbox = restored;
+        // renewTimeout/setOnTimeout return a NEW resource version; keep it, or
+        // the lap-end delete fails with failedPrecondition on the stale ETag.
+        let current = restored;
+        if (restored.renewTimeout) {
+          const renewed = await restored.renewTimeout({ timeoutMs: ttl }).catch((e: any) => {
+            this.log(`docker-cloud TTL renewal failed (sandbox keeps its server default): ${String(e?.message ?? e).slice(0, 120)}`);
+            return null;
+          });
+          if (renewed) current = renewed;
+        }
+        if (current.setOnTimeout) {
+          const limited = await current.setOnTimeout({ onTimeout: "delete" }).catch(() => null);
+          if (limited) current = limited;
+        }
+        this.sandbox = current;
         if (waits > 0) this.log(`machine-slot queue: slot freed after ${waits} wait(s) — booting ${this.name}`);
         this.log(`docker-cloud sandbox ${this.name} ready (${restored.name})`);
         return restored;
@@ -528,9 +540,11 @@ export class DockerCloudLapMachine implements LapMachineLike {
     });
     const sandbox = await this.ensure();
     // keep the billing bound fresh across repair rounds; the service still
-    // deletes the sandbox at the end of the lap
-    await sandbox.renewTimeout?.({ timeoutMs: ttlMs(this.cfg) }).catch(() => {});
-    const res = await callDockerCloudStage(sandbox, {
+    // deletes the sandbox at the end of the lap. Keep the returned handle —
+    // renewTimeout changes the resource version.
+    const renewed = sandbox.renewTimeout ? await sandbox.renewTimeout({ timeoutMs: ttlMs(this.cfg) }).catch(() => null) : null;
+    if (renewed) this.sandbox = renewed;
+    const res = await callDockerCloudStage(this.sandbox ?? sandbox, {
       models: o.models,
       gates: shape.gates,
       branch: branchName(this.issue),
@@ -553,10 +567,14 @@ export class DockerCloudLapMachine implements LapMachineLike {
   async destroy(): Promise<void> {
     const api = this.client;
     try {
-      const target = this.sandbox ?? (api ? await api.getSandbox(this.name).catch(() => null) : null);
+      let target = this.sandbox ?? (api ? await api.getSandbox(this.name).catch(() => null) : null);
       if (target) {
-        await target.delete({ force: true }, { timeoutMs: 60_000 });
-        await target.waitUntilDeleted?.({ timeoutMs: 60_000 }).catch(() => {});
+        // the handle can predate a renewTimeout/setOnTimeout; delete needs the
+        // current ETag
+        if (target.refresh) target = (await target.refresh().catch(() => target)) ?? target;
+        const deleted = await target.delete({ force: true }, { timeoutMs: 60_000 });
+        const waiter = (deleted ?? target).waitUntilDeleted;
+        if (waiter) await waiter.call(deleted ?? target, { timeoutMs: 60_000 }).catch(() => {});
         this.log(`docker-cloud sandbox ${this.name} deleted`);
       }
     } catch (e: any) {
