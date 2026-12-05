@@ -98,7 +98,7 @@ const DEV_TOOLS_INSTALL = [
   `SUDO=""`,
   `if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi`,
   `export DEBIAN_FRONTEND=noninteractive`,
-  `apt_install() { if command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update -qq >/dev/null 2>&1 || true; $SUDO apt-get install -y "$@" >/dev/null 2>&1 || $SUDO apt-get install -y "$@"; fi; }`,
+  `apt_install() { if command -v apt-get >/dev/null 2>&1; then $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >/dev/null 2>&1 || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"; fi; }`,
   // npm globals must land on the PATH the stage shell uses. On boxd the
   // image's node is nvm-managed: a plain `npm i -g` installs into
   // /home/boxd/.nvm/.../bin, which is NOT on that PATH — the install exits 0
@@ -667,7 +667,7 @@ async function bakeDockerCloudBase(
     const res = await dockerCloudBash(sandbox, script, { timeoutMs: 45 * 60_000, user: "root" });
     if (res.code !== 0 || !res.stdout.includes("DEV_TOOLS_OK"))
       throw new Error(
-        `base toolchain failed in the Docker Cloud sandbox (exit ${res.code}): ${(res.stderr || res.stdout).trim().slice(0, 800)}`
+        `base toolchain failed in the Docker Cloud sandbox (exit ${res.code}): ${(res.stderr + "\n" + res.stdout).trim().slice(-2000)}`
       );
     log("toolchain smokes passed — capturing a cloud snapshot");
     const snap = await sandbox.snapshot(
