@@ -500,13 +500,17 @@ function browserAcceptanceOn(cfg: RepoConfig): boolean {
  *  instabox bake does when it first names the golden snapshot. force=true
  *  overwrites an existing value (the boxd first bake: the config may carry
  *  the default base name and must still be repointed at the per-repo one). */
-function writeSnapshotToConfig(stateDir: string, slug: string, platform: "daytona" | "e2b" | "instavm" | "boxd" | "docker-cloud", snapName: string, force = false): boolean {
+export function writeSnapshotToConfig(stateDir: string, slug: string, platform: "daytona" | "e2b" | "instavm" | "boxd" | "docker-cloud", snapName: string, force = false): boolean {
   const cfgPath = join(repoCfgDir(stateDir, slug), "config.json");
   const raw = JSON.parse(readFileSync(cfgPath, "utf8"));
   raw.env = raw.env ?? {};
-  const existing = raw.env[platform]?.snapshot;
+  // the mode string and the env block key differ for docker-cloud ("docker-cloud"
+  // vs "docker_cloud"); writing the mode string silently left the repo on its old
+  // snapshot (caught by the per-repo bake validation, 2026-12-05).
+  const envKey = platform === "docker-cloud" ? "docker_cloud" : platform;
+  const existing = raw.env[envKey]?.snapshot;
   if (existing && !force) return false;
-  raw.env[platform] = { ...(raw.env[platform] ?? {}), snapshot: snapName };
+  raw.env[envKey] = { ...(raw.env[envKey] ?? {}), snapshot: snapName };
   writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + "\n");
   return true;
 }

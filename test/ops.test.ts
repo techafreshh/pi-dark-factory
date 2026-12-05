@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { opsGetConfig, opsLogs, opsModels, opsPause, opsScenarioLint, opsScenarioSet, opsSetConfig, opsScenarioTest, opsStatus, opsUnblock, reapOrphanMachines } from "../src/ops";
+import { opsGetConfig, opsLogs, opsModels, opsPause, opsScenarioLint, opsScenarioSet, opsSetConfig, opsScenarioTest, opsStatus, opsUnblock, reapOrphanMachines, writeSnapshotToConfig } from "../src/ops";
 import { Ledger } from "../src/ledger";
 import { receipt } from "../src/receipts";
 import { execSync } from "node:child_process";
@@ -631,5 +631,26 @@ describe("beginTick (per-repo locks + honest refusals)", () => {
     holder2.kill();
     await holder.exited;
     await holder2.exited;
+  });
+});
+
+
+describe("writeSnapshotToConfig env keys", () => {
+  test("docker-cloud writes env.docker_cloud, never env['docker-cloud']", () => {
+    const st = mkdtempSync(join(tmpdir(), "pdfsnapname-"));
+    const dir = join(st, "repos", "toy");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({
+        repo: "acme/toy",
+        models: { default: { provider: "p", model: "m" } },
+        env: { mode: "docker-cloud", docker_cloud: { repo_dir: "/home/agent/workspace/repo", snapshot: "shared-base" } },
+      })
+    );
+    expect(writeSnapshotToConfig(st, "toy", "docker-cloud", "snapshots/x", true)).toBe(true);
+    const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+    expect(cfg.env.docker_cloud.snapshot).toBe("snapshots/x");
+    expect(cfg.env["docker-cloud"]).toBeUndefined();
   });
 });
