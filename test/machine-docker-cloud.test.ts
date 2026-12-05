@@ -278,6 +278,8 @@ describe("DockerCloudLapMachine", () => {
     expect(calls.started.stdin).toContain("PDFENV ");
     expect(calls.started.stdin).toContain("PDFPROMPT ");
     expect(calls.started.stdin).not.toContain("do the thing"); // base64, not plaintext
+    // the command IS the driver; stdin must be only env/args/prompt
+    expect(calls.started.stdin.trim().split("\n").length).toBe(3);
     expect(calls.started.closedStdin).toBe(true);
     expect(String(calls.starts[0].input.args[2])).toContain("timeout -k 10");
   });

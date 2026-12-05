@@ -240,9 +240,12 @@ async function runOneStageCloud(
     cwd: "",
     binary: "pi",
   } as any);
+  // the STAGE_DRIVER is the command itself here (the ssh bootstrap already
+  // ran it), so stdin carries exactly the three lines it reads: env, args,
+  // prompt. Including the base64 driver line made it read the wrong lines and
+  // exit with no output.
   const payload =
     [
-      Buffer.from(STAGE_DRIVER, "utf8").toString("base64"),
       `PDFENV ${Buffer.from(envFile, "utf8").toString("base64")}`,
       `PDFARGS ${Buffer.from(piArgs.join("\0"), "utf8").toString("base64")}`,
       `PDFPROMPT ${Buffer.from(o.prompt, "utf8").toString("base64")}`,
@@ -252,7 +255,7 @@ async function runOneStageCloud(
   let proc: CloudProcess;
   try {
     proc = await sandbox.processes.start(
-      { args: ["bash", "-c", command], session: o.session, label: "pi-stage" },
+      { args: ["bash", "-c", command], session: o.session, label: o.session },
       { timeoutMs: 60_000, idempotencyKey: `${o.session}-${spec.provider}-${spec.model}` }
     );
   } catch (e: any) {
