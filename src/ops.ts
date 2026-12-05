@@ -693,8 +693,11 @@ async function bakeDockerCloud(
   const names = resolveRepoBakeNames(stateDir, slug, "docker-cloud", dx.snapshot, opts);
   // cloud snapshot values are account resource names ("snapshots/<uid>"), not
   // display tags; a re-bake of a repo already on a literal must not try to
-  // use that resource name as the new snapshot's display name
-  const displayName = /^snapshots\//.test(names.name) ? `${sanitizeMachinePart(slug)}-base` : names.name;
+  // use that resource name as the new snapshot's display name. Display names
+  // are unique per account, so every bake gets a versioned suffix; the config
+  // stores the returned resource name, not this label.
+  const baseDisplay = /^snapshots\//.test(names.name) ? `${sanitizeMachinePart(slug)}-base` : names.name;
+  const displayName = `${baseDisplay}-${Date.now().toString(36).slice(-5)}`;
   const bootFrom = resolveSnapshotName(stateDir, names.from ?? "shared-base", "docker-cloud");
   receipt(stateDir, `bake ${slug}: restoring Docker Cloud sandbox ${name} from snapshot ${bootFrom}${names.switchConfig ? ` (layering on the base — saves ${displayName})` : ""}`, slug);
   let sandbox: any;
