@@ -637,7 +637,10 @@ async function bakeDockerCloudBase(
 ): Promise<BaseBakeResult> {
   if (seed.kind !== "kit") throw new Error(`docker-cloud base bake needs a kit seed (got ${seed.kind})`);
   const client = dockerCloudFromEnv();
-  const sandboxName = `pdf-base-bake-${sanitizeMachinePart(name)}`;
+  // cloud sandbox names stay reserved for a while after deletion; a retry
+  // with the same display name gets alreadyExists even though the old one is
+  // gone. The snapshot keeps the versioned name; only the sandbox is unique.
+  const sandboxName = `pdf-base-bake-${sanitizeMachinePart(name).slice(0, 40)}-${Date.now().toString(36).slice(-5)}`;
   let sandbox: any;
   try {
     // clear a bake sandbox a crashed earlier run left behind; the name is

@@ -684,7 +684,8 @@ async function bakeDockerCloud(
 }> {
   const client = dockerCloudFromEnv();
   const dx = cfg.env.docker_cloud!;
-  const name = `pdf-bake-${sanitizeMachinePart(slug)}`;
+  // see basebake: a failed bake's sandbox display name stays reserved
+  const name = `pdf-bake-${sanitizeMachinePart(slug).slice(0, 40)}-${Date.now().toString(36).slice(-5)}`;
   const names = resolveRepoBakeNames(stateDir, slug, "docker-cloud", dx.snapshot, opts);
   // cloud snapshot values are account resource names ("snapshots/<uid>"), not
   // display tags; a re-bake of a repo already on a literal must not try to
