@@ -20,10 +20,11 @@
  *     `files`, `renewTimeout`, `setOnTimeout` and `delete`. The service
  *     deletes the sandbox when its TTL lapses, so a wedged lap cannot bill
  *     forever.
- *   - `processes.run` captures stdout/stderr and the exit code; `start` +
- *     `connect` streams chunk events (`stream: stdout|stderr`) and an
- *     `exited` event. The stage driver needs stdin, so it uses `start` and
- *     the four-line payload rides the connection, never argv or env.
+ *   - `processes.run` captures stdout/stderr and the exit code. The stage
+ *     driver's three-line env/args/prompt payload is written to a sandbox
+ *     file and fed to `bash -c <driver>` on stdin, so prompts and keys never
+ *     enter argv or env (the `start`+stream path lost output in the first
+ *     live lap).
  *   - A cloud sandbox has no host workspace. The repo clone lives at
  *     `env.docker_cloud.repo_dir` (default /home/agent/workspace/repo) and
  *     is the lap's worktree.
@@ -259,7 +260,8 @@ async function runOneStageCloud(
   const seconds = Math.max(1, Math.ceil(o.timeoutMs / 1000));
   const command = `timeout -k 10 ${seconds} bash -c ${escapeSh(STAGE_DRIVER)} < ${escapeSh(payloadPath)}`;
   try {
-    await sandbox.files.write(payloadPath, payload);
+    // the payload carries model keys + the GitHub token in the env file
+    await sandbox.files.write(payloadPath, payload, { mode: 0o600 });
   } catch (e: any) {
     throw new InfraUnavailableError(`docker-cloud stage payload write failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
   }
@@ -285,6 +287,8 @@ async function runOneStageCloud(
     stderr: String(raw?.stderr ?? "").slice(0, STDERR_CAP),
     timedOut: exit === 124,
   };
+  if (raw?.incomplete)
+    res.stderr = (res.stderr + "\ntruncated: output exceeded the process run capture limit").slice(0, STDERR_CAP);
   return outcomeFromRun(res, spec);
 }
 
@@ -379,8 +383,16 @@ export class DockerCloudLapMachine implements LapMachineLike {
     return (
       e?.status === 429 ||
       e?.httpStatus === 429 ||
-      /quota|limit|capacity|too many|concurrent|rate.?limit/i.test(String(e?.message ?? e))
+      /quota|capacity|too many|concurrent (sandbox|machine|request)|concurrency|rate.?limit|resource.?exhausted/i.test(
+        String(e?.message ?? e)
+      )
     );
+  }
+
+  /** Only a missing snapshot is a repo/config error; everything else the
+   *  service returns during restore is a platform failure. */
+  private isNotFound(e: any): boolean {
+    return e?.status === 404 || e?.httpStatus === 404 || /not.?found|404/i.test(String(e?.message ?? e));
   }
 
   async ensure(): Promise<CloudSandbox> {
@@ -408,14 +420,28 @@ export class DockerCloudLapMachine implements LapMachineLike {
     const delay = Number(process.env.PDF_SLOT_QUEUE_DELAY_MS ?? 60_000);
     let waits = 0;
     for (;;) {
+      // A missing snapshot is a repo/config error; a lookup 5xx/auth failure
+      // and every restore/wait failure are platform failures that must defer
+      // the lap, not burn an attempt.
+      let snap: CloudSnapshot;
       try {
-        const snap = await api.getSnapshot(snapshot);
+        snap = await api.getSnapshot(snapshot);
+      } catch (e: any) {
+        const msg = String(e?.message ?? e);
+        if (this.isNotFound(e))
+          throw new Error(
+            `docker-cloud snapshot "${snapshot}" was not found — bake it first: foreman base bake --platform docker-cloud --name <versioned-name>`
+          );
+        throw new InfraUnavailableError(`docker-cloud snapshot lookup failed: ${msg.slice(0, 180)}`, "ssh");
+      }
+      try {
         const launchOverrides = withNetworkPolicies({ labels: { ...labels } }, dockerCloudNetworkPolicies(), "networkPolicies");
         const restored = await snap.restore(
           { displayName: this.name, launchOverrides },
-          // stable key: a transport failure after the service accepted the
-          // restore must replay the same sandbox, never create a second one
-          { timeoutMs: WAIT_MS, idempotencyKey: `docker-cloud-restore-${this.name}` }
+          // stable per wait: a transport failure after the service accepted
+          // the restore replays the same sandbox; a quota retry gets a new key
+          // so it cannot replay a cached rejection
+          { timeoutMs: WAIT_MS, idempotencyKey: `docker-cloud-restore-${this.name}-w${waits}` }
         );
         await restored.waitUntilRunning({ timeoutMs: WAIT_MS });
         // set the billing bound AFTER the restore: the snapshot's own create
@@ -436,14 +462,11 @@ export class DockerCloudLapMachine implements LapMachineLike {
         }
         this.sandbox = current;
         if (waits > 0) this.log(`machine-slot queue: slot freed after ${waits} wait(s) — booting ${this.name}`);
-        this.log(`docker-cloud sandbox ${this.name} ready (${restored.name})`);
-        return restored;
+        this.log(`docker-cloud sandbox ${this.name} ready (${current.name})`);
+        return current;
       } catch (e: any) {
         const msg = String(e?.message ?? e);
-        if (!this.isQuota(e)) {
-          if (/snapshot/i.test(msg)) throw new Error(`docker-cloud snapshot "${snapshot}" is not usable: ${msg.slice(0, 220)}`);
-          throw new InfraUnavailableError(`docker-cloud restore failed: ${msg.slice(0, 180)}`, "ssh");
-        }
+        if (!this.isQuota(e)) throw new InfraUnavailableError(`docker-cloud restore failed: ${msg.slice(0, 180)}`, "ssh");
         if (Date.now() + delay > deadline)
           throw new InfraUnavailableError(`machine-slot queue exhausted after ${waits} wait(s): ${msg.slice(0, 120)}`, "quota");
         waits++;

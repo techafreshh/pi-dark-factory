@@ -125,7 +125,10 @@ Machine-mode lap machines (instabox, boxd, daytona, e2b, instavm, docker-cloud) 
 JSONLs in `issues/<n>/` — clones, sessions and the machine itself live and die on the
 platform's side. Docker Cloud Sandboxes are the only machine lane that needs no host KVM
 (and therefore works in the Compose install); its credential is `DOCKER_ID` + `DOCKER_PAT`
-with the `sandbox:use` permission.
+with the `sandbox:use` permission. Cloud sandboxes are **account-scoped**, not state-dir
+scoped: a factory's janitor only recognizes its own ledger. Run one Docker account per
+factory state dir (or isolate test state dirs on their own account), otherwise another
+factory's janitor can reap the `pdf-*` lap sandboxes it cannot account for.
 
 A shared dev base (`foreman base bake`) is recorded under
 `base-snapshot.json` → `shared-base.platforms.<platform>`; repos say

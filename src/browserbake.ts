@@ -50,8 +50,10 @@ const TOOLCHAIN_INSTALL = [
   // separately from the distro chromium package (noble's chromium is a snap
   // transitional package that cannot install in a container).
   `DEPS="fonts-liberation libnss3 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2"`,
+  // the deps are unconditional: Playwright's Chromium needs them even when a
+  // distro chromium already exists; the distro package itself is optional
   `apt_wait install -y $DEPS libasound2t64 || apt_wait install -y $DEPS libasound2 || true`,
-  `apt_wait install -y chromium chromium-driver || true`,
+  `(command -v chromium >/dev/null 2>&1) || apt_wait install -y chromium chromium-driver || true`,
   // the e2e toolchain: one shared project whose node_modules the suites
   // symlink (ESM import specifiers ignore NODE_PATH)
   `cd ${BOX_TOOLCHAIN_DIR}`,

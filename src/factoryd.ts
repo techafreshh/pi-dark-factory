@@ -146,7 +146,7 @@ export function startFactoryd(opts: FactorydOpts) {
           // 409 = one is live, 400 = validation
           const body = await readJson(req);
           if (typeof body.platform !== "string" || !body.platform || typeof body.name !== "string" || !body.name)
-            return fail(422, "body must be {platform: 'instabox'|'boxd'|'daytona'|'e2b', name: '<versioned>', seed?, seedKind?, alias?}");
+            return fail(422, "body must be {platform: 'instabox'|'boxd'|'daytona'|'e2b'|'docker-cloud', name: '<versioned>', seed?, seedKind?, alias?}");
           try {
             const r = spawnBaseBake(opts.stateDir, {
               platform: body.platform,

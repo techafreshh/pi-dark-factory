@@ -733,7 +733,24 @@ async function bakeDockerCloud(
       `rm -rf "$HOME/.config/gh" 2>/dev/null || true`,
       `echo SCRUB_OK`,
     ].join("\n");
-    await dockerCloudBash(sandbox, scrub, { timeoutMs: 60_000 });
+    const scrubbed = await dockerCloudBash(sandbox, scrub, { timeoutMs: 60_000 });
+    if (scrubbed.code !== 0 || !scrubbed.stdout.includes("SCRUB_OK"))
+      throw new Error(`bake scrub failed (exit ${scrubbed.code}): ${(scrubbed.stderr || scrubbed.stdout).trim().slice(0, 400)}`);
+    // A multi-GB snapshot is the one place a credential would persist. Verify
+    // the scrub actually took effect before capturing it.
+    const check = [
+      `set -u`,
+      `REPO_DIR=${escapeSh(dx.repo_dir)}`,
+      `BAD=$(grep -RIl --exclude-dir=node_modules --exclude-dir=.git -E 'x-access-token|ghp_|github_pat_|gho_|ghs_' "$HOME" 2>/dev/null | head -5 || true)`,
+      `if [ -f "$REPO_DIR/.git/config" ] && grep -Eq 'x-access-token|ghp_|github_pat_|gho_|ghs_' "$REPO_DIR/.git/config"; then BAD="$BAD $REPO_DIR/.git/config"; fi`,
+      `if [ -n "$BAD" ]; then echo "TOKEN_RESIDUE:$BAD"; exit 33; fi`,
+      `echo SCRUB_CLEAN`,
+    ].join("\n");
+    const checked = await dockerCloudBash(sandbox, check, { timeoutMs: 60_000 });
+    if (checked.code !== 0 || !checked.stdout.includes("SCRUB_CLEAN"))
+      throw new Error(
+        `bake scrub verification failed (exit ${checked.code}): ${(checked.stdout || checked.stderr).trim().slice(0, 500)} — refusing to snapshot a credential-bearing filesystem`
+      );
 
     receipt(stateDir, `bake ${slug}: capturing cloud snapshot ${displayName}`, slug);
     const snap = await sandbox.snapshot(

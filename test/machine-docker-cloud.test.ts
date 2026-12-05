@@ -79,7 +79,7 @@ function fakeProcess(stdout: string, rc = 0): { proc: CloudProcess; started: any
   return { proc, started };
 }
 
-function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Error; runError?: Error; stageRc?: number } = {}) {
+function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Error; runError?: Error; stageRc?: number; snapshotError?: Error } = {}) {
   const calls: any = {
     getSnapshot: [] as string[],
     restores: [] as any[],
@@ -173,6 +173,7 @@ function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Erro
     },
     async getSnapshot(name) {
       calls.getSnapshot.push(name);
+      if (opts.snapshotError) throw opts.snapshotError;
       return snapshot;
     },
     async launchKit() {
@@ -259,6 +260,20 @@ describe("DockerCloudLapMachine", () => {
       if (had === undefined) delete process.env.PDF_DOCKER_CLOUD_NETWORK;
       else process.env.PDF_DOCKER_CLOUD_NETWORK = had;
     }
+  });
+
+  test("a missing snapshot is a config error; a restore failure mentioning snapshot is infra", async () => {
+    const notFound: any = new Error("not found");
+    notFound.httpStatus = 404;
+    const missing = fakeClient({ snapshotError: notFound });
+    const m1 = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, missing.client);
+    await expect(m1.bash("true")).rejects.toThrow(/was not found/);
+
+    const restore: any = new Error("snapshot snapshots/x restore failed");
+    restore.httpStatus = 500;
+    const broken = fakeClient({ restoreError: restore });
+    const m2 = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, broken.client);
+    await expect(m2.bash("true")).rejects.toBeInstanceOf(InfraUnavailableError);
   });
 
   test("bash maps the framed exec output onto ShRes", async () => {

@@ -1,4 +1,5 @@
 import type { MachineMode, RepoConfig, StageName } from "./types";
+import { machineNameFor } from "./instabox";
 
 /**
  * Runtime context — the "where am I and what are the rules" brief every
@@ -36,6 +37,20 @@ export interface RuntimeContextInfo {
    *  component libraries. Unset/true renders nothing — the skill speaks for
    *  itself. */
   uiLibraries?: boolean;
+}
+
+/** The mode-specific "where am I" facts for a Docker Cloud lap. Kept here
+ *  (not inline in tick.ts) so the mode-switch text is testable. */
+export function dockerCloudRuntimeFacts(
+  cfg: RepoConfig,
+  issue: number,
+  lapId?: number
+): { where: string; toolchain: string } {
+  const dir = cfg.env.docker_cloud?.repo_dir ?? "/home/agent/workspace/repo";
+  return {
+    where: `your own ephemeral Docker Cloud sandbox "${machineNameFor(cfg.slug, issue, lapId)}" — a hardware-isolated cloud microVM; the clone of ${cfg.repo} lives at ${dir}; git, gh (token via env), bun and the toolchain are preinstalled; network egress follows the Docker Cloud account policy`,
+    toolchain: `whatever the snapshot ships — bun, node, git, gh (token via env), python3, curl; network egress follows the Docker Cloud account policy`,
+  };
 }
 
 export function buildRuntimeContext(cfg: RepoConfig, info: RuntimeContextInfo): string {
