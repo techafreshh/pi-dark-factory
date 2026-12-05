@@ -21,7 +21,7 @@ import { boxdClientFromEnv, boxdBash, raceDeadline, BOXD_DEFAULT_SNAPSHOT } from
 import { daytonaClientFromEnv, daytonaBash } from "./machine-daytona";
 import { e2bFromEnv } from "./machine-e2b";
 import { instavmClientFromEnv } from "./machine-instavm";
-import { dockerCloudBash, dockerCloudFromEnv } from "./machine-docker-cloud";
+import { dockerCloudBash, dockerCloudFromEnv, dockerCloudNetworkPolicies, withNetworkPolicies } from "./machine-docker-cloud";
 import { Template as E2bTemplate } from "e2b";
 import { Ledger } from "./ledger";
 import { portBusy, resolveScenarioPort, runScenario, runScenarioInMachine } from "./scenario";
@@ -701,7 +701,14 @@ async function bakeDockerCloud(
     } catch {}
     const base = await client.getSnapshot(bootFrom);
     sandbox = await base.restore(
-      { displayName: name, launchOverrides: { labels: { factory: "1", bake: slug } } },
+      {
+        displayName: name,
+        launchOverrides: withNetworkPolicies(
+          { labels: { factory: "1", bake: slug } },
+          dockerCloudNetworkPolicies(),
+          "networkPolicies"
+        ),
+      },
       { timeoutMs: 300_000, idempotencyKey: `repo-bake-${slug}` }
     );
     await sandbox.waitUntilRunning({ timeoutMs: 300_000 });

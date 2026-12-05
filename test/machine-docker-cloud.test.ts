@@ -240,6 +240,20 @@ describe("DockerCloudLapMachine", () => {
     expect(sandbox.displayName).toBe("pdf-factory-smoke-9-i11-g3");
   });
 
+  test("PDF_DOCKER_CLOUD_NETWORK=allow-all rides the restore launch overrides", async () => {
+    const had = process.env.PDF_DOCKER_CLOUD_NETWORK;
+    process.env.PDF_DOCKER_CLOUD_NETWORK = "allow-all";
+    try {
+      const { client, calls } = fakeClient();
+      const m = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, client);
+      await m.bash("true");
+      expect(calls.restores[0].input.launchOverrides.networkPolicies).toEqual([{ mode: "allowAll" }]);
+    } finally {
+      if (had === undefined) delete process.env.PDF_DOCKER_CLOUD_NETWORK;
+      else process.env.PDF_DOCKER_CLOUD_NETWORK = had;
+    }
+  });
+
   test("bash maps the framed exec output onto ShRes", async () => {
     const { client } = fakeClient({ runOut: "BOOTSTRAP_OK" });
     const m = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, client);

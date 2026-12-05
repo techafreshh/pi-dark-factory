@@ -135,7 +135,10 @@ Ask in one batch. The defaults hold on "just set it up".
      login, no local image. Set the account policy once with
      `sbx --cloud policy init balanced` (or `deny-all` + allows), and watch
      the Docker credit: the mode defaults to a cloud-priced 10 implement
-     attempts/day and a 2h delete-on-timeout sandbox TTL.
+     attempts/day and a 2h delete-on-timeout sandbox TTL. On a dedicated host
+     or for the first smoke, `PDF_DOCKER_CLOUD_NETWORK=allow-all` rides an
+     inline allow-all policy through the base bake and every lap (unset
+     inherits the account policy; it cannot widen an account deny).
    - `compose` needs docker on the host.
    - `host` needs nothing.
 6. **TinyFish web grounding** (default on): needs `TINYFISH_API_KEY`.

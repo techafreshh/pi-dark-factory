@@ -218,6 +218,9 @@ KVM, no local image and no Docker daemon** — only outbound HTTPS and a Docker 
   Set the account default with `sbx --cloud policy init balanced` (or `deny-all` plus
   explicit allows) and add model-provider/package-registry hosts as needed. Cloud policy
   has no HTTP method/path rules; verify blocks with `sbx --cloud policy log <sandbox>`.
+  For a dedicated host or the first smoke, `PDF_DOCKER_CLOUD_NETWORK=allow-all` adds an
+  inline allow-all policy to the base bake and every lap; `deny-all` locks a sandbox down;
+  unset inherits the account policy. An inline policy cannot widen an account deny.
 - **Docker works inside, with one known caveat:** `docker exec` can see the sandbox
   filesystem instead of the target container's, which also affects `docker compose exec`
   and healthchecks. Container main processes are fine; scenario readiness stays HTTP.

@@ -56,6 +56,25 @@ const STDERR_CAP = 20_000;
 const DEFAULT_TTL_MINUTES = 120;
 const WAIT_MS = 300_000;
 
+/** Optional per-sandbox network policy. Cloud creation otherwise inherits the
+ *  account policy (`sbx --cloud policy init ...`), which a fresh account may
+ *  not have set. `PDF_DOCKER_CLOUD_NETWORK=allow-all` is the dedicated-host /
+ *  first-smoke setting; `deny-all` is a hard lockdown; unset = inherit. */
+export function dockerCloudNetworkPolicies(): Array<{ mode: "allowAll" | "denyAll" }> | undefined {
+  const v = (process.env.PDF_DOCKER_CLOUD_NETWORK ?? "").trim().toLowerCase();
+  if (v === "allow-all") return [{ mode: "allowAll" }];
+  if (v === "deny-all") return [{ mode: "denyAll" }];
+  return undefined;
+}
+
+/** The inline policy rides both create-from-kit and snapshot-restore inputs. */
+export function withNetworkPolicies(input: any, policies: ReturnType<typeof dockerCloudNetworkPolicies>, key: "networkPolicies" | "network") {
+  if (!policies) return input;
+  return key === "network"
+    ? { ...input, network: { ...(input.network ?? {}), policies } }
+    : { ...input, networkPolicies: policies };
+}
+
 /** The narrow SDK seam. The real implementation wraps `@docker/sandboxes`;
  *  tests inject a fake built from recorded SDK shapes. Only the fields the
  *  driver reads are promised. */
@@ -433,8 +452,9 @@ export class DockerCloudLapMachine implements LapMachineLike {
     for (;;) {
       try {
         const snap = await api.getSnapshot(snapshot);
+        const launchOverrides = withNetworkPolicies({ labels: { ...labels } }, dockerCloudNetworkPolicies(), "networkPolicies");
         const restored = await snap.restore(
-          { displayName: this.name, launchOverrides: { labels: { ...labels } } },
+          { displayName: this.name, launchOverrides },
           // stable key: a transport failure after the service accepted the
           // restore must replay the same sandbox, never create a second one
           { timeoutMs: WAIT_MS, idempotencyKey: `docker-cloud-restore-${this.name}` }

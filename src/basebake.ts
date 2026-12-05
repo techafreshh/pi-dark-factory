@@ -34,7 +34,7 @@ import { Template as E2bTemplate } from "e2b";
 import { browserBakeScript } from "./browserbake";
 import { pentheraSpec } from "./security";
 import { escapeSh, machineBash } from "./machine";
-import { dockerCloudBash, dockerCloudFromEnv } from "./machine-docker-cloud";
+import { dockerCloudBash, dockerCloudFromEnv, dockerCloudNetworkPolicies, withNetworkPolicies } from "./machine-docker-cloud";
 import { readBases, setBasePlatform, SHARED_BASE_ALIAS } from "./sharedbase";
 import { receipt } from "./receipts";
 import { MACHINE_MODES, type MachineMode } from "./types";
@@ -647,12 +647,16 @@ async function bakeDockerCloudBase(
     log(`launching Docker Cloud shell kit as ${sandboxName}`);
     sandbox = await client.launchKit(
       seed.value || "shell",
-      {
-        displayName: sandboxName,
-        resources: "small",
-        lifecycle: { timeoutMs: 120 * 60_000, onTimeout: "delete" },
-        labels: { factory: "1", base: name },
-      },
+      withNetworkPolicies(
+        {
+          displayName: sandboxName,
+          resources: "small",
+          lifecycle: { timeoutMs: 120 * 60_000, onTimeout: "delete" },
+          labels: { factory: "1", base: name },
+        },
+        dockerCloudNetworkPolicies(),
+        "network"
+      ),
       { timeoutMs: 300_000, idempotencyKey: `base-bake-${name}` }
     );
     await sandbox.waitUntilRunning({ timeoutMs: 300_000 });

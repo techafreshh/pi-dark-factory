@@ -208,6 +208,7 @@ inherit them:
 | `PDF_POOL_E2B` | 10 | concurrent factory sandboxes on E2B (Hobby plan cap) |
 | `PDF_POOL_INSTAVM` | 5 | concurrent factory VMs on InstaVM (Free plan cap) |
 | `PDF_POOL_DOCKER_CLOUD` | 5 | concurrent Docker Cloud Sandboxes (the account quota is 10; every sandbox is metered) |
+| `PDF_DOCKER_CLOUD_NETWORK` | unset (inherit) | `allow-all` / `deny-all` inline policy for docker-cloud base bakes and laps; unset uses the cloud account policy |
 | `PDF_AGING_MINUTES` | 30 | a waiting request moves up one priority level per this many minutes |
 | `PDF_SLOT_WAIT_MS` | 840000 | how long a tick waits for a slot before it parks its request and exits |
 | `PDF_FLEET_DAILY_ATTEMPTS` | 0 (off) | implement attempts across every repo per UTC day |
