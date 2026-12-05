@@ -250,87 +250,40 @@ async function runOneStageCloud(
       `PDFARGS ${Buffer.from(piArgs.join("\0"), "utf8").toString("base64")}`,
       `PDFPROMPT ${Buffer.from(o.prompt, "utf8").toString("base64")}`,
     ].join("\n") + "\n";
+  // The `start` + stream path lost the stage output in the first live lap
+  // (the process exited 0 with no chunks). Use the proven captured-exec path:
+  // write the three-line payload to a sandbox file, run the driver with that
+  // file on stdin, and capture stdout/stderr/exit like dockerCloudBash does.
+  const nonce = Math.random().toString(36).slice(2, 8);
+  const payloadPath = `/tmp/.pdf-stage-${nonce}.in`;
   const seconds = Math.max(1, Math.ceil(o.timeoutMs / 1000));
-  const command = `timeout -k 10 ${seconds} bash -c ${escapeSh(STAGE_DRIVER)}`;
-  let proc: CloudProcess;
+  const command = `timeout -k 10 ${seconds} bash -c ${escapeSh(STAGE_DRIVER)} < ${escapeSh(payloadPath)}`;
   try {
-    proc = await sandbox.processes.start(
+    await sandbox.files.write(payloadPath, payload);
+  } catch (e: any) {
+    throw new InfraUnavailableError(`docker-cloud stage payload write failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
+  }
+  let raw: any;
+  try {
+    raw = await sandbox.processes.run(
       { args: ["bash", "-c", command], session: o.session, label: o.session },
-      { timeoutMs: 60_000, idempotencyKey: `${o.session}-${spec.provider}-${spec.model}` }
+      {
+        timeoutMs: o.timeoutMs + 45_000,
+        maxOutputBytes: STDOUT_CAP + STDERR_CAP,
+        idempotencyKey: `${o.session}-${spec.provider}-${spec.model}`,
+      }
     );
   } catch (e: any) {
-    throw new InfraUnavailableError(`docker-cloud stage start failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
-  }
-  let conn: CloudProcessConnection;
-  try {
-    conn = await proc.connect(undefined, {
-      reconnect: true,
-      reconnectTimeoutMs: 60_000,
-      timeoutMs: o.timeoutMs + 60_000,
-    });
-  } catch (e: any) {
-    // the process was accepted but never attached; do not leave it running
-    await proc.signal("kill").catch(() => {});
-    throw new InfraUnavailableError(`docker-cloud stage attach failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
-  }
-
-  let stdout = "";
-  let stderr = "";
-  let code: number | null = null;
-  let timedOut = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<void>((resolve) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      void proc.signal("term").catch(() => {});
-      const kill = setTimeout(() => void proc.signal("kill").catch(() => {}), 10_000);
-      (kill as any).unref?.();
-      resolve();
-    }, o.timeoutMs + 45_000);
-    (timer as any).unref?.();
-  });
-
-  try {
-    await conn.write(payload);
-    await conn.closeStdin();
-    const consume = (async () => {
-      for await (const ev of conn) {
-        if (ev.type === "chunk" && ev.chunk) {
-          const text =
-            typeof ev.chunk.data === "string" ? ev.chunk.data : Buffer.from(ev.chunk.data ?? new Uint8Array()).toString("utf8");
-          if (ev.chunk.stream === "stderr") stderr += text;
-          else stdout += text;
-          if (stdout.length > STDOUT_CAP) stdout = stdout.slice(0, STDOUT_CAP);
-          if (stderr.length > STDERR_CAP) stderr = stderr.slice(0, STDERR_CAP);
-        } else if (ev.type === "exited") {
-          code = ev.exited?.exitCode ?? 0;
-        }
-      }
-    })();
-    // the deadline can win the race; keep a late stream failure from becoming
-    // an unhandled rejection after we have already returned the timeout
-    void consume.catch(() => {});
-    await Promise.race([consume, deadline]);
-    if (code === null && !timedOut) {
-      // the stream ended without an exit event: read the process record once
-      try {
-        const refreshed: any = await proc.refresh?.();
-        if (typeof refreshed?.exitCode === "number") code = refreshed.exitCode;
-        else if (typeof proc.exitCode === "number") code = proc.exitCode;
-      } catch {}
-    }
-  } catch (e: any) {
-    throw new InfraUnavailableError(`docker-cloud stage stream failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
+    throw new InfraUnavailableError(`docker-cloud stage run failed: ${String(e?.message ?? e).slice(0, 160)}`, "ssh");
   } finally {
-    if (timer) clearTimeout(timer);
-    await conn.close().catch(() => {});
+    if (sandbox.files.remove) await sandbox.files.remove(payloadPath).catch(() => {});
   }
-
+  const exit = Number(raw?.exitCode ?? 125);
   const res: ShRes = {
-    code: timedOut ? 124 : (code ?? 125),
-    stdout: stdout.slice(0, STDOUT_CAP),
-    stderr: stderr.slice(0, STDERR_CAP),
-    timedOut,
+    code: exit,
+    stdout: String(raw?.stdout ?? "").slice(0, STDOUT_CAP),
+    stderr: String(raw?.stderr ?? "").slice(0, STDERR_CAP),
+    timedOut: exit === 124,
   };
   return outcomeFromRun(res, spec);
 }

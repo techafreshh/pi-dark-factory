@@ -90,6 +90,7 @@ function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Erro
     onTimeouts: [] as any[],
     closed: 0,
     getSandbox: [] as string[],
+    writes: [] as { path: string; content: string }[],
   };
   const sandbox: CloudSandbox = {
     name: "sandboxes/uid-1",
@@ -119,6 +120,10 @@ function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Erro
         calls.runs.push({ input, options });
         if (opts.runError) throw opts.runError;
         const cmd = String(input?.args?.[2] ?? "");
+        if (cmd.includes("timeout -k 10")) {
+          const rc = opts.stageRc ?? 0;
+          return { exitCode: rc, stdout: `PDFRC=${rc}\n${CANNED_JSON}\n`, stderr: "", incomplete: false };
+        }
         const nonce = /\.pdf-([a-z0-9]+)-\$\$/.exec(cmd)?.[1] ?? "x";
         const rc = opts.runRc ?? 0;
         const stdout = `PDFRC-${nonce}:${rc}\nPDFO-${nonce}-START\n${opts.runOut ?? "BOOTSTRAP_OK"}\nPDFO-${nonce}-END\nPDFE-${nonce}-START\n\nPDFE-${nonce}-END`;
@@ -134,7 +139,9 @@ function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Erro
       },
     },
     files: {
-      async write() {},
+      async write(path, content) {
+        calls.writes.push({ path, content: String(content) });
+      },
       async read() {
         return "";
       },
@@ -263,7 +270,7 @@ describe("DockerCloudLapMachine", () => {
     expect(res.timedOut).toBe(false);
   });
 
-  test("callStage sends the four-line payload over stdin (never argv/env) and parses the outcome", async () => {
+  test("callStage writes the three-line payload to a sandbox file and runs the driver", async () => {
     const { client, calls } = fakeClient();
     const m = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, client);
     const r = await m.callStage("plan", {
@@ -273,15 +280,14 @@ describe("DockerCloudLapMachine", () => {
       timeoutMs: 9000,
     });
     expect(r.outcome.kind).toBe("ok");
-    expect(calls.runs.length).toBe(1); // bootstrap
-    expect(calls.starts.length).toBe(1); // stage
-    expect(calls.started.stdin).toContain("PDFENV ");
-    expect(calls.started.stdin).toContain("PDFPROMPT ");
-    expect(calls.started.stdin).not.toContain("do the thing"); // base64, not plaintext
-    // the command IS the driver; stdin must be only env/args/prompt
-    expect(calls.started.stdin.trim().split("\n").length).toBe(3);
-    expect(calls.started.closedStdin).toBe(true);
-    expect(String(calls.starts[0].input.args[2])).toContain("timeout -k 10");
+    expect(calls.runs.length).toBe(2); // bootstrap + stage
+    const stage = calls.runs.find((x: any) => String(x.input?.args?.[2] ?? "").includes("timeout -k 10"));
+    expect(stage).toBeTruthy();
+    const payload = calls.writes[calls.writes.length - 1]?.content ?? "";
+    expect(payload).toContain("PDFENV ");
+    expect(payload).toContain("PDFPROMPT ");
+    expect(payload).not.toContain("do the thing"); // base64, not plaintext
+    expect(payload.trim().split("\n").length).toBe(3);
   });
 
   test("a provider failure advances the fallback chain", async () => {
@@ -295,7 +301,7 @@ describe("DockerCloudLapMachine", () => {
     });
     expect(r.outcome.kind).toBe("provider_error");
     expect(r.modelsTried.map((t) => t.spec.model)).toEqual(["p/a", "p/b"]);
-    expect(calls.starts.length).toBe(2);
+    expect(calls.runs.filter((x: any) => String(x.input?.args?.[2] ?? "").includes("timeout -k 10")).length).toBe(2);
   });
 
   test("destroy deletes the sandbox and closes the client", async () => {
