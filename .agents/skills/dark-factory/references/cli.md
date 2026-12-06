@@ -31,7 +31,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `base ensure --platform P [--alias A] [--name N] [--yes] [--wait]` | no-op when the alias (default `shared-base`) already maps P; otherwise explains and **only bakes with `--yes`** |
 | `bake SLUG [--wait]` | **spends cloud time**: server-side per-repo golden-snapshot bake |
 
-CLI quirks (v0.1.4):
+CLI quirks (v0.1.5):
 - **`-f` does not follow.** Use `--follow`.
 - **`--file` takes a value.** On `discoveries`, write `--file yes`.
 - **Warnings and graph problems aren't printed.** `config --json` hides
