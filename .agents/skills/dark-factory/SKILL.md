@@ -49,6 +49,7 @@ server-side is handed to the operator as an exact command (see
   | `daytona` | the same, on a Daytona cloud sandbox (SDK transport) |
   | `e2b` | the same, on an E2B Firecracker sandbox (SDK transport) |
   | `instavm` | the same, on an InstaVM microVM (raw REST; needs a card on file even on Free) |
+  | `docker-cloud` | the same, on a Docker Cloud Sandbox (SDK transport; no host KVM) |
   | `compose` | root inside the product's docker-compose worker service |
   | `host` | plain processes on the VPS |
 
@@ -191,7 +192,10 @@ roster shows each provider, model id, context window, and which thinking
 levels a model actually supports.
 
 **Write the config.** Start from `templates/config.example.json`: fill the
-models and pick `env.mode`. Show it, get a yes, then:
+models and pick `env.mode`. For a docker-cloud lane,
+`templates/config.docker-cloud.example.json` shows the mode block, the
+`shared-base` snapshot token and the 10-attempt default. Show it, get a yes,
+then:
 
 ```bash
 dark-factory config SLUG --json "$(cat config.json)"
@@ -239,6 +243,12 @@ Decisions to walk with the user:
   - `instavm` (needs `INSTAVM_API_KEY` **and a card on file even on Free**;
     no shared dev base — its snapshot build disk is capped at 3 GiB, so keep
     it lean and per-repo; run the gating smoke before trusting it with laps).
+  - `docker-cloud` (needs `DOCKER_ID` + `DOCKER_PAT` with the `sandbox:use`
+    permission; use `"snapshot": "shared-base"`. No host KVM and it works in
+    the Compose stack too. Because each lap is a metered sandbox-hour, leave
+    `limits.daily_attempts` at the mode's default 10 (or lower) and use the
+    `ttl_minutes` delete-on-timeout bound; the account network policy is
+    separate from local policy).
   - `compose` (stages run as root in the repo's own `docker-compose.yml`
     worker; until one exists, `env.image` must carry the toolchain, e.g.
     `node:22`).
@@ -273,7 +283,7 @@ Decisions to walk with the user:
 what each alias resolves to per platform. `shared-base` is the operator's
 shared dev base: node, python3, go, git, gh, bun, pi, Chromium + the e2e
 toolchain and penthera, baked once per platform with `foreman base bake`
-(instabox, boxd, daytona, e2b). A repo on `shared-base` needs **no bake**.
+(instabox, boxd, daytona, e2b, docker-cloud). A repo on `shared-base` needs **no bake**.
 - **Small extras:** install them in the scenario `setup` or the repo's own
   scripts.
 - **A repo with its own deps:** `foreman bake SLUG` builds a literal
@@ -461,9 +471,9 @@ details are in the repo's `docs/operations.md`.
 |---|---|
 | deploy new factory code | `cd /home/factory/pi-dark-factory && sudo -u factory git pull --ff-only` (+ `bun install` if `package.json` changed), then `sudo systemctl restart pi-factoryd`. Restarts are safe mid-lap (`KillMode=process`); ticks load fresh code by themselves |
 | provider keys, top-ups, new models | edit the factory user's `~/.pi/agent/models.json` / `auth.json`; check with `dark-factory models` |
-| GitHub, InstaBox, boxd, Daytona, E2B, InstaVM or TinyFish keys | `/home/factory/factoryd.env` (600), then restart `pi-factoryd`. Daytona keys need the sandbox+snapshot write/delete scopes (a create-only key 403s every delete and the janitor silently can't reap) |
+| GitHub, InstaBox, boxd, Daytona, E2B, InstaVM, Docker Cloud (`DOCKER_ID` + `DOCKER_PAT`) or TinyFish keys | `/home/factory/factoryd.env` (600), then restart `pi-factoryd`. Daytona keys need the sandbox+snapshot write/delete scopes (a create-only key 403s every delete and the janitor silently can't reap) |
 | ClinePass keys | `/home/factory/state/clinepass.keys`, one per line, live-reloaded |
-| bake a shared dev base (machine repos) | from the laptop: `dark-factory base ensure --platform <p> --yes --wait` (or `base bake --platform <p> --name factory-dev-<p>-r1 --wait`). Server-side fallback: `sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/pi-dark-factory && bun src/foreman.ts base bake --state-dir /home/factory/state --platform <instabox\|boxd\|daytona\|e2b> --name factory-dev-<platform>-r1'`. Seeds from the provider's richest stock image (instabox `agent-browser`, boxd default Ubuntu, daytona `daytona-medium`, e2b `base`), installs node/python/go/git/gh/bun/pi plus Chromium + the e2e toolchain and penthera, smokes every one, then records the snapshot under `shared-base.platforms.<platform>`. Use a new versioned name per bake (r2, r3) and keep the old as rollback. InstaVM is excluded (3 GiB snapshot build disk) |
+| bake a shared dev base (machine repos) | from the laptop: `dark-factory base ensure --platform <p> --yes --wait` (or `base bake --platform <p> --name factory-dev-<p>-r1 --wait`). Server-side fallback: `sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/pi-dark-factory && bun src/foreman.ts base bake --state-dir /home/factory/state --platform <instabox\|boxd\|daytona\|e2b\|docker-cloud> --name factory-dev-<platform>-r1'`. Seeds from the provider's richest stock image (instabox `agent-browser`, boxd default Ubuntu, daytona `daytona-medium`, e2b `base`, docker-cloud the `shell` kit), installs node/python/go/git/gh/bun/pi plus Chromium + the e2e toolchain and penthera, smokes every one, then records the snapshot under `shared-base.platforms.<platform>`. Use a new versioned name per bake (r2, r3) and keep the old as rollback. InstaVM is excluded (3 GiB snapshot build disk); Docker Cloud is included (the `shell` kit). |
 | bake a repo snapshot (machine repos) | from the laptop: `dark-factory bake SLUG [--from BASE] [--name SNAPSHOT] --wait`. Server-side fallback: `sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/pi-dark-factory && bun src/foreman.ts bake SLUG --state-dir /home/factory/state'`. A per-repo bake **layers** the repo's `env.<platform>.bake` on the configured snapshot: a `shared-base` (or any base alias) boots that base, saves `<slug>-base` and switches the config to it; an empty snapshot boots the platform's first-bake seed; a literal enriches that repo-owned snapshot in place. It refuses to overwrite an alias or a shared base's physical snapshot. Prefer the shared base alone unless the repo needs its own environment layer |
 | upgrade a shared base | `foreman base bake --platform <p> --name factory-dev-<p>-r2` (new versioned name). The command flips `shared-base.platforms.<p>`; the old snapshot stays as a rollback alias |
 | `ui.enabled:false` or other non-allowlisted config | edit `state/repos/SLUG/config.json` |
