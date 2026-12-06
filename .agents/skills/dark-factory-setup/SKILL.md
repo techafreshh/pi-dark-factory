@@ -628,7 +628,9 @@ Verify from outside:
 ## Phase 7 — smoke lap (optional; small token spend)
 
 Use a toy repo with a tiny PRD. Run it through the `dark-factory` skill from
-this server, or with `foreman` directly:
+this server, or with `foreman` directly. **`onboard` writes `env.mode: "host"`**;
+the config edit below is the mode decision, not an optional tweak — write the
+chosen mode before the first tick.
 
 ```sh
 F='sudo -u factory -H bash -lc'

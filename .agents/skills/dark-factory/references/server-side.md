@@ -1,0 +1,18 @@
+# Server-side operations
+
+Name these to the operator with the exact command. Never improvise them. The
+details are in the repo's `docs/operations.md`.
+
+| need | operator command or action |
+|---|---|
+| deploy new factory code | `cd /home/factory/pi-dark-factory && sudo -u factory git pull --ff-only` (+ `bun install` if `package.json` changed), then `sudo systemctl restart pi-factoryd`. Restarts are safe mid-lap (`KillMode=process`); ticks load fresh code by themselves |
+| provider keys, top-ups, new models | edit the factory user's `~/.pi/agent/models.json` / `auth.json`; check with `dark-factory models` |
+| GitHub, InstaBox, boxd, Daytona, E2B, InstaVM, Docker Cloud (`DOCKER_ID` + `DOCKER_PAT`) or TinyFish keys | `/home/factory/factoryd.env` (600), then restart `pi-factoryd`. Daytona keys need the sandbox+snapshot write/delete scopes (a create-only key 403s every delete and the janitor silently can't reap) |
+| ClinePass keys | `/home/factory/state/clinepass.keys`, one per line, live-reloaded |
+| bake a shared dev base (machine repos) | from the laptop: `dark-factory base ensure --platform <p> --yes --wait` (or `base bake --platform <p> --name factory-dev-<p>-r1 --wait`). Server-side fallback: `sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/pi-dark-factory && bun src/foreman.ts base bake --state-dir /home/factory/state --platform <instabox\|boxd\|daytona\|e2b\|docker-cloud> --name factory-dev-<platform>-r1'`. Seeds from the provider's richest stock image (instabox `agent-browser`, boxd default Ubuntu, daytona `daytona-medium`, e2b `base`, docker-cloud the `shell` kit), installs node/python/go/git/gh/bun/pi plus Chromium + the e2e toolchain and penthera, smokes every one, then records the snapshot under `shared-base.platforms.<platform>`. Use a new versioned name per bake (r2, r3) and keep the old as rollback. InstaVM is excluded (3 GiB snapshot build disk); Docker Cloud is included (the `shell` kit). |
+| bake a repo snapshot (machine repos) | from the laptop: `dark-factory bake SLUG [--from BASE] [--name SNAPSHOT] --wait`. Server-side fallback: `sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/pi-dark-factory && bun src/foreman.ts bake SLUG --state-dir /home/factory/state'`. A per-repo bake **layers** the repo's `env.<platform>.bake` on the configured snapshot: a `shared-base` (or any base alias) boots that base, saves `<slug>-base` and switches the config to it; an empty snapshot boots the platform's first-bake seed; a literal enriches that repo-owned snapshot in place. It refuses to overwrite an alias or a shared base's physical snapshot. Prefer the shared base alone unless the repo needs its own environment layer |
+| upgrade a shared base | `foreman base bake --platform <p> --name factory-dev-<p>-r2` (new versioned name). The command flips `shared-base.platforms.<p>`; the old snapshot stays as a rollback alias |
+| `ui.enabled:false` or other non-allowlisted config | edit `state/repos/SLUG/config.json` |
+| offboard a repo | `pause` it, move `state/repos/SLUG` aside, `cleanup`. Ledger rows stay as history |
+| dashboard, backups, restore | `pi-factory-dashboard`, `pi-factory-backup.timer`, `bun bin/backup.ts list \| restore <id> <empty-dir>` |
+| browser acceptance (e2e verify gate / PRD walk / security audit) | patch the repo config `{"acceptance":{"e2e":true,"prd_check":true,"security":true}}`. A `shared-base` repo already has the toolchain (Chromium + e2e + penthera); a host/compose repo runs `host-tools`, and a per-repo machine snapshot needs a re-`bake`. Then `acceptance SLUG` to walk the PRD once. Backlog slicing stores the PRD automatically; `prd` updates it without re-slicing. Details: `docs/acceptance.md` |
