@@ -82,24 +82,48 @@ describe("parseSecretsFile (strict write path)", () => {
   });
 
   test("names the factory delivers itself reject — they would fight the forced channels", () => {
-    for (const name of ["GITHUB_TOKEN", "GH_TOKEN", "TINYFISH_API_KEY", "FACTORY_API_KEY", "DOCKER_PAT", "PDF_L_ENV"]) {
+    for (const name of ["GITHUB_TOKEN", "GH_TOKEN", "TINYFISH_API_KEY", "FACTORY_API_KEY", "DOCKER_PAT", "PDF_L_ENV", "GIT_CONFIG_COUNT"]) {
       expect(isReservedSecretName(name)).toBe(true);
       expect(() => parseSecretsFile(`${name}=x\n`)).toThrow(/delivered by the factory itself/);
     }
     expect(isReservedSecretName("STRIPE_KEY")).toBe(false);
   });
+
+  test("process/runtime plumbing names reject — the overlay would hijack the stage", () => {
+    for (const name of ["PATH", "HOME", "USER", "SHELL", "PWD", "ENV", "BASH_ENV", "NODE_OPTIONS", "LD_PRELOAD", "PI_BIN"]) {
+      expect(isReservedSecretName(name)).toBe(true);
+      expect(() => parseSecretsFile(`${name}=x\n`)).toThrow(/delivered by the factory itself/);
+    }
+  });
 });
 
 describe("writeRepoSecrets (atomic, 600, values never echoed)", () => {
-  test("writes a 600-mode normalized file and returns names only", () => {
+  test("writes a 600-mode file and returns names only; the validated original text is preserved", () => {
     const state = stateWithRepo();
-    const r = writeRepoSecrets(state, "app", 'STRIPE_KEY="sk_live_1"\nEMPTY=\n');
+    const content = 'STRIPE_KEY="sk_live_1"\nEMPTY=\n';
+    const r = writeRepoSecrets(state, "app", content);
     expect(r.names.sort()).toEqual(["EMPTY", "STRIPE_KEY"]);
     expect(r).not.toHaveProperty("values");
     const path = secretsPath(state, "app");
     expect(r.path).toBe(path);
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(readFileSync(path, "utf8")).toBe("STRIPE_KEY=sk_live_1\nEMPTY=\n"); // quotes stripped
+    // stored verbatim: re-rendering parsed values would silently rewrite
+    // quoted values (review finding — round-trip corruption)
+    expect(readFileSync(path, "utf8")).toBe(content);
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  test("round-trips values that start and end with quotes (the review's corruption case)", () => {
+    const state = stateWithRepo();
+    const content = `A='"quoted"'\nB="'single'"\nC="j v"\n`;
+    const before = parseSecretsFile(content);
+    writeRepoSecrets(state, "app", content);
+    expect(readRepoSecrets(state, "app")).toEqual(before);
+    expect(readRepoSecrets(state, "app")).toEqual({ A: '"quoted"', B: "'single'", C: "j v" });
+    // a second write of the stored text is stable
+    const stored = readFileSync(secretsPath(state, "app"), "utf8");
+    writeRepoSecrets(state, "app", stored);
+    expect(readRepoSecrets(state, "app")).toEqual(before);
     rmSync(state, { recursive: true, force: true });
   });
 

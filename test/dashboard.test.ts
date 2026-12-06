@@ -39,8 +39,8 @@ led.endStage(s3, "provider_error", null, "402 insufficient balance",
 led.endLap(lap3, "blocked", "plan stage failed");
 
 mkdirSync(join(dir, "repos", "alpha"), { recursive: true });
-writeFileSync(join(dir, "repos", "alpha", "config.json"), JSON.stringify({ repo: R1, env: { mode: "instabox" }, secrets: ["STRIPE_KEY", "RESEND_KEY"] }));
-writeFileSync(join(dir, "repos", "alpha", "secrets.env"), "STRIPE_KEY=sk_live_dashboard\n");
+writeFileSync(join(dir, "repos", "alpha", "config.json"), JSON.stringify({ repo: R1, env: { mode: "instabox" }, secrets: ["STRIPE_KEY", "RESEND_KEY", "EMPTY_KEY"] }));
+writeFileSync(join(dir, "repos", "alpha", "secrets.env"), 'STRIPE_KEY=sk_live_dashboard\nEMPTY_KEY=""\n');
 writeFileSync(join(dir, "repos", "alpha", "paused"), "2026-11-01T00:00:00.000Z every model failed on billing\n");
 mkdirSync(join(dir, "repos", "beta"), { recursive: true });
 writeFileSync(join(dir, "repos", "beta", "config.json"), JSON.stringify({ repo: R2, limits: { daily_attempts: 1 } }));
@@ -133,8 +133,10 @@ describe("listProjects", () => {
   test("secrets readiness rides the row as names only — never values", () => {
     const rows = listProjects(led.db);
     const alpha = rows.find((r) => r.slug === "alpha")!;
-    expect(alpha.secrets.expected).toBe(2);
-    expect(alpha.secrets.missing).toEqual(["RESEND_KEY"]); // STRIPE_KEY is set in the 600-mode file
+    expect(alpha.secrets.expected).toBe(3);
+    // STRIPE_KEY is set; RESEND_KEY is absent; EMPTY_KEY="" is an EMPTY value
+    // (quotes stripped), so it counts as missing exactly like the tick gate
+    expect(alpha.secrets.missing).toEqual(["RESEND_KEY", "EMPTY_KEY"]);
     const beta = rows.find((r) => r.slug === "beta")!;
     expect(beta.secrets).toEqual({ expected: 0, missing: [] });
     expect(JSON.stringify(rows)).not.toContain("sk_live_dashboard");

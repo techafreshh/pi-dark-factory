@@ -35,7 +35,10 @@ export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *  these names would fight the forced channels: GITHUB_TOKEN and
  *  TINYFISH_API_KEY are force-exported into every machine stage, while
  *  FACTORY_API_KEY and DOCKER_PAT are deliberately kept out of agent envs
- *  (src/agentenv.ts DENY). */
+ *  (src/agentenv.ts DENY). The process/runtime names are the hijack class:
+ *  the overlay is applied AFTER the allowlist/forced exports, so a secret
+ *  named PATH, HOME, LD_PRELOAD, BASH_ENV, NODE_OPTIONS (or a GIT_ or PI_
+ *  internal) would replace what the stage or the driver itself runs with. */
 export const RESERVED_SECRET_NAMES: readonly string[] = [
   "FACTORY_API_KEY",
   "DARK_FACTORY_LAPTOP_KEY",
@@ -43,10 +46,22 @@ export const RESERVED_SECRET_NAMES: readonly string[] = [
   "GITHUB_TOKEN",
   "GH_TOKEN",
   "TINYFISH_API_KEY",
+  // process/runtime plumbing (review finding: a typo would break every lap)
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "PWD",
+  "ENV",
+  "BASH_ENV",
+  "NODE_OPTIONS",
 ];
 
-/** The machine driver's own env-file protocol owns this prefix. */
-export const RESERVED_SECRET_PREFIXES: readonly string[] = ["PDF_"];
+/** The machine driver's protocol owns PDF_*, the driver's env carries PI_*
+ *  and GIT_*, and the loader/agent-env plumbing owns LD_* — a repo secret
+ *  must never shadow any of them. */
+export const RESERVED_SECRET_PREFIXES: readonly string[] = ["PDF_", "PI_", "GIT_", "LD_"];
 
 export function isReservedSecretName(name: string): boolean {
   return RESERVED_SECRET_NAMES.includes(name) || RESERVED_SECRET_PREFIXES.some((p) => name.startsWith(p));
@@ -117,18 +132,21 @@ export function readRepoSecrets(stateDir: string, slug: string): Record<string, 
 
 /** Validate + write the whole file atomically (tmp + rename), mode 600 so
  *  the factory user is the only reader. Returns the parsed names only —
- *  never the values. */
+ *  never the values.
+ *
+ *  The validated ORIGINAL text is stored, not a re-render of the parsed
+ *  values: parseLine trims and strips one pair of surrounding quotes, so
+ *  re-serializing corrupts values that legitimately start+end with quotes
+ *  (`B='"quoted"'` would be written back as `B="quoted"` and read as
+ *  `quoted`). Storing the original makes read-back byte-identical to the
+ *  validated parse; comments and ordering survive too. */
 export function writeRepoSecrets(stateDir: string, slug: string, content: string): { path: string; names: string[] } {
   const values = parseSecretsFile(content); // throws with the line number
   const dir = join(stateDir, "repos", slug);
   if (!existsSync(join(dir, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
-  // normalize (quotes stripped) so the next read parses the same values
-  const normalized = Object.entries(values)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
   const path = secretsPath(stateDir, slug);
   const tmp = `${path}.candidate-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, normalized ? normalized + "\n" : "", { mode: 0o600 });
+  writeFileSync(tmp, content === "" || content.endsWith("\n") ? content : content + "\n", { mode: 0o600 });
   try {
     chmodSync(tmp, 0o600); // writeFileSync's mode is masked by umask
     renameSync(tmp, path);

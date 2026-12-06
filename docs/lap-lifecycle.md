@@ -25,6 +25,8 @@ dependencies are closed, longest chain first, and lands them through a merge que
    `needs-info` label). Before any claim, a repo declaring product secret NAMES it has not
    set in `state/repos/<slug>/secrets.env` is skipped with a receipt naming them — no
    attempt is spent on a product that cannot boot (`dark-factory secrets <slug> --file`).
+   The skip runs before the reconciliation pass, so a delivered-but-unbooked merge waits
+   until the secret is provided (one tick's delay, never a merge lost).
 2. **Plan** (planner model, read-only by contract; runs in the lap's machine for every
    machine mode — instabox, boxd, daytona, e2b, instavm, docker-cloud — on the VPS for host-mode repos) — writes `plan.md` in a fixed skeleton (approach with
    rejected alternatives, assumptions, repo patterns to mirror with `file:line` citations, files

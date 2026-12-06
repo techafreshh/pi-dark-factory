@@ -51,4 +51,5 @@ into that repo's stages and scenario runs only. The agent NEVER handles a value:
 A declared name that is unset makes ticks skip the repo — the receipt names it and repeats
 the fix command. Accepted file shape: `KEY=VALUE` lines, `#` comments, one pair of
 surrounding quotes stripped, no duplicate names; `GITHUB_TOKEN`, `TINYFISH_API_KEY`,
-`DOCKER_PAT`, `FACTORY_API_KEY` and `PDF_*` are reserved and rejected.
+`DOCKER_PAT`, `FACTORY_API_KEY`, `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`,
+`NODE_OPTIONS` and the `PDF_`/`PI_`/`GIT_`/`LD_` prefixes are reserved and rejected.

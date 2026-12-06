@@ -422,7 +422,10 @@ export async function runSuiteInLane(opts: {
   let report: E2eSummary | null;
   let logTail = "";
   if (opts.lane === "box") {
-    const res = await opts.machineBash!(cmd, { timeoutMs: opts.timeoutMs + 60_000 });
+    // fullCmd, not cmd: the in-box runner has no env channel of its own, so
+    // the repo's secrets ride the script prefix (a suite that hits the
+    // product's API needs its keys)
+    const res = await opts.machineBash!(fullCmd, { timeoutMs: opts.timeoutMs + 60_000 });
     const parsed = parseE2eRunOutput(res.stdout);
     rc = parsed.rc;
     report = parsed.report;

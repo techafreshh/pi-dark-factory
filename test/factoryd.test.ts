@@ -247,7 +247,9 @@ describe("factoryd per-repo secrets routes", () => {
     const { statSync, readFileSync } = await import("node:fs");
     const file = join(repoDir, "secrets.env");
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(readFileSync(file, "utf8")).toBe("STRIPE_KEY=sk_live_secret\n");
+    // the validated original text is stored (re-rendering corrupts quoted
+    // values — review finding), so the upload's quotes survive on disk
+    expect(readFileSync(file, "utf8")).toBe('STRIPE_KEY="sk_live_secret"\n');
 
     const read = await fetch(base + "repos/sec/secrets", { headers: h });
     const readBody = (await read.json()) as any;

@@ -20,6 +20,11 @@ bun test          # lenient parsers, ledger, probes, spawner (fake pi binary),
 Bun runs TypeScript without checking it, so `bun run check` is the type gate: TypeScript is a
 pinned dev dependency, and `tsconfig.json` covers `src/`, `test/`, `bin/`, `pi-extensions/`
 and the declaration shims in `types/` (pi's extension API).
+
+**Keep the checkout path containing `pi-dark-factory`.** `src/lock.ts` recognizes factory
+processes by their cwd, so running the suite from a worktree like `/tmp/pr-29` fails ~22
+tests that depend on the lock/pidfile identification. Use a path such as
+`/tmp/pi-dark-factory-pr-29` for review worktrees.
 The tree type-checks with zero errors; keep it there. A versioned pre-push hook runs the same
 check; enable it once per clone with `git config core.hooksPath .githooks`. The first pass
 to zero (2026-11-09) found three live bugs: the key router called `.delete()` on a plain

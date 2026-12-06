@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { runScenarioInMachine, type ScenarioSpec, type MachineScenarioTarget } from "../src/scenario";
+import { runSuiteInLane } from "../src/stages/acceptance";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,42 @@ function localBashTarget(repoDir: string): MachineScenarioTarget {
     repoDir,
   };
 }
+
+describe("runSuiteInLane (e2e toolchain lane — review finding: the box script ignored the secrets prefix)", () => {
+  test("box lane hands the runner a script with the repo's exports BEFORE the runner command", async () => {
+    let seen = "";
+    const res = await runSuiteInLane({
+      lane: "box",
+      port: 8123,
+      suiteDir: "/tmp/suite",
+      timeoutMs: 1000,
+      secretsExports: "export STRIPE_KEY='sk_suite'\nexport RESEND_KEY='r'",
+      machineBash: async (script) => {
+        seen = script;
+        return { code: 1, stdout: "PDFE2ERC=1\nPDFE2ENOREPORT\n", stderr: "", timedOut: false };
+      },
+    });
+    expect(seen).toContain("export STRIPE_KEY='sk_suite'");
+    expect(seen.indexOf("export STRIPE_KEY")).toBeLessThan(seen.indexOf("npx --no-install e2e run"));
+    expect(res.pass).toBe(false); // the stub emitted no report
+  });
+
+  test("box lane without secrets keeps the exact pre-feature script (no empty prefix)", async () => {
+    let seen = "";
+    await runSuiteInLane({
+      lane: "box",
+      port: 8123,
+      suiteDir: "/tmp/suite",
+      timeoutMs: 1000,
+      machineBash: async (script) => {
+        seen = script;
+        return { code: 1, stdout: "", stderr: "", timedOut: false };
+      },
+    });
+    expect(seen.startsWith("export PORT=8123")).toBe(true);
+    expect(seen).not.toContain("STRIPE_KEY");
+  });
+});
 
 describe("runScenarioInMachine (in-box exec channel — no ssh -L, bi-ai-ui 2026-10-26)", () => {
   test("readiness + probes + teardown all run over the bash seam: green path", async () => {

@@ -255,4 +255,10 @@ describe("parseRepoConfig secrets (product credential NAMES only)", () => {
     expect(() => parseRepoConfig(raw(["GITHUB_TOKEN"]), "t")).toThrow(/must not declare GITHUB_TOKEN/);
     expect(() => parseRepoConfig(raw(["PDF_L_ENV", "STRIPE_KEY"]), "t")).toThrow(/must not declare PDF_L_ENV/);
   });
+
+  test("rejects process/runtime plumbing names — a secret must not hijack the stage", () => {
+    expect(() => parseRepoConfig(raw(["PATH"]), "t")).toThrow(/must not declare PATH/);
+    expect(() => parseRepoConfig(raw(["BASH_ENV"]), "t")).toThrow(/must not declare BASH_ENV/);
+    expect(() => parseRepoConfig(raw(["GIT_CONFIG_COUNT"]), "t")).toThrow(/must not declare GIT_CONFIG_COUNT/);
+  });
 });

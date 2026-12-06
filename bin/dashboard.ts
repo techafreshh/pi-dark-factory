@@ -109,7 +109,13 @@ export function repoInfo(): Map<string, RepoInfo> {
         try {
           for (const line of readFileSync(sf, "utf8").split(/\r?\n/)) {
             const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
-            if (m && m[2].trim() !== "") haveSecrets.add(m[1]);
+            if (!m) continue;
+            // match src/secrets.ts parseLine: trim, then strip ONE pair of
+            // matching surrounding quotes — `K=""` is an empty value, i.e.
+            // missing, exactly as the tick gate reads it
+            let v = m[2].trim();
+            if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1);
+            if (v !== "") haveSecrets.add(m[1]);
           }
         } catch {}
       }

@@ -157,6 +157,15 @@ unset makes ticks skip the repo with a receipt instead of spending attempts. The
 excluded from backups and snapshots by design: after a state restore, re-upload the
 secrets.
 
+Agent stages run WITH these values in their environment, so a stage that prints its env, a
+failing command that echoes a token, or a commit message can put one into the pi session
+JSONLs and receipts. The read surfaces (status, doctor, the secrets routes, the dashboard's
+secrets badge) carry names only, but they are not a transcript scrubber — use scoped,
+revocable credentials for anything the product does not strictly need, and rotate on
+suspicion. `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS` and
+the `PDF_`/`PI_`/`GIT_`/`LD_` prefixes are reserved: a secret cannot shadow the stage's
+runtime plumbing.
+
 ## Models
 
 ```jsonc

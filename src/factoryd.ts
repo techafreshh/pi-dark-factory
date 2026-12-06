@@ -38,6 +38,9 @@ async function readJson(req: Request): Promise<any> {
   try {
     return await req.json();
   } catch {
+    // a malformed body reads as {} so each route's own 422 names the shape it
+    // wants. This matters most for /secrets: the body may carry credential
+    // values, so no route may echo it back (not even in an error).
     return {};
   }
 }
