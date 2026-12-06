@@ -6,7 +6,7 @@ description: >-
   pi, gh), GitHub and model-provider auth, pi provisioning (models.json,
   packages, thinking levels), code + state dirs, the factoryd API with its
   built-in scheduler, optional machine lanes (InstaBox, boxd, Daytona, E2B,
-  InstaVM), container mode,
+  InstaVM, Docker Cloud Sandboxes), container mode,
   ClinePass key router, web grounding, dashboard, backups, the Caddy block, and
   a smoke lap. Docker path: docker/.env, the factoryd + dashboard stack, model
   auth and smoke calls inside the container, and the CLI connection. Use when
@@ -246,7 +246,7 @@ If a project-trust prompt appears, set default trust in
 `~/.pi/agent/settings.json` inside the container. Where they chose web
 grounding, run Phase 5f's check as
 `docker compose exec -T factoryd sh -c 'pi --mode json --no-session --tools read,web_search,web_fetch --extension pi-extensions/pdf-tinyfish.ts -p "Call web_search with query \"tinyfish api\" and reply COUNT=<n> only."' | grep -o 'COUNT=[0-9]*'`.
-For a machine lane (InstaBox, boxd, Daytona, E2B or InstaVM), run Phase 5e's
+For a machine lane (InstaBox, boxd, Daytona, E2B, InstaVM or Docker Cloud), run Phase 5e's
 key and quota checks the same way, with the key read inside the container
 (`"$INSTABOX_API_KEY"` in a single-quoted `sh -c`). The base-snapshot file lives at
 `/home/factory/state/base-snapshot.json` in the container, and
@@ -408,6 +408,7 @@ heredoc with secrets passed straight in, never printed:
 | `DARK_FACTORY_LAPTOP_KEY` | optional second key, `openssl rand -hex 32`, so the laptop key can be revoked on its own |
 | `GH_TOKEN` and `GITHUB_TOKEN` | both, same value, if the token route was chosen (machine stages read `GITHUB_TOKEN`) |
 | `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` / `TINYFISH_API_KEY` / `DOCKER_ID` + `DOCKER_PAT` | per Phase 0 |
+| `PDF_POOL_DOCKER_CLOUD` / `PDF_DOCKER_CLOUD_NETWORK` | optional: Docker Cloud pool cap (default 5) / inline `allow-all`\|`deny-all` policy (unset inherits the account policy) |
 
 **5b. `/etc/systemd/system/pi-factoryd.service`.** The daemon serves the API
 and schedules the ticks: every 15 minutes it starts one `foreman tick --repo`
@@ -506,7 +507,8 @@ sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a
         "instabox": {"snapshot": "<snapshot>", "contents": "..."},
         "boxd":     {"snapshot": "<snapshot>", "contents": "..."},
         "daytona":  {"snapshot": "<snapshot>", "contents": "..."},
-        "e2b":      {"snapshot": "<snapshot>", "contents": "..."}
+        "e2b":      {"snapshot": "<snapshot>", "contents": "..."},
+        "docker-cloud": {"snapshot": "snapshots/<uid>", "contents": "..."}
       }
     }
   }
@@ -518,13 +520,17 @@ sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a
   sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a
     cd ~/pi-dark-factory && bun src/foreman.ts base bake --state-dir /home/factory/state \
     --platform instabox --name factory-dev-instabox-r1'
+  # docker-cloud base:
+  # sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a
+  #   cd ~/pi-dark-factory && bun src/foreman.ts base bake --state-dir /home/factory/state \
+  #   --platform docker-cloud --name factory-dev-docker-cloud-r1'
   # boxd / daytona / e2b likewise; InstaVM is excluded (3 GiB snapshot build disk)
   sudo -u factory -H bash -lc 'cd ~/pi-dark-factory && bun src/foreman.ts base list --state-dir /home/factory/state'
   ```
 
   Each bake seeds from the provider's richest stock image (`agent-browser` on
   instabox, the default Ubuntu image on boxd, `daytona-medium` on Daytona,
-  `base` on E2B), then installs node, python3, go, git, gh, bun, pi, the
+  `base` on E2B, the `shell` kit on Docker Cloud), then installs node, python3, go, git, gh, bun, pi, the
   browser/e2e toolchain at `/opt/pdf-e2e` and penthera, and smokes every one.
   A repo on `"snapshot": "shared-base"` gets that platform's base with no
   per-repo bake; use a new `-r2` name for an upgrade and keep the old
@@ -533,6 +539,17 @@ sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a
 *boxd:* `BOXD_API_KEY` is in `factoryd.env`. A repo on `shared-base` boots the
 boxd dev base; a repo still on the literal `factory-base-boxd-r1` gets bun,
 git, gh and python3 but no node or Chrome. The first smoke lap is the check.
+
+*docker-cloud:* `DOCKER_ID` + `DOCKER_PAT` (the PAT needs `sandbox:use`) are in
+`factoryd.env`; the shared base is a **cloud snapshot** captured by
+`foreman base bake --platform docker-cloud`. No host KVM and no `sbx login`:
+the SDK talks HTTPS. Set the cloud account network policy once
+(`sbx --cloud policy init balanced`, or `allow-all` on a dedicated account);
+`PDF_DOCKER_CLOUD_NETWORK=allow-all|deny-all` is an inline fallback for the
+first smoke. A repo on `shared-base` restores the snapshot per lap; the mode
+defaults to 10 attempts/day and a 2h delete-on-timeout TTL. Tests on the same
+Docker account must use their own state dir/account — the janitor is
+account-scoped.
 
 **5f. Web grounding** (if `TINYFISH_API_KEY` is set):
 
@@ -618,7 +635,8 @@ F='sudo -u factory -H bash -lc'
 $F 'cd ~/pi-dark-factory && bun src/foreman.ts onboard <owner>/<name>'
 # edit /home/factory/state/repos/<slug>/config.json: models from Phase 4e, env.mode,
 # and for instabox: env.instabox.snapshot "shared-base", or "" plus env.instabox.bake to bake one (5e)
-$F 'cd ~/pi-dark-factory && bun src/foreman.ts bake <slug>'          # instabox, only when baking its own snapshot
+# for docker-cloud: env.docker_cloud.snapshot "shared-base" (plus env.docker_cloud.bake for repo deps)
+$F 'cd ~/pi-dark-factory && bun src/foreman.ts bake <slug>'          # per-repo snapshot, only when the repo needs its own layer (5e)
 # write real runtime.json + holdout.json probes (dark-factory skill, Stage 3)
 $F 'cd ~/pi-dark-factory && bun src/foreman.ts backlog <slug> --prd <path> --dry-run'
 $F 'cd ~/pi-dark-factory && bun src/foreman.ts backlog <slug> --prd <path>'
