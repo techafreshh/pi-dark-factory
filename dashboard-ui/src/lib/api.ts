@@ -53,6 +53,7 @@ export interface Scheduling {
 
 export interface Project {
   repo: string; slug: string; mode: string | null; onboarded: boolean; paused: { at: string; reason: string } | null; running: boolean;
+  secrets?: { expected: number; missing: string[] };
   laps: number; merged: number; blocked_laps: number; laps_7d: number; merged_7d: number; last_lap: string | null;
   issues_blocked: number; issues_in_progress: number; issues_merged: number; tokens: number; cost: number; cost_7d: number;
 }

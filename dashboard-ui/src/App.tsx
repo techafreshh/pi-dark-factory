@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { PageTransition } from "@/components/console/page-transition";
 import { Shell } from "@/components/shell";
 import { Empty } from "@/components/ui";
 import { useRoute } from "@/lib/router";
@@ -30,5 +31,9 @@ export default function App() {
   else if (section === "scheduling") page = <SchedulingPage />;
   else page = <Empty>Nothing lives at {route.path}. <a className="text-info" href="#/">Go to the overview</a>.</Empty>;
 
-  return <Shell path={route.path}>{page}</Shell>;
+  return (
+    <Shell path={route.path}>
+      <PageTransition routeKey={route.path}>{page}</PageTransition>
+    </Shell>
+  );
 }
