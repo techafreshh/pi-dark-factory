@@ -220,7 +220,7 @@ export class DaytonaLapMachine implements LapMachineLike {
       gates: false,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
-    });
+    }, undefined, this.stateDir);
     const res = await this.bash(env + "\n" + bootstrapScriptFor(this.cfg, branchName(this.issue)), { timeoutMs: 10 * 60_000 });
     if (res.code !== 0 || !res.stdout.includes("BOOTSTRAP_OK")) {
       const detail = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
@@ -251,7 +251,7 @@ export class DaytonaLapMachine implements LapMachineLike {
     // undone — acceptance does none of those (see machine.ts stageShape)
     const shape = stageShape(stage);
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch });
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     const sbx = await this.ensure();
     const res = await callDaytonaStage(sbx, {
       models: o.models,

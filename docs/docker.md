@@ -51,6 +51,7 @@ npx @techafresh/dark-factory doctor
 | Model keys | `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`, `DEEPSEEK_API_KEY` in `docker/.env`. Empty ones are dropped at start. These are the keys the default `env.pass_env` forwards to host-mode agents. |
 | Model OAuth | `docker compose run --rm -it factoryd pi`, then type `/login` and pick the provider; repeat per provider. The login is stored in the `factory-pi` volume (`/home/factory/.pi`) and survives restarts. |
 | Cloud lanes | `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` in `.env`. The dashboard receives these platform keys and nothing else. |
+| Per-repo product secrets | NOT in `.env`. Each repo declares names in its config (`secrets: [...]`); values live in `state/repos/<slug>/secrets.env` inside the `factory-state` volume (600) and are set with `dark-factory secrets <slug> --file <local.env>`. They are injected into that repo's stages/scenarios only and are excluded from backups. |
 | Commit identity | `GIT_USER_NAME` / `GIT_USER_EMAIL`, or leave them empty and the entrypoint derives both from the token's GitHub account. |
 
 Smoke every `provider/model:thinking` string a repo config will use before the first lap, inside the container:

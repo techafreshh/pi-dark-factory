@@ -38,14 +38,23 @@ export function agentEnv(
   passEnv: string[] = [],
   source: Record<string, string | undefined> = process.env,
   /** non-agent callers (the penthera scan, the host-tools installer, the
-   *  e2e suite runner) don't ground with web tools — drop the force-keys */
-  opts: { always?: boolean } = {}
+   *  e2e suite runner) don't ground with web tools — drop the force-keys.
+   *  `secrets` is the repo's own 600-mode secrets file (src/secrets.ts):
+   *  values are overlaid from that record, never read from the host env, so
+   *  a same-named host variable can neither leak in nor win. */
+  opts: { always?: boolean; secrets?: Record<string, string> } = {}
 ): Record<string, string> {
   const allow = new Set([...BASE, ...(opts.always === false ? [] : ALWAYS), ...passEnv]);
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(source)) {
     if (v === undefined || DENY.has(k)) continue;
     if (allow.has(k) || PREFIXES.some((p) => k.startsWith(p))) out[k] = v;
+  }
+  // the repo's product credentials (per-repo file, outside config.json).
+  // Overlaid after the host-env loop so the file is truth; DENY still holds
+  // for the factory-owned names even if one slipped into the file by hand.
+  for (const [k, v] of Object.entries(opts.secrets ?? {})) {
+    if (!DENY.has(k) && v !== "") out[k] = v;
   }
   return out;
 }

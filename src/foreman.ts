@@ -83,7 +83,11 @@ function stateDirOf(flags: Record<string, string | boolean>): string {
 
 function printStatus(s: Awaited<ReturnType<typeof opsStatus>>) {
   console.log("== repos ==");
-  for (const r of s.repos) console.log(`${r.slug} (${r.repo}) — claimable chain: ${r.chain}, in flight: ${r.in_flight}`);
+  for (const r of s.repos) {
+    console.log(`${r.slug} (${r.repo}) — claimable chain: ${r.chain}, in flight: ${r.in_flight}`);
+    if (r.secrets.missing.length > 0)
+      console.log(`  missing secrets: ${r.secrets.missing.join(", ")} — values go in via: dark-factory secrets ${r.slug} --file <local.env>`);
+  }
   console.log("\n== ledger ==");
   for (const row of s.issues) {
     console.log(

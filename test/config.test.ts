@@ -229,3 +229,30 @@ describe("loadRepoConfig scheduling", () => {
     expect(cfg.env.docker_cloud!.repo_dir).toBe("/home/agent/workspace/repo");
   });
 });
+
+describe("parseRepoConfig secrets (product credential NAMES only)", () => {
+  const raw = (secrets: unknown) => ({
+    repo: "acme/app",
+    models: { default: { provider: "zai", model: "glm-5.3" } },
+    secrets,
+  });
+
+  test("accepts an array of env-var names and defaults to empty", () => {
+    expect(parseRepoConfig(raw(["STRIPE_KEY", "RESEND_KEY"]), "t").secrets).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    expect(parseRepoConfig(raw(undefined), "t").secrets).toEqual([]);
+    const parsed = parseRepoConfig(raw(undefined), "t");
+    expect(parsed.secrets).toEqual([]);
+  });
+
+  test("rejects non-arrays, non-strings and non-env-var-shaped names", () => {
+    expect(() => parseRepoConfig(raw("STRIPE_KEY"), "t")).toThrow(/config secrets must be an array of environment-variable names/);
+    expect(() => parseRepoConfig(raw([42]), "t")).toThrow(/config secrets must be an array/);
+    expect(() => parseRepoConfig(raw(["BAD NAME"]), "t")).toThrow(/config secrets must be an array/);
+    expect(() => parseRepoConfig(raw(["sk_live_secret=1"]), "t")).toThrow(/config secrets must be an array/);
+  });
+
+  test("rejects names the factory delivers itself", () => {
+    expect(() => parseRepoConfig(raw(["GITHUB_TOKEN"]), "t")).toThrow(/must not declare GITHUB_TOKEN/);
+    expect(() => parseRepoConfig(raw(["PDF_L_ENV", "STRIPE_KEY"]), "t")).toThrow(/must not declare PDF_L_ENV/);
+  });
+});

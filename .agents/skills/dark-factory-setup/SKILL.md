@@ -61,6 +61,13 @@ installs, chosen in Phase 0:
 - **Never echo a secret** (API keys, GH token, provider keys). Write them
   into 600-mode files owned by `factory`, and show at most the first 4 chars
   and the length.
+- **Product credentials are per repo, never in `factoryd.env`/`docker/.env`.**
+  Install day does not collect them: a project's own keys are declared as
+  NAMES in its config (`secrets: [...]`) and uploaded later with
+  `dark-factory secrets <slug> --file <local.env>` (the value lands in
+  `state/repos/<slug>/secrets.env`, 600, excluded from backups and snapshots).
+  If the user volunteers one during install, write it to that path — not to
+  the factory's env file — and never print it.
 - **Factory-owned work runs as `factory`:** `sudo -u factory -H bash -lc '…'`.
   Only system pieces (user, units, `/etc/hosts`) use plain sudo.
 - **Never enable the scheduler before Phase 4 passes.** An unauthed factory

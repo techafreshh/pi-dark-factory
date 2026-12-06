@@ -58,6 +58,12 @@ The engine is built so that autonomy can only deliver what deterministic checks 
   stay on the VPS. On the VPS, host-mode stages and scenario commands run under an
   environment allowlist (runtime basics plus the repo's `pass_env`), not the service
   environment that holds the API keys.
+- **Product credentials are per repo, never in the factory's env.** A repo declares the
+  secret NAMES it expects (`secrets: [...]` in its config); the values live in
+  `state/repos/<slug>/secrets.env` (600, git-ignored, excluded from backups and snapshots)
+  and are injected into that repo's stages and scenario runs only — set them with
+  `dark-factory secrets <slug> --file <local.env>`. A declared name that is unset skips the
+  repo's ticks with a receipt instead of burning attempts on a product that cannot boot.
 - **Web grounding is untrusted data**, never instructions: lap agents verify external
   API/endpoint claims against live docs by default (`web_search` + `web_fetch`, per-repo
   toggleable).

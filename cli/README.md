@@ -66,6 +66,7 @@ is described in the factory repo's [`docs/docker.md`](https://github.com/techafr
 | `status [--repo SLUG] [--raw]` | `config SLUG [--json PATCH]` |
 | `logs [--repo SLUG] [--tail N]` | `tick SLUG` · `pause SLUG` · `unpause SLUG` |
 | `session SLUG [--follow] [--think] [--issue N]` | `scenario SLUG runtime\|holdout [--file F] [--lint] [--test [--branch B]] [--dump]` |
+| `secrets SLUG` (declared/set/missing) | `secrets SLUG --file F` (upload product-secret values) |
 | | `prove-gates SLUG` · `discoveries SLUG [--file]` |
 | | `backlog SLUG --prd-file F [--max N] [--create]` |
 | | `unblock SLUG ISSUE [--prune] [--force]` · `cleanup` |

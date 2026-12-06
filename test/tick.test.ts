@@ -899,3 +899,28 @@ describe("discovery recursion gate + severity filing (tickRepo end-to-end)", () 
     expect(readFileSync(join(w.stateDir, "laps.log")).toString()).toContain("auto-filed 2");
   }, 60000);
 });
+
+describe("expected-secret gate (per-repo product secrets)", () => {
+  test("a declared secret that is unset skips the tick with a receipt — no claim, no attempt, no stage", async () => {
+    const w = makeWorld();
+    w.cfg.secrets = ["STRIPE_KEY"];
+    writeFileSync(join(w.stateDir, "repos", "toy", "config.json"), JSON.stringify(w.cfg));
+    const outcome = await tickRepo(w.cfg, w.stateDir, { ledger: w.ledger, gh: w.gh, callStage: makeCallStage(w) });
+    expect(outcome).toBe("idle");
+    expect(w.ledger.getIssue(w.cfg.repo, 1)).toBeNull(); // nothing was claimed
+    expect(w.calls.length).toBe(0); // no plan/implement/review ran
+    const log = readFileSync(join(w.stateDir, "laps.log"), "utf8");
+    expect(log).toContain("expected secret STRIPE_KEY not set");
+    expect(log).toContain("dark-factory secrets toy --file");
+  }, 60000);
+
+  test("with the secret set the lap runs normally", async () => {
+    const w = makeWorld();
+    w.cfg.secrets = ["STRIPE_KEY"];
+    writeFileSync(join(w.stateDir, "repos", "toy", "config.json"), JSON.stringify(w.cfg));
+    writeFileSync(join(w.stateDir, "repos", "toy", "secrets.env"), "STRIPE_KEY=sk_live_test\n");
+    const outcome = await tickRepo(w.cfg, w.stateDir, { ledger: w.ledger, gh: w.gh, callStage: makeCallStage(w) });
+    expect(outcome).toBe("merged");
+    expect(w.ledger.getIssue(w.cfg.repo, 1)!.state).toBe("merged");
+  }, 60000);
+});

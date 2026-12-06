@@ -51,8 +51,8 @@ dark-factory config SLUG            # read back the effective config and check i
 ### Config rules (all enforced at write time)
 
 - **Allowed top-level keys:** `models`, `env`, `timeouts`, `merge`,
-  `default_branch`, `attempts`, `skip_labels`, `trusted_authors`, `pi`,
-  `discoveries`, `limits`, `scheduling`, `acceptance`. Anything else is
+  `default_branch`, `attempts`, `skip_labels`, `trusted_authors`, `secrets`,
+  `pi`, `discoveries`, `limits`, `scheduling`, `acceptance`. Anything else is
   rejected, including `_readme`, `repo`, `scenario` and `ui`. `ui.enabled:false`
   is a server-side edit.
 - **Models are objects:** `{"provider", "model", "thinking", "fallback": []}`.
@@ -65,7 +65,7 @@ dark-factory config SLUG            # read back the effective config and check i
   level the model doesn't support. An unknown model id only warns, and the
   CLI doesn't print the warning, so use ids that appear in `models`.
 - **Merging:** the patch deep-merges, but arrays (`fallback`, `pass_env`,
-  `trusted_authors`, `required_checks`) replace whole.
+  `trusted_authors`, `secrets`, `required_checks`) replace whole.
   - Last writer wins.
   - A `{}` patch is not a no-op read: it still writes the file and resets
     the revive fuses. Read with `config SLUG` instead.
@@ -107,6 +107,13 @@ dark-factory config SLUG            # read back the effective config and check i
   - `host` (no isolation; avoid for repos with outside contributors).
 - **`trusted_authors`.** Anyone besides the owner who may file work. Issue
   text becomes agent prompt, so keep it short.
+- **`secrets` — which product credentials does THIS product need?** Ask for the
+  NAMES only (e.g. `STRIPE_KEY`, `RESEND_KEY`) and declare them in the config.
+  The values are the operator's job: `dark-factory secrets SLUG --file
+  <local.env>` run by them, never by you and never in the transcript. A
+  declared name that is unset makes ticks skip the repo (no spend) until the
+  upload lands; `secrets SLUG` lists declared/set/missing. Details:
+  [cli.md](cli.md#per-repo-secrets).
 - **`limits.daily_attempts`.** The cost ceiling; 0 means none. In parallel
   mode every lane shares it, so a wide repo reaches it sooner.
 - **`scheduling`** (docs/parallel-mode.md). Machine modes only.
@@ -226,7 +233,10 @@ dark-factory backlog SLUG --prd-file PRD.md --max 40 --create  # creates issues 
   out-of-range references; re-slice when it does. (The preview's
   `graph_problems` field is not printed by the CLI.)
 - **Keep operator tasks out of issues.** Secrets, deploys and external
-  accounts stay in the PRD as an operator checklist.
+  accounts stay in the PRD as an operator checklist. For a repo that needs its
+  own product credentials, the agent declares the NAMES in config and hands
+  the operator `dark-factory secrets SLUG --file <local.env>` — the value
+  upload is theirs to run.
 - **Slicer failures.** The slicer runs on the repo's plan model. An `empty
   streamed completion` error usually means a broken `models.plan` shape, not
   quota. Fix the config before retrying, and don't cycle through models.

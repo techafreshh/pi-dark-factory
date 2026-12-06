@@ -151,6 +151,30 @@ describe("runScenario (real harness, python3 http server)", () => {
     }
   }, 30000);
 
+  test("per-repo secrets reach setup and probes from the record (the host env is never the source)", async () => {
+    const probeServer = Bun.serve({ port: 0, fetch: () => new Response("x") });
+    const port = probeServer.port!;
+    probeServer.stop(true);
+    const spec: ScenarioSpec = {
+      name: "secrets-env",
+      port,
+      setup: "printenv STRIPE_KEY > setup-saw.txt || echo absent > setup-saw.txt",
+      start: "python3 -m http.server $PORT --bind 127.0.0.1",
+      readiness_path: "/",
+      probes: [
+        { id: "secret-setup", description: "setup saw the repo secret", command: "cat setup-saw.txt", expect: "body_contains:sk_repo" },
+        { id: "secret-probe", description: "probe sees the repo secret", command: "printenv STRIPE_KEY", expect: "body_contains:sk_repo" },
+      ],
+    };
+    const result = await runScenario(spec, join(scratchRoot, "secrets"), {
+      readinessSeconds: 15,
+      defaultProbeMs: 5000,
+      secrets: { STRIPE_KEY: "sk_repo" },
+    });
+    expect(result.results.filter((r) => !r.pass)).toEqual([]);
+    expect(result.pass).toBe(true);
+  }, 30000);
+
   test("failing probes report details", async () => {
     const probeServer = Bun.serve({ port: 0, fetch: () => new Response("x") });
     const port = probeServer.port!;

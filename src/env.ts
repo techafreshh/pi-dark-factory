@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readRepoSecrets } from "./secrets";
 import type { RepoConfig } from "./types";
 
 /**
@@ -84,6 +85,13 @@ export function buildStageCmd(
       .filter(Boolean)
       .filter((k) => process.env[k] !== undefined)
       .flatMap((k) => ["-e", k]),
+    // the repo's own product secrets: bare -e KEY copies the value from the
+    // docker CLIENT's env, which callPi/runScenario now carry from
+    // state/repos/<slug>/secrets.env (agentEnv overlay) — never from the
+    // factory's service env
+    ...Object.entries(readRepoSecrets(stateDir, cfg.slug))
+      .filter(([, v]) => v !== "")
+      .flatMap(([k]) => ["-e", k]),
     // compose twin of buildMachineEnvFile's force-pass: an explicit pass_env
     // list from before web grounding never carries TINYFISH_API_KEY
     ...(process.env.TINYFISH_API_KEY ? ["-e", "TINYFISH_API_KEY"] : []),

@@ -13,6 +13,7 @@
   "attempts": 3,
   "limits": { "daily_attempts": 60 },
   "trusted_authors": [],
+  "secrets": [],
   "discoveries": { "auto_file": true },
   "env": {
     "mode": "instabox",

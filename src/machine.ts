@@ -30,6 +30,7 @@ import { parseEventStream } from "./pievents";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { dirname } from "node:path";
 import { InstaBox, machineNameFor, type InstaMachine, type InstaSshToken } from "./instabox";
+import { readRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
@@ -194,7 +195,11 @@ export const STAGE_DRIVER = [
 export function buildMachineEnvFile(
   cfg: RepoConfig,
   stage: { gates: boolean; branch: string; base: string; restore?: boolean },
-  identity: { name: string; email: string } | null = readGitIdentity()
+  identity: { name: string; email: string } | null = readGitIdentity(),
+  /** factory state dir: when present, the repo's own product secrets
+   *  (state/repos/<slug>/secrets.env) ride the same channel as pass_env —
+   *  the per-stage env, never a bake or a snapshot */
+  stateDir?: string
 ): string {
   const lines = [
     `export PI_BIN=${escapeSh(cfg.pi.binary)}`,
@@ -207,6 +212,13 @@ export function buildMachineEnvFile(
   for (const key of cfg.env.pass_env ?? []) {
     const v = process.env[key];
     if (v !== undefined && v !== "") lines.push(`export ${key}=${escapeSh(v)}`);
+  }
+  // the repo's own product credentials: the same channel as pass_env, read
+  // from the 600-mode file at spawn time — a snapshot never carries them
+  if (stateDir) {
+    for (const [k, v] of Object.entries(readRepoSecrets(stateDir, cfg.slug))) {
+      if (v !== "") lines.push(`export ${k}=${escapeSh(v)}`);
+    }
   }
   // the service env names the token GH_TOKEN while pass_env lists GITHUB_TOKEN
   // — resolve either, or the box's git and gh silently run credential-less
@@ -720,7 +732,7 @@ export class LapMachine implements LapMachineLike {
       gates: false,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
-    });
+    }, undefined, this.stateDir);
     const res = await this.bash(env + "\n" + bootstrapScriptFor(this.cfg, branchName(this.issue)), { timeoutMs: 10 * 60_000 });
     if (res.code !== 0 || !res.stdout.includes("BOOTSTRAP_OK")) {
       const detail = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
@@ -761,7 +773,7 @@ export class LapMachine implements LapMachineLike {
     const conn = await this.ssh();
     const shape = stageShape(stage);
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch });
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     const res = await callMachineStage(conn, {
       models: o.models,
       gates: shape.gates,

@@ -65,7 +65,10 @@ perfect reproducibility instead of shared caches:
   `pdf-*` machine whose issue has no live lap.
 - **Env**: `INSTABOX_API_KEY` (or your `api_key_env`) in the service unit; model keys ride
   into each stage via `pass_env`; `GITHUB_TOKEN` and `TINYFISH_API_KEY` always do, and the
-  factory's pi `auth.json`/`models.json` ship with every stage. Concurrency is capped by your
+  factory's pi `auth.json`/`models.json` ship with every stage. A repo's own product secrets
+  (`state/repos/<slug>/secrets.env`) ride the same env channel into every stage, and — an
+  in-box capability every machine lane gained with the per-repo secrets feature — into every
+  scenario command too (setup, start, probes, teardown). Concurrency is capped by your
   account (5 machines on the entry tier ≈ 5 concurrent laps). Docker is **not** needed
   on the VPS for machine-mode repos. The ClinePass router is a host-local service —
   machines cannot reach it, so machine-mode stages point their provider directly.
@@ -225,8 +228,10 @@ KVM, no local image and no Docker daemon** — only outbound HTTPS and a Docker 
   filesystem instead of the target container's, which also affects `docker compose exec`
   and healthchecks. Container main processes are fine; scenario readiness stays HTTP.
 - **Snapshots capture the filesystem.** The per-repo bake scrubs `~/.gitconfig` and pi
-  auth files before `snapshot()`; never put credentials in a golden image. Use cloud
-  stored secrets or the per-stage env channel instead.
+  auth files before `snapshot()`; never put credentials in a golden image. Product secrets
+  follow the same rule: they live in `state/repos/<slug>/secrets.env` (600) and
+  ride the per-stage env channel — a bake never sees them, so they can never be baked in.
+  Use cloud stored secrets or the per-stage env channel instead.
 
 ### Shared dev bases — bake once per platform
 

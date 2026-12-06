@@ -147,6 +147,12 @@ TINYFISH_API_KEY=…        # web grounding
 # PDF_FLEET_DAILY_ATTEMPTS=0
 ```
 
+Factory-own keys only. A repo's PRODUCT credentials (Stripe, a private registry) do NOT
+belong here: declare their names in that repo's config (`secrets: [...]`) and upload the
+values with `dark-factory secrets <slug> --file <local.env>` — they land in
+`state/repos/<slug>/secrets.env` (600), ride only that repo's stages/scenarios, and stay out
+of backups and snapshots.
+
 `/etc/systemd/system/pi-factoryd.service`:
 
 ```ini
@@ -197,6 +203,9 @@ cd ~/pi-dark-factory
 bun src/foreman.ts onboard <owner>/<repo>
 # 1. edit ~/state/repos/<slug>/config.json: models, env.mode (+ the env block for that mode)
 # 2. edit ~/state/repos/<slug>/runtime.json and holdout.json: real setup/start/probes
+# 3. product credentials: add their NAMES to config secrets: [...], put the values in
+#    ~/state/repos/<slug>/secrets.env (chmod 600) — or upload from a laptop:
+#    dark-factory secrets <slug> --file <local.env>
 bun src/foreman.ts backlog <slug> --prd <path-to-PRD> --dry-run   # review the slice (runs the slicer)
 bun src/foreman.ts backlog <slug> --prd <path-to-PRD>             # create the issues
 bun src/foreman.ts tick --repo <slug>                             # first lap (spends tokens)

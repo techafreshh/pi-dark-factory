@@ -37,4 +37,18 @@ describe("agentEnv (what an agent-run process may see)", () => {
     expect(agentEnv([], source, { always: false }).TINYFISH_API_KEY).toBeUndefined();
     expect(agentEnv([], source, { always: false }).PATH).toBe("/bin"); // the base still rides
   });
+
+  test("per-repo secrets overlay from the repo's record — the file is truth, never the host env", () => {
+    const live = { PATH: "/bin", STRIPE_KEY: "host-value", GITHUB_TOKEN: "gh" };
+    const env = agentEnv(["GITHUB_TOKEN"], live, { secrets: { STRIPE_KEY: "sk_repo", EMPTY: "" } });
+    expect(env.STRIPE_KEY).toBe("sk_repo"); // the 600-mode file wins over a same-named host var
+    expect(env.GITHUB_TOKEN).toBe("gh");
+    expect(env.EMPTY).toBeUndefined(); // an empty value exports nothing
+    // a secret rides even when pass_env never lists it (writing the file IS the opt-in)
+    expect(agentEnv([], {}, { secrets: { RESEND_KEY: "r" } }).RESEND_KEY).toBe("r");
+  });
+
+  test("the DENY list still holds for a hand-edited secrets file", () => {
+    expect(agentEnv([], {}, { secrets: { DOCKER_PAT: "s3cret" } }).DOCKER_PAT).toBeUndefined();
+  });
 });

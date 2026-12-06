@@ -7,7 +7,8 @@ import { sh } from "../sh";
 import { branchName } from "./intake";
 import { changedPaths, changedPathsFromRef, issueDir, lockfileOnly, sourceDir, withSourceLock } from "../gitws";
 import { loadScenario, resolveScenarioPort, runScenario, runScenarioInMachine, type ScenarioResult } from "../scenario";
-import { repoDirFor } from "../machine";
+import { repoDirFor, escapeSh } from "../machine";
+import { readRepoSecrets, renderSecretExports } from "../secrets";
 import { e2eSuiteExists } from "../acceptance-state";
 import { runSuiteInLane, shipSuiteInBox, BOX_SUITE_DIR, type E2eSummary, type SuiteRunResult } from "./acceptance";
 import { runSecurityScan, mayFileSecurityFindings, type SecurityScanResult } from "../security";
@@ -191,6 +192,7 @@ export async function runVerify(
         timeoutMs: (cfg.acceptance?.e2e_minutes ?? 10) * 60_000,
         env: ctx.env,
         machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
+        secretsExports: opts.machine ? renderSecretExports(readRepoSecrets(opts.stateDir, cfg.slug), escapeSh) : undefined,
       });
     } catch (e) {
       e2eHolder.infra = `transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
@@ -233,6 +235,8 @@ export async function runVerify(
         defaultProbeMs: cfg.timeouts.probe_ms,
         key: `${cfg.slug}-${opts.issue}-${key}`,
         reservedPorts: cfg.scenario.ports,
+        // the product's own keys, exported into every in-box scenario command
+        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
         afterProbes: key === "runtime" && gateApplies ? (ctx) => runE2eAfterProbes(ctx) : undefined,
       });
     } else {
@@ -249,6 +253,7 @@ export async function runVerify(
         worktree: opts.worktree,
         preClean: `pdf-${cfg.slug}-`,
         passEnv: cfg.env.pass_env,
+        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
         wrap: envBuild
           ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
           : undefined,
@@ -428,6 +433,7 @@ export async function runPostMergeRegression(
         worktree: wt,
         preClean: `pdf-${cfg.slug}-`,
         passEnv: cfg.env.pass_env,
+        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
         wrap: envBuild
           ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
           : undefined,

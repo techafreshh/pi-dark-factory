@@ -50,6 +50,31 @@ describe("runScenarioInMachine (in-box exec channel — no ssh -L, bi-ai-ui 2026
     expect(result.results[0].pass).toBe(true);
   }, 60000);
 
+  test("the repo's secrets are exported into every in-box scenario command (the box's only env channel)", async () => {
+    const dir = mkdtempSync(join(scratchRoot, "machine-secrets-"));
+    const picker = Bun.serve({ port: 0, fetch: () => new Response("x") });
+    const port = picker.port!;
+    picker.stop(true);
+    const spec: ScenarioSpec = {
+      name: "runtime-machine-secrets",
+      port,
+      // the "product" records what its own process can see; setup runs in the repo dir
+      setup: "printenv STRIPE_KEY > setup-saw.txt || echo absent > setup-saw.txt",
+      start: "python3 -m http.server $PORT --bind 127.0.0.1",
+      readiness_path: "/",
+      probes: [{ id: "secret-env", description: "setup saw the repo's secret", command: "cat setup-saw.txt", expect: "body_contains:sk_test_123" }],
+    };
+    const result = await runScenarioInMachine(spec, localBashTarget(dir), {
+      readinessSeconds: 20,
+      defaultProbeMs: 8000,
+      key: "testmsec",
+      reservedPorts: [port],
+      secrets: { STRIPE_KEY: "sk_test_123" },
+    });
+    expect(result.pass).toBe(true);
+    expect(result.results[0].pass).toBe(true);
+  }, 60000);
+
   test("a server that never comes up reports ITSELF as down — no host mapping exists to blame", async () => {
     const dir = mkdtempSync(join(scratchRoot, "machine-dead-"));
     const picker = Bun.serve({ port: 0, fetch: () => new Response("x") });

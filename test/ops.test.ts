@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { opsGetConfig, opsLogs, opsModels, opsPause, opsScenarioLint, opsScenarioSet, opsSetConfig, opsScenarioTest, opsStatus, opsUnblock, reapOrphanMachines, writeSnapshotToConfig } from "../src/ops";
+import { opsGetConfig, opsLogs, opsModels, opsPause, opsScenarioLint, opsScenarioSet, opsSecretsGet, opsSecretsSet, opsSetConfig, opsScenarioTest, opsStatus, opsUnblock, reapOrphanMachines, writeSnapshotToConfig } from "../src/ops";
 import { Ledger } from "../src/ledger";
 import { receipt } from "../src/receipts";
 import { execSync } from "node:child_process";
@@ -652,5 +652,49 @@ describe("writeSnapshotToConfig env keys", () => {
     const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
     expect(cfg.env.docker_cloud.snapshot).toBe("snapshots/x");
     expect(cfg.env["docker-cloud"]).toBeUndefined();
+  });
+});
+
+describe("per-repo product secrets (ops core + status readiness)", () => {
+  const slug = "sec";
+  const seedSecretsRepo = () => {
+    const dir = join(state, "repos", slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ repo: "acme/sec", slug, models: { default: { provider: "x", model: "y" } }, scenario: { ports: [] }, env: { mode: "host" } })
+    );
+  };
+
+  test("a config patch declares the names — allowlisted and validated at write time", async () => {
+    seedSecretsRepo();
+    const r = await opsSetConfig(state, slug, { secrets: ["STRIPE_KEY", "RESEND_KEY"] });
+    expect(r.config.secrets).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    await expect(opsSetConfig(state, slug, { secrets: ["BAD NAME"] })).rejects.toThrow(/config patch rejected[\s\S]*secrets must be an array/);
+    await expect(opsSetConfig(state, slug, { secrets: ["GITHUB_TOKEN"] })).rejects.toThrow(/must not declare GITHUB_TOKEN/);
+  });
+
+  test("get reports declared/set/missing; set writes 600 and the status row follows — values never echoed", async () => {
+    let got = opsSecretsGet(state, slug);
+    expect(got.expected).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    expect(got.missing).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    const w = opsSecretsSet(state, slug, "STRIPE_KEY=sk_live_ops\n");
+    expect(w.vars).toBe(1);
+    expect(JSON.stringify(w)).not.toContain("sk_live_ops");
+    got = opsSecretsGet(state, slug);
+    expect(got.set).toEqual(["STRIPE_KEY"]);
+    expect(got.missing).toEqual(["RESEND_KEY"]);
+    const status = await opsStatus(state, slug);
+    const row = status.repos.find((r) => r.slug === slug)!;
+    expect(row.secrets.missing).toEqual(["RESEND_KEY"]);
+    expect(readFileSync(join(state, "repos", slug, "secrets.env"), "utf8")).toContain("STRIPE_KEY=sk_live_ops");
+    const log = readFileSync(join(state, "laps.log"), "utf8");
+    expect(log).toContain("secrets.env updated for sec");
+    expect(log).not.toContain("sk_live_ops"); // receipts carry counts/names, never values
+  });
+
+  test("unknown repo is a clean 'not onboarded' error on both paths", () => {
+    expect(() => opsSecretsGet(state, "ghost")).toThrow(/not onboarded/);
+    expect(() => opsSecretsSet(state, "ghost", "A=1\n")).toThrow(/not onboarded/);
   });
 });

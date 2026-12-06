@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { agentEnv } from "./agentenv";
 import { sh } from "./sh";
 import { escapeSh, type ShRes } from "./machine";
+import { renderSecretExports } from "./secrets";
 
 export interface Probe {
   id: string;
@@ -237,6 +238,10 @@ export async function runScenario(
     /** the repo's env.pass_env: forwarded on top of the agentEnv allowlist —
      *  setup and start run agent-written product code on the VPS */
     passEnv?: string[];
+    /** the repo's own product secrets (state/repos/<slug>/secrets.env):
+     *  setup/start/probes/teardown are product code, so they get the same
+     *  credentials the agent stages get — from the file, never the host env */
+    secrets?: Record<string, string>;
     /** Instead of the scenario's probes: what to do while the product is up.
      *  The probes are one implementation of this window (the default); the
      *  acceptance runs (docs/acceptance.md) put the e2e suite or the PRD-walk
@@ -288,7 +293,7 @@ export async function runScenario(
   // product code runs under this env: an allowlist (agentEnv), never the
   // factory's own service env with its API keys
   const env = {
-    ...agentEnv(opts.passEnv),
+    ...agentEnv(opts.passEnv, process.env, { secrets: opts.secrets }),
     PORT: String(port),
     ...(opts.worktree ? { WORKTREE: opts.worktree } : {}),
   };
@@ -419,6 +424,11 @@ export async function runScenarioInMachine(
      *  the same in-box window (the verify gate chains the e2e suite onto the
      *  runtime scenario so the box starts the product once per lap). */
     afterProbes?: (ctx: { port: number; repoDir: string; probesPassed: boolean }) => Promise<void>;
+    /** the repo's own product secrets: every in-box command (setup, start,
+     *  readiness context, probes, teardown) runs with these exported — a
+     *  product whose server needs its own API key can boot in the box. The
+     *  values come from state/repos/<slug>/secrets.env, never the host env. */
+    secrets?: Record<string, string>;
   }
 ): Promise<ScenarioResult> {
   const mkResults = (pass: boolean, error: string): ScenarioResult => ({
@@ -442,7 +452,13 @@ export async function runScenarioInMachine(
   const key = opts.key.replace(/[^a-z0-9-]/gi, "");
   const pidFile = `/tmp/pdf-scen-${key}.pid`;
   const dirFile = `/tmp/pdf-scen-${key}.dir`;
-  const goto = `cd ${escapeSh(target.repoDir)} || exit 95\nexport PORT=${port}\nexport WORKTREE=${escapeSh(target.repoDir)}\n`;
+  // the repo's product credentials ride every in-box command via the same
+  // prefix (before this, in-box scenarios had NO env channel at all — the
+  // product could not see its own keys)
+  const secretExports = renderSecretExports(opts.secrets ?? {}, escapeSh);
+  const goto =
+    `cd ${escapeSh(target.repoDir)} || exit 95\nexport PORT=${port}\nexport WORKTREE=${escapeSh(target.repoDir)}\n` +
+    (secretExports ? secretExports + "\n" : "");
   const runIn = (cmd: string, timeoutMs = 600000) => target.bash(goto + cmd, timeoutMs);
 
   // readiness poll — the machine's own loopback, curl with a node fallback

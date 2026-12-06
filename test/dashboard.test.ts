@@ -39,7 +39,8 @@ led.endStage(s3, "provider_error", null, "402 insufficient balance",
 led.endLap(lap3, "blocked", "plan stage failed");
 
 mkdirSync(join(dir, "repos", "alpha"), { recursive: true });
-writeFileSync(join(dir, "repos", "alpha", "config.json"), JSON.stringify({ repo: R1, env: { mode: "instabox" } }));
+writeFileSync(join(dir, "repos", "alpha", "config.json"), JSON.stringify({ repo: R1, env: { mode: "instabox" }, secrets: ["STRIPE_KEY", "RESEND_KEY"] }));
+writeFileSync(join(dir, "repos", "alpha", "secrets.env"), "STRIPE_KEY=sk_live_dashboard\n");
 writeFileSync(join(dir, "repos", "alpha", "paused"), "2026-11-01T00:00:00.000Z every model failed on billing\n");
 mkdirSync(join(dir, "repos", "beta"), { recursive: true });
 writeFileSync(join(dir, "repos", "beta", "config.json"), JSON.stringify({ repo: R2, limits: { daily_attempts: 1 } }));
@@ -127,6 +128,16 @@ describe("listProjects", () => {
     expect(beta.merged).toBe(1);
     expect(beta.issues_blocked).toBe(1);
     expect(rows.find((r) => r.slug === "alpha")!.running).toBe(true);
+  });
+
+  test("secrets readiness rides the row as names only — never values", () => {
+    const rows = listProjects(led.db);
+    const alpha = rows.find((r) => r.slug === "alpha")!;
+    expect(alpha.secrets.expected).toBe(2);
+    expect(alpha.secrets.missing).toEqual(["RESEND_KEY"]); // STRIPE_KEY is set in the 600-mode file
+    const beta = rows.find((r) => r.slug === "beta")!;
+    expect(beta.secrets).toEqual({ expected: 0, missing: [] });
+    expect(JSON.stringify(rows)).not.toContain("sk_live_dashboard");
   });
 });
 

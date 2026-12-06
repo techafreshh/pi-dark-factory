@@ -110,6 +110,8 @@ bun src/foreman.ts host-tools                   # install/verify the host browse
   repos/<slug>/holdout.json  # adversarial acceptance, second port
   repos/<slug>/revives.json  # auto-revive bookkeeping (daily count, failure signatures, inputs epoch)
   repos/<slug>/paused        # present = ticks skip the repo; "<iso> <reason>" for a billing hold
+  repos/<slug>/secrets.env   # per-repo PRODUCT secrets (600; names in config.json).
+                             #   git-ignored, excluded from backups/snapshots — re-add after a restore
   repos/<slug>/source/       # main checkout (fetch + hard reset each tick; agent never works here)
   repos/<slug>/issues/<n>/   # plan.md, findings.md, stage JSONLs, Pi sessions, discoveries
   base-snapshot.json         # base aliases → per-platform snapshots
@@ -135,6 +137,25 @@ A shared dev base (`foreman base bake`) is recorded under
 `"snapshot": "shared-base"` and each platform resolves its own physical snapshot. The
 contents (node/python/go/pi, e2e Chromium, penthera) are summarized in the entry and shown
 by `foreman base list` / `dark-factory doctor`.
+
+### Per-repo product secrets
+
+A repo whose product needs its own third-party credentials (Stripe, a private registry)
+keeps them OUT of `factoryd.env`: the config declares the NAMES only —
+
+```jsonc
+"secrets": ["STRIPE_KEY", "RESEND_KEY"]
+```
+
+— and the values live in `state/repos/<slug>/secrets.env` (600). Set them remotely with
+`dark-factory secrets <slug> --file <local.env>` (the local file is read client-side; values
+never ride a prompt, a URL or a read path). On a shell install the file is the local
+interface: edit it directly. The factory injects the values into that repo's agent stages,
+scenario commands and acceptance runs — host, compose and every machine lane — and nothing
+else. `dark-factory secrets <slug>` shows declared/set/missing; a declared name that is
+unset makes ticks skip the repo with a receipt instead of spending attempts. The file is
+excluded from backups and snapshots by design: after a state restore, re-upload the
+secrets.
 
 ## Models
 
