@@ -266,7 +266,9 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     throw new Error(`config secrets must be an array of environment-variable names (got ${JSON.stringify(cfg.secrets)})`);
   const reservedSecrets = cfg.secrets.filter(isReservedSecretName);
   if (reservedSecrets.length > 0)
-    throw new Error(`config secrets must not declare ${reservedSecrets.join(", ")} — the factory delivers those names itself`);
+    throw new Error(
+      `config secrets must not declare ${reservedSecrets.join(", ")} — reserved by the factory (delivered secrets and stage runtime plumbing)`
+    );
   // Docker Cloud Sandboxes bill per sandbox-hour ($0.14/h at the small size),
   // so the fleet's 60-attempt default would let one repo spend ~$8/day and a
   // handful of repos drain a $250 credit in days. A repo that opts into the

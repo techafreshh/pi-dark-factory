@@ -52,4 +52,6 @@ A declared name that is unset makes ticks skip the repo — the receipt names it
 the fix command. Accepted file shape: `KEY=VALUE` lines, `#` comments, one pair of
 surrounding quotes stripped, no duplicate names; `GITHUB_TOKEN`, `TINYFISH_API_KEY`,
 `DOCKER_PAT`, `FACTORY_API_KEY`, `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`,
-`NODE_OPTIONS` and the `PDF_`/`PI_`/`GIT_`/`LD_` prefixes are reserved and rejected.
+`NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT` and the
+`PDF_`/`PI_`/`GIT_CONFIG_`/`LD_` prefixes are reserved and rejected (`GIT_LFS_TOKEN` is
+fine — only `GIT_CONFIG_` is factory plumbing).

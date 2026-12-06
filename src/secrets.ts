@@ -31,22 +31,12 @@ import type { RepoConfig } from "./types";
 /** environment-variable shape (POSIX allows more; this is deliberately strict) */
 export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** Names the factory delivers or denies itself. A repo secret by one of
- *  these names would fight the forced channels: GITHUB_TOKEN and
- *  TINYFISH_API_KEY are force-exported into every machine stage, while
- *  FACTORY_API_KEY and DOCKER_PAT are deliberately kept out of agent envs
- *  (src/agentenv.ts DENY). The process/runtime names are the hijack class:
- *  the overlay is applied AFTER the allowlist/forced exports, so a secret
- *  named PATH, HOME, LD_PRELOAD, BASH_ENV, NODE_OPTIONS (or a GIT_ or PI_
- *  internal) would replace what the stage or the driver itself runs with. */
-export const RESERVED_SECRET_NAMES: readonly string[] = [
-  "FACTORY_API_KEY",
-  "DARK_FACTORY_LAPTOP_KEY",
-  "DOCKER_PAT",
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-  "TINYFISH_API_KEY",
-  // process/runtime plumbing (review finding: a typo would break every lap)
+/** The runtime/plumbing names the factory controls. The overlay is applied
+ *  AFTER the allowlist/forced exports, so a secret named PATH, HOME,
+ *  NODE_OPTIONS or PYTHONPATH would replace what the stage itself runs with
+ *  — this is a TYPO GUARD, not a security boundary (the operator writes the
+ *  file); it catches the accidental name, not a determined author. */
+export const PLUMBING_SECRET_NAMES: readonly string[] = [
   "PATH",
   "HOME",
   "USER",
@@ -55,16 +45,50 @@ export const RESERVED_SECRET_NAMES: readonly string[] = [
   "PWD",
   "ENV",
   "BASH_ENV",
+  // shell/interpreter knobs: a typo here changes what code the stage runs
   "NODE_OPTIONS",
+  "NODE_PATH",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "RUBYOPT",
+  "PERL5OPT",
 ];
 
-/** The machine driver's protocol owns PDF_*, the driver's env carries PI_*
- *  and GIT_*, and the loader/agent-env plumbing owns LD_* — a repo secret
- *  must never shadow any of them. */
-export const RESERVED_SECRET_PREFIXES: readonly string[] = ["PDF_", "PI_", "GIT_", "LD_"];
+/** The driver's protocol and env-file internals: PDF_* is emitted by the
+ *  machine driver, PI_* configures the in-box pi, GIT_CONFIG_* carries the
+ *  factory git identity, LD_* can preload. `GIT_` as a whole is NOT reserved:
+ *  GIT_LFS_TOKEN is a legitimate product credential (review round 3). */
+export const PLUMBING_SECRET_PREFIXES: readonly string[] = ["PDF_", "PI_", "GIT_CONFIG_", "LD_"];
+
+/** Factory-delivered/denied secrets: the forced channels would fight them. */
+export const FACTORY_SECRET_NAMES: readonly string[] = [
+  "FACTORY_API_KEY",
+  "DARK_FACTORY_LAPTOP_KEY",
+  "DOCKER_PAT",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "TINYFISH_API_KEY",
+];
+
+/** Every reserved name, for callers that only need the boolean. */
+export const RESERVED_SECRET_NAMES: readonly string[] = [...FACTORY_SECRET_NAMES, ...PLUMBING_SECRET_NAMES];
+
+export const RESERVED_SECRET_PREFIXES: readonly string[] = PLUMBING_SECRET_PREFIXES;
+
+export type ReservedSecretReason = "factory-secret" | "runtime-plumbing";
+
+/** Why a name is refused, so the error names the right rule: a
+ *  `GIT_LFS_TOKEN`-style refusal must not read as "the factory delivers
+ *  this". Null = allowed. */
+export function reservedSecretReason(name: string): ReservedSecretReason | null {
+  if (FACTORY_SECRET_NAMES.includes(name)) return "factory-secret";
+  if (PLUMBING_SECRET_NAMES.includes(name)) return "runtime-plumbing";
+  if (PLUMBING_SECRET_PREFIXES.some((p) => name.startsWith(p))) return "runtime-plumbing";
+  return null;
+}
 
 export function isReservedSecretName(name: string): boolean {
-  return RESERVED_SECRET_NAMES.includes(name) || RESERVED_SECRET_PREFIXES.some((p) => name.startsWith(p));
+  return reservedSecretReason(name) !== null;
 }
 
 export function secretsPath(stateDir: string, slug: string): string {
@@ -78,7 +102,11 @@ function parseLine(raw: string): { name: string; value: string } | null {
   if (eq <= 0) throw new Error(`expected KEY=VALUE (comments start with #)`);
   const name = line.slice(0, eq).trim();
   if (!SECRET_NAME_RE.test(name)) throw new Error(`"${name}" is not an environment-variable name`);
-  if (isReservedSecretName(name)) throw new Error(`"${name}" is delivered by the factory itself and cannot be a repo secret`);
+  const reserved = reservedSecretReason(name);
+  if (reserved === "factory-secret")
+    throw new Error(`"${name}" is delivered by the factory itself and cannot be a repo secret`);
+  if (reserved === "runtime-plumbing")
+    throw new Error(`"${name}" is stage runtime plumbing the factory controls — pick another name`);
   let value = line.slice(eq + 1).trim();
   // one pair of matching surrounding quotes, like bin/dashboard.ts's key-file
   // reader — `KEY="a b"` and `KEY='a b'` both mean `a b`
@@ -183,11 +211,15 @@ export function missingSecrets(cfg: RepoConfig, stateDir: string): string[] {
   return secretsStatus(cfg, stateDir).missing;
 }
 
-/** Render `export KEY=<quoted>` lines for the machine channels. The quoting
- *  function is the caller's (machine.ts/scenario.ts use escapeSh) so this
- *  module stays free of a circular import. */
+/** Render `export KEY=<quoted>` lines for the machine channels. Empty values
+ *  are skipped — every other channel (agentEnv, buildMachineEnvFile, the
+ *  compose flags) treats an empty value as unset, and an in-box `K=''`
+ *  would disagree with them (review round 3). The quoting function is the
+ *  caller's (machine.ts/scenario.ts use escapeSh) so this module stays free
+ *  of a circular import. */
 export function renderSecretExports(values: Record<string, string>, quote: (s: string) => string): string {
   return Object.entries(values)
+    .filter(([, v]) => v !== "")
     .map(([k, v]) => `export ${k}=${quote(v)}`)
     .join("\n");
 }

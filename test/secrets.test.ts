@@ -81,19 +81,44 @@ describe("parseSecretsFile (strict write path)", () => {
     expect(() => parseSecretsFile("JUSTAWORD\n")).toThrow(/line 1: expected KEY=VALUE/);
   });
 
-  test("names the factory delivers itself reject — they would fight the forced channels", () => {
-    for (const name of ["GITHUB_TOKEN", "GH_TOKEN", "TINYFISH_API_KEY", "FACTORY_API_KEY", "DOCKER_PAT", "PDF_L_ENV", "GIT_CONFIG_COUNT"]) {
+  test("names the factory delivers itself reject with the delivered-secret reason", () => {
+    for (const name of ["GITHUB_TOKEN", "GH_TOKEN", "TINYFISH_API_KEY", "FACTORY_API_KEY", "DOCKER_PAT"]) {
       expect(isReservedSecretName(name)).toBe(true);
       expect(() => parseSecretsFile(`${name}=x\n`)).toThrow(/delivered by the factory itself/);
     }
     expect(isReservedSecretName("STRIPE_KEY")).toBe(false);
   });
 
-  test("process/runtime plumbing names reject — the overlay would hijack the stage", () => {
-    for (const name of ["PATH", "HOME", "USER", "SHELL", "PWD", "ENV", "BASH_ENV", "NODE_OPTIONS", "LD_PRELOAD", "PI_BIN"]) {
+  test("process/runtime plumbing names reject with the plumbing reason — the overlay would hijack the stage", () => {
+    for (const name of [
+      "PATH",
+      "HOME",
+      "USER",
+      "SHELL",
+      "PWD",
+      "ENV",
+      "BASH_ENV",
+      "NODE_OPTIONS",
+      "NODE_PATH",
+      "PYTHONPATH",
+      "PYTHONSTARTUP",
+      "RUBYOPT",
+      "PERL5OPT",
+      "LD_PRELOAD",
+      "PI_BIN",
+      "PDF_L_ENV",
+      "GIT_CONFIG_COUNT",
+    ]) {
       expect(isReservedSecretName(name)).toBe(true);
-      expect(() => parseSecretsFile(`${name}=x\n`)).toThrow(/delivered by the factory itself/);
+      // the message names the right rule: a plumbing refusal must not read
+      // as "the factory delivers this" (review round 3)
+      expect(() => parseSecretsFile(`${name}=x\n`)).toThrow(/runtime plumbing the factory controls/);
     }
+  });
+
+  test("GIT_LFS_TOKEN is a legitimate product credential — only GIT_CONFIG_ is plumbing", () => {
+    expect(isReservedSecretName("GIT_LFS_TOKEN")).toBe(false);
+    expect(parseSecretsFile("GIT_LFS_TOKEN=abc\n")).toEqual({ GIT_LFS_TOKEN: "abc" });
   });
 });
 
@@ -200,5 +225,10 @@ describe("renderSecretExports", () => {
   test("emits one escaped export line per secret", () => {
     const lines = renderSecretExports({ A: "x y", B: "q'z" }, (s) => `'${s.replace(/'/g, `'\\''`)}'`);
     expect(lines).toBe("export A='x y'\nexport B='q'\\''z'");
+  });
+
+  test("empty values are skipped — every channel treats empty as unset (review round 3)", () => {
+    expect(renderSecretExports({ A: "1", EMPTY: "" }, (s) => `'${s}'`)).toBe("export A='1'");
+    expect(renderSecretExports({ EMPTY: "" }, (s) => `'${s}'`)).toBe("");
   });
 });

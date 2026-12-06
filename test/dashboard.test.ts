@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ledger } from "../src/ledger";
+import { parseSecretsFile } from "../src/secrets";
 
 // the dashboard module reads STATE_DIR at import — point it at a tmp dir
 const dir = mkdtempSync(join(tmpdir(), "pdfdash-"));
 process.env.DASHBOARD_STATE_DIR = dir;
-const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts } = await import("../bin/dashboard");
+const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet } = await import("../bin/dashboard");
 
 const R1 = "techafreshh/alpha";
 const R2 = "techafreshh/beta";
@@ -140,6 +141,30 @@ describe("listProjects", () => {
     const beta = rows.find((r) => r.slug === "beta")!;
     expect(beta.secrets).toEqual({ expected: 0, missing: [] });
     expect(JSON.stringify(rows)).not.toContain("sk_live_dashboard");
+  });
+});
+
+describe("secretNamesSet (the dashboard's local copy of the secrets parse)", () => {
+  test("agrees with src/secrets on trim, quote and empty-value semantics", () => {
+    const corpus = [
+      "# comment",
+      "A=1",
+      'B="x y"',
+      "C='single'",
+      'EMPTY=""',
+      "SINGLE_EMPTY=''",
+      'Q=\'"quoted"\'',
+      "HASH=a#b",
+      "URL=https://x.test/?a=1&b=2",
+      "",
+    ].join("\r\n");
+    const fromSrc = new Set(
+      Object.entries(parseSecretsFile(corpus))
+        .filter(([, v]) => v !== "")
+        .map(([k]) => k)
+    );
+    expect(secretNamesSet(corpus)).toEqual(fromSrc);
+    expect(secretNamesSet(corpus)).toEqual(new Set(["A", "B", "C", "Q", "HASH", "URL"]));
   });
 });
 

@@ -99,17 +99,21 @@ describe("runScenarioInMachine (in-box exec channel — no ssh -L, bi-ai-ui 2026
       setup: "printenv STRIPE_KEY > setup-saw.txt || echo absent > setup-saw.txt",
       start: "python3 -m http.server $PORT --bind 127.0.0.1",
       readiness_path: "/",
-      probes: [{ id: "secret-env", description: "setup saw the repo's secret", command: "cat setup-saw.txt", expect: "body_contains:sk_test_123" }],
+      probes: [
+        { id: "secret-env", description: "setup saw the repo's secret", command: "cat setup-saw.txt", expect: "body_contains:sk_test_123" },
+        // an empty value is NOT exported (it means unset everywhere else too)
+        { id: "empty-not-exported", description: "an empty secret exports nothing", command: "printenv EMPTY_KEY || echo absent", expect: "body_contains:absent" },
+      ],
     };
     const result = await runScenarioInMachine(spec, localBashTarget(dir), {
       readinessSeconds: 20,
       defaultProbeMs: 8000,
       key: "testmsec",
       reservedPorts: [port],
-      secrets: { STRIPE_KEY: "sk_test_123" },
+      secrets: { STRIPE_KEY: "sk_test_123", EMPTY_KEY: "" },
     });
     expect(result.pass).toBe(true);
-    expect(result.results[0].pass).toBe(true);
+    expect(result.results.map((r) => r.pass)).toEqual([true, true]);
   }, 60000);
 
   test("a server that never comes up reports ITSELF as down — no host mapping exists to blame", async () => {

@@ -66,6 +66,25 @@ const utcMidnight = () => new Date(new Date().toISOString().slice(0, 10) + "T00:
 
 // ── state-dir readers ───────────────────────────────────────────────────────
 
+/** Names present with a NON-EMPTY value in a secrets.env body.
+ *
+ *  This is deliberately a local copy of src/secrets.ts parseLine: the
+ *  dashboard imports nothing from src/ (it is a read-only sidecar with its
+ *  own SELECTs), so the equivalence cannot be enforced by shared code — it
+ *  is pinned by the cross-check test in test/dashboard.test.ts instead
+ *  (trim, strip ONE pair of matching quotes, empty-after-strip = unset). */
+export function secretNamesSet(content: string): Set<string> {
+  const have = new Set<string>();
+  for (const line of content.split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+    if (!m) continue;
+    let v = m[2].trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1);
+    if (v !== "") have.add(m[1]);
+  }
+  return have;
+}
+
 interface RepoInfo {
   slug: string; repo: string; mode: string; dailyAttempts: number; paused: { at: string; reason: string } | null;
   scheduling: { priority: string; parallel: boolean; max_lanes: number; spill_over: boolean };
@@ -107,16 +126,7 @@ export function repoInfo(): Map<string, RepoInfo> {
       const sf = join(STATE_DIR, "repos", slug, "secrets.env");
       if (existsSync(sf)) {
         try {
-          for (const line of readFileSync(sf, "utf8").split(/\r?\n/)) {
-            const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
-            if (!m) continue;
-            // match src/secrets.ts parseLine: trim, then strip ONE pair of
-            // matching surrounding quotes — `K=""` is an empty value, i.e.
-            // missing, exactly as the tick gate reads it
-            let v = m[2].trim();
-            if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1);
-            if (v !== "") haveSecrets.add(m[1]);
-          }
+          for (const n of secretNamesSet(readFileSync(sf, "utf8"))) haveSecrets.add(n);
         } catch {}
       }
       out.set(cfg.repo, {

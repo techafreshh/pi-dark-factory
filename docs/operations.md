@@ -162,9 +162,11 @@ failing command that echoes a token, or a commit message can put one into the pi
 JSONLs and receipts. The read surfaces (status, doctor, the secrets routes, the dashboard's
 secrets badge) carry names only, but they are not a transcript scrubber — use scoped,
 revocable credentials for anything the product does not strictly need, and rotate on
-suspicion. `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS` and
-the `PDF_`/`PI_`/`GIT_`/`LD_` prefixes are reserved: a secret cannot shadow the stage's
-runtime plumbing.
+suspicion. `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS`,
+`NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT` and the
+`PDF_`/`PI_`/`GIT_CONFIG_`/`LD_` prefixes are reserved: a secret cannot shadow the stage's
+runtime plumbing (`GIT_LFS_TOKEN`, for example, is allowed — only `GIT_CONFIG_` is the
+factory's).
 
 ## Models
 
