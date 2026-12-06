@@ -21,6 +21,8 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `unblock SLUG N [--prune] [--force]` | drop the ledger row (± close PR, delete branch) |
 | `cleanup` | orphaned machines, stale workers, caches |
 | `prd SLUG --prd-file F` | **writes** the stored PRD the acceptance walks judge (no slicing; bumps the generation) |
+| `secrets SLUG` | names the config declares + which are set/missing — **never values** |
+| `secrets SLUG --file F` | **writes**: replace the repo's `secrets.env` from a LOCAL env-file (`KEY=VALUE` lines); the response counts names only |
 | `acceptance SLUG [--status]` | **spends tokens**: run the drain-time PRD walk now (files `[prd-gap]` issues); `--status` reads the verdicts |
 | `security-scan SLUG` | penthera scan of merged main; findings above the floor **file** `[security]` issues |
 | `host-tools` | install/verify the host browser + scanner toolchain (once per VPS) |
@@ -34,3 +36,22 @@ CLI quirks (v0.1.4):
 - **`--file` takes a value.** On `discoveries`, write `--file yes`.
 - **Warnings and graph problems aren't printed.** `config --json` hides
   roster warnings, and `backlog` hides `graph_problems`.
+
+## Per-repo secrets
+
+The config declares NAMES (`"secrets": ["STRIPE_KEY"]`); values live server-side in
+`state/repos/<slug>/secrets.env` (600, excluded from backups/snapshots) and are injected
+into that repo's stages and scenario runs only. The agent NEVER handles a value:
+
+1. declare the names via `config SLUG --json '{"secrets":[...]}'` (a write — get a yes);
+2. have the operator run `secrets SLUG --file <local.env>` themselves, or hand them the
+   exact command to run;
+3. confirm with `secrets SLUG` (names + set/missing only) and `logs --repo SLUG`.
+
+A declared name that is unset makes ticks skip the repo — the receipt names it and repeats
+the fix command. Accepted file shape: `KEY=VALUE` lines, `#` comments, one pair of
+surrounding quotes stripped, no duplicate names; `GITHUB_TOKEN`, `TINYFISH_API_KEY`,
+`DOCKER_PAT`, `FACTORY_API_KEY`, `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`,
+`NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT` and the
+`PDF_`/`PI_`/`GIT_CONFIG_`/`LD_` prefixes are reserved and rejected (`GIT_LFS_TOKEN` is
+fine — only `GIT_CONFIG_` is factory plumbing).

@@ -11,7 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
-import { opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
+import { opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
 import { repoLockHeld } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
@@ -38,6 +38,9 @@ async function readJson(req: Request): Promise<any> {
   try {
     return await req.json();
   } catch {
+    // a malformed body reads as {} so each route's own 422 names the shape it
+    // wants. This matters most for /secrets: the body may carry credential
+    // values, so no route may echo it back (not even in an error).
     return {};
   }
 }
@@ -326,6 +329,26 @@ export function startFactoryd(opts: FactorydOpts) {
           // host-side browser/scanner toolchain install+verify (can run long:
           // apt + browser downloads; the client uses its extra-long timeout)
           return respond(await opsHostTools(opts.stateDir));
+        }
+        if (req.method === "GET" && tickEnd === undefined && path.endsWith("/secrets")) {
+          // names + set/missing only — values NEVER leave through a read
+          return respond(opsSecretsGet(opts.stateDir, slug));
+        }
+        if (req.method === "POST" && tickEnd === undefined && path.endsWith("/secrets")) {
+          // replace state/repos/<slug>/secrets.env from uploaded env-file
+          // text (the client reads a local file, so values never ride an
+          // agent transcript or a shell history)
+          const body = await readJson(req);
+          if (typeof body.content !== "string")
+            return fail(422, "body must be {content: '<env file text>'} — the client reads the local secrets file and ships its text");
+          // a rejected env file is the CLIENT's error (422), an unknown repo
+          // is a 404 — never a 500 that reads as a server fault
+          try {
+            return respond(opsSecretsSet(opts.stateDir, slug, body.content));
+          } catch (e: any) {
+            const msg = e.message ?? String(e);
+            return fail(/not onboarded/i.test(msg) ? 404 : 422, msg);
+          }
         }
         if (req.method === "POST" && tickEnd === undefined && path.endsWith("/config")) {
           return respond(await opsSetConfig(opts.stateDir, slug, await readJson(req)));

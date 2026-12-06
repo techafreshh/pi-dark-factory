@@ -14,4 +14,5 @@
 | `attempt N died fast to a connection-class error — cooling down` | model API or edge hiccup | nothing; the cooldown is automatic |
 | `pi exited 127` | the pi binary is missing where the stage ran (machine snapshot or compose launcher) | report to the operator with the receipt; a server-side fix |
 | `skipping SLUG: its config.json does not load` | a hand edit broke the file | operator fixes the file; the rest of the fleet keeps running |
+| `skipping SLUG: expected secret X not set` | the config declares a product secret the repo does not have; NO lap ran and no attempt was spent | have the operator upload values (`secrets SLUG --file <local.env>`); the next tick resumes by itself |
 | `machine gate failed (git push …)` | the box couldn't push the branch | `unblock --prune` once; if it recurs, report (token or credentials on the server) |

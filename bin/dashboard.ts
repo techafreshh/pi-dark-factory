@@ -66,9 +66,31 @@ const utcMidnight = () => new Date(new Date().toISOString().slice(0, 10) + "T00:
 
 // ── state-dir readers ───────────────────────────────────────────────────────
 
+/** Names present with a NON-EMPTY value in a secrets.env body.
+ *
+ *  This is deliberately a local copy of src/secrets.ts parseLine: the
+ *  dashboard imports nothing from src/ (it is a read-only sidecar with its
+ *  own SELECTs), so the equivalence cannot be enforced by shared code — it
+ *  is pinned by the cross-check test in test/dashboard.test.ts instead
+ *  (trim, strip ONE pair of matching quotes, empty-after-strip = unset). */
+export function secretNamesSet(content: string): Set<string> {
+  const have = new Set<string>();
+  for (const line of content.split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+    if (!m) continue;
+    let v = m[2].trim();
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) v = v.slice(1, -1);
+    if (v !== "") have.add(m[1]);
+  }
+  return have;
+}
+
 interface RepoInfo {
   slug: string; repo: string; mode: string; dailyAttempts: number; paused: { at: string; reason: string } | null;
   scheduling: { priority: string; parallel: boolean; max_lanes: number; spill_over: boolean };
+  /** per-repo product secrets readiness (names only — values live in the
+   *  600-mode secrets.env and never enter this process's output) */
+  secrets: { expected: number; missing: string[] };
 }
 
 /** every onboarded repo from repos/<slug>/config.json, keyed by full name */
@@ -95,6 +117,18 @@ export function repoInfo(): Map<string, RepoInfo> {
         paused = { at: m?.[1] ?? "", reason: m?.[2] || "paused by hand" };
       }
       const daily = cfg.limits?.daily_attempts;
+      // secrets readiness: declared names (config) vs names present with a
+      // non-empty value in the 600-mode file. Names only, never values.
+      const declaredSecrets: string[] = Array.isArray(cfg.secrets)
+        ? cfg.secrets.filter((n: unknown): n is string => typeof n === "string")
+        : [];
+      const haveSecrets = new Set<string>();
+      const sf = join(STATE_DIR, "repos", slug, "secrets.env");
+      if (existsSync(sf)) {
+        try {
+          for (const n of secretNamesSet(readFileSync(sf, "utf8"))) haveSecrets.add(n);
+        } catch {}
+      }
       out.set(cfg.repo, {
         slug,
         repo: cfg.repo,
@@ -107,6 +141,7 @@ export function repoInfo(): Map<string, RepoInfo> {
           max_lanes: Number.isInteger(cfg.scheduling?.max_lanes) ? cfg.scheduling.max_lanes : 3,
           spill_over: cfg.scheduling?.spill_over === true,
         },
+        secrets: { expected: declaredSecrets.length, missing: declaredSecrets.filter((n) => !haveSecrets.has(n)) },
       });
     } catch {}
   }
@@ -686,6 +721,7 @@ export function listProjects(db: Database) {
     return {
       repo, slug: i?.slug ?? repo, mode: i?.mode ?? null, onboarded: !!i,
       paused: i?.paused ?? null, running: live.has(repo),
+      secrets: i?.secrets ?? { expected: 0, missing: [] },
       laps: l.laps ?? 0, merged: l.merged ?? 0, blocked_laps: l.blocked ?? 0, laps_7d: l.laps_7d ?? 0, merged_7d: l.merged_7d ?? 0,
       last_lap: l.last_lap ?? null,
       issues_blocked: st.blocked ?? 0, issues_in_progress: st.in_progress ?? 0, issues_merged: st.merged ?? 0,

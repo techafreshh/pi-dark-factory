@@ -29,6 +29,7 @@ import { fileDiscoveries } from "./ops";
 import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
 import { syncHostSkills } from "./skills";
+import { missingSecrets, readRepoSecrets } from "./secrets";
 import { reapOrphanMachines } from "./ops";
 import { acquireRepoLock, acquireTickLock, releaseRepoLock, releaseTickLock } from "./lock";
 import { isMachineMode, type IssueLite, type ModelSpec, type RepoConfig, type StageModels, type StageName } from "./types";
@@ -109,6 +110,10 @@ export function makeCallStage(cfg: RepoConfig, stateDir: string): CallStageFn {
       timeoutMs: a.timeoutMs ?? stageMinutes(cfg, stage) * 60_000,
       quietMs: QUIET_KILL_MS,
       passEnv: cfg.env.pass_env,
+      // the repo's own product credentials (state/repos/<slug>/secrets.env):
+      // read per stage spawn so they ride the same allowlist as pass_env and
+      // never leak to another repo's process or a golden snapshot
+      secrets: readRepoSecrets(stateDir, cfg.slug),
     };
     // "where am I" brief: prepended to the prompt (zero tool calls to see
     // it) and — where the working tree is local — written to disk beside it.
@@ -1188,6 +1193,18 @@ async function landViaQueue(a: {
 
 /** one lap, single-issue convenience (used by tests and single-lap debugging) */
 export async function tickRepo(cfg: RepoConfig, stateDir: string, deps: TickDeps): Promise<string> {
+  // expected-secret gate (same rule as the fleet tick's task): a repo that
+  // declares product secrets it does not have must not claim or spend an
+  // attempt on a product that cannot boot
+  const missing = missingSecrets(cfg, stateDir);
+  if (missing.length > 0) {
+    repoReceipt(
+      cfg.slug,
+      stateDir,
+      `skipping ${cfg.slug}: expected secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")} not set — values go in with: dark-factory secrets ${cfg.slug} --file <local.env>`
+    );
+    return "idle";
+  }
   // revive BEFORE reconcile: past ticks' blocked rows get their fresh budget
   // first; a crash-blocked row from THIS tick's reconcile stays blocked until
   // the next explicit tick (conservative — a crash deserves a human look)
@@ -1550,6 +1567,18 @@ export async function runChain(cfg: RepoConfig, stateDir: string, deps: TickDeps
       endedQuietly = true;
       break;
     }
+    // a secret deleted (or a declared name added) mid-chain stops before the
+    // next claim — same rule as the pause above, same attempt-budget logic
+    const missingNow = missingSecrets(cfg, stateDir);
+    if (missingNow.length > 0) {
+      repoReceipt(
+        cfg.slug,
+        stateDir,
+        `expected secret${missingNow.length === 1 ? "" : "s"} ${missingNow.join(", ")} unset — stopping before #${issue.number} (values go in with: dark-factory secrets ${cfg.slug} --file <local.env>)`
+      );
+      endedQuietly = true;
+      break;
+    }
     // mid-tick config reload: a chained tick holds configs in memory
     // for HOURS — a config write (snapshot swap, model change) must
     // reach the NEXT lap, not the next tick. Mutate in place so every
@@ -1730,6 +1759,18 @@ async function tickBody(opts: { stateDir: string; repoSlug?: string; concurrency
             why = readFileSync(join(opts.stateDir, "repos", cfg.slug, "paused"), "utf8").trim().replace(/^\S+\s*/, "");
           } catch {}
           repoReceipt(cfg.slug, opts.stateDir, `skipping ${cfg.slug}: paused${why ? ` — ${why.slice(0, 300)}` : ""} (unpause to resume)`);
+          return;
+        }
+        // expected-secret gate: a repo that declares product secrets it does
+        // not have would burn attempts on a product that cannot boot. Skip
+        // NOW (no claim, no attempt, no machine) and name the exact fix.
+        const missing = missingSecrets(cfg, opts.stateDir);
+        if (missing.length > 0) {
+          repoReceipt(
+            cfg.slug,
+            opts.stateDir,
+            `skipping ${cfg.slug}: expected secret${missing.length === 1 ? "" : "s"} ${missing.join(", ")} not set — values go in with: dark-factory secrets ${cfg.slug} --file <local.env>`
+          );
           return;
         }
         if (!scoped && !acquireRepoLock(opts.stateDir, cfg.slug)) {

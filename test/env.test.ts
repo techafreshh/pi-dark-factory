@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildStageCmd, readGitIdentity } from "../src/env";
@@ -97,6 +97,24 @@ describe("buildStageCmd (container execution environment)", () => {
     expect(args).toContain("-e PDF_TEST_PRESENT");
     expect(args).not.toContain("PDF_TEST_DEFINITELY_ABSENT");
     delete process.env.PDF_TEST_PRESENT;
+  });
+
+  test("per-repo secrets ride compose as bare -e KEYs — per slug, empty values never", () => {
+    const st = mkdtempSync(join(tmpdir(), "pdfenv-secrets-"));
+    mkdirSync(join(st, "repos", "app"), { recursive: true });
+    writeFileSync(join(st, "repos", "app", "config.json"), "{}");
+    writeFileSync(join(st, "repos", "app", "secrets.env"), "STRIPE_KEY=sk_live\nEMPTY=\n");
+    try {
+      const wt = mkdtempSync(join(tmpdir(), "pdfenv-"));
+      const args = buildStageCmd(cfg({ mode: "compose", image: "ubuntu:24.04" }), wt, st, "n").argvPrefix.join(" ");
+      expect(args).toContain("-e STRIPE_KEY"); // bare form: the value comes from the client env
+      expect(args).not.toContain("EMPTY"); // an empty value exports nothing
+      // another repo's slug sees none of it
+      const other = buildStageCmd({ ...cfg({ mode: "compose", image: "ubuntu:24.04" }), slug: "other" }, wt, st, "n2").argvPrefix.join(" ");
+      expect(other).not.toContain("STRIPE_KEY");
+    } finally {
+      rmSync(st, { recursive: true, force: true });
+    }
   });
 
   test("TINYFISH_API_KEY rides into compose stages even when pass_env omits it", () => {

@@ -27,6 +27,9 @@ export interface PiCallOpts {
    *  env.pass_env (model keys, GITHUB_TOKEN); everything else in the
    *  factory's own environment stays out of the agent's process */
   passEnv?: string[];
+  /** the repo's own product secrets (state/repos/<slug>/secrets.env) —
+   *  overlaid by agentEnv from this record, never from process.env */
+  secrets?: Record<string, string>;
 }
 
 export type PiOutcome =
@@ -94,7 +97,7 @@ export async function callPi(o: PiCallOpts): Promise<PiOutcome> {
     // unresolved exit promise while identical shell invocations worked.
     proc = nodeSpawn(full[0], full.slice(1), {
       cwd: o.cwd,
-      env: agentEnv(o.passEnv),
+      env: agentEnv(o.passEnv, process.env, { secrets: o.secrets }),
       stdio: ["pipe", "pipe", "pipe"],
     });
     proc.on("error", () => {}); // spawn failures surface via the exit promise

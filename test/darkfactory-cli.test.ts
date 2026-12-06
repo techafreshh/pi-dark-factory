@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatDoctor, formatModels, formatStatus, paint, parseArgs, run } from "../cli/bin/dark-factory.js";
@@ -518,5 +518,66 @@ describe("run (base + bake verbs)", () => {
     });
     expect(code).toBe(1);
     expect(err.join("")).toContain("already live");
+  });
+});
+
+describe("secrets verb (per-repo product credentials)", () => {
+  test("reads names + set/missing — values are never part of the output", async () => {
+    const out: string[] = [];
+    const calls: string[] = [];
+    const api = async (method: string, path: string) => {
+      calls.push(`${method} ${path}`);
+      return {
+        status: 200,
+        body: { slug: "app", path: "/s/repos/app/secrets.env", expected: ["STRIPE_KEY", "RESEND_KEY"], set: ["STRIPE_KEY"], missing: ["RESEND_KEY"] },
+      };
+    };
+    const code = await run(["secrets", "app"], { ...silence(), out: (s) => out.push(String(s)), api });
+    expect(code).toBe(0);
+    expect(calls).toEqual(["GET /repos/app/secrets"]);
+    const text = out.join("");
+    expect(text).toContain("expected: STRIPE_KEY, RESEND_KEY");
+    expect(text).toContain("set: STRIPE_KEY");
+    expect(text).toContain("missing: RESEND_KEY");
+    expect(text).toContain("values never leave the server");
+  });
+
+  test("--file ships the local file's text as the request body and reports counts only", async () => {
+    const out: string[] = [];
+    const calls: string[] = [];
+    let sent: any = null;
+    const file = join(tmp(), "prod.env");
+    writeFileSync(file, "STRIPE_KEY=sk_live_local\n");
+    const api = async (method: string, path: string, body: any) => {
+      calls.push(`${method} ${path}`);
+      sent = body;
+      return { status: 200, body: { ok: true, path: "/s/repos/app/secrets.env", vars: 1, set: ["STRIPE_KEY"], missing: ["RESEND_KEY"] } };
+    };
+    const code = await run(["secrets", "app", "--file", file], { ...silence(), out: (s) => out.push(String(s)), api });
+    expect(code).toBe(0);
+    expect(calls).toEqual(["POST /repos/app/secrets"]);
+    expect(sent.content).toBe("STRIPE_KEY=sk_live_local\n");
+    const text = out.join("");
+    expect(text).toContain("1 vars");
+    expect(text).toContain("declared but still missing: RESEND_KEY");
+    expect(text).not.toContain("sk_live_local"); // the write path prints counts, never values
+  });
+
+  test("a missing local file fails before any request", async () => {
+    let called = false;
+    const err: string[] = [];
+    const api = async () => {
+      called = true;
+      return { status: 200, body: {} };
+    };
+    expect(await run(["secrets", "app", "--file", "/nope/missing.env"], { ...silence(), err: (s) => err.push(String(s)), api })).toBe(1);
+    expect(called).toBe(false);
+    expect(err.join("")).toContain("secrets file not found");
+  });
+
+  test("--help needs no connection", async () => {
+    const out: string[] = [];
+    expect(await run(["secrets", "--help"], { ...silence(), out: (s) => out.push(String(s)) })).toBe(0);
+    expect(out.join("")).toContain("dark-factory config SLUG --json");
   });
 });

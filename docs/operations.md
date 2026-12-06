@@ -110,6 +110,8 @@ bun src/foreman.ts host-tools                   # install/verify the host browse
   repos/<slug>/holdout.json  # adversarial acceptance, second port
   repos/<slug>/revives.json  # auto-revive bookkeeping (daily count, failure signatures, inputs epoch)
   repos/<slug>/paused        # present = ticks skip the repo; "<iso> <reason>" for a billing hold
+  repos/<slug>/secrets.env   # per-repo PRODUCT secrets (600; names in config.json).
+                             #   git-ignored, excluded from backups/snapshots — re-add after a restore
   repos/<slug>/source/       # main checkout (fetch + hard reset each tick; agent never works here)
   repos/<slug>/issues/<n>/   # plan.md, findings.md, stage JSONLs, Pi sessions, discoveries
   base-snapshot.json         # base aliases → per-platform snapshots
@@ -135,6 +137,36 @@ A shared dev base (`foreman base bake`) is recorded under
 `"snapshot": "shared-base"` and each platform resolves its own physical snapshot. The
 contents (node/python/go/pi, e2e Chromium, penthera) are summarized in the entry and shown
 by `foreman base list` / `dark-factory doctor`.
+
+### Per-repo product secrets
+
+A repo whose product needs its own third-party credentials (Stripe, a private registry)
+keeps them OUT of `factoryd.env`: the config declares the NAMES only —
+
+```jsonc
+"secrets": ["STRIPE_KEY", "RESEND_KEY"]
+```
+
+— and the values live in `state/repos/<slug>/secrets.env` (600). Set them remotely with
+`dark-factory secrets <slug> --file <local.env>` (the local file is read client-side; values
+never ride a prompt, a URL or a read path). On a shell install the file is the local
+interface: edit it directly. The factory injects the values into that repo's agent stages,
+scenario commands and acceptance runs — host, compose and every machine lane — and nothing
+else. `dark-factory secrets <slug>` shows declared/set/missing; a declared name that is
+unset makes ticks skip the repo with a receipt instead of spending attempts. The file is
+excluded from backups and snapshots by design: after a state restore, re-upload the
+secrets.
+
+Agent stages run WITH these values in their environment, so a stage that prints its env, a
+failing command that echoes a token, or a commit message can put one into the pi session
+JSONLs and receipts. The read surfaces (status, doctor, the secrets routes, the dashboard's
+secrets badge) carry names only, but they are not a transcript scrubber — use scoped,
+revocable credentials for anything the product does not strictly need, and rotate on
+suspicion. `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS`,
+`NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT` and the
+`PDF_`/`PI_`/`GIT_CONFIG_`/`LD_` prefixes are reserved: a secret cannot shadow the stage's
+runtime plumbing (`GIT_LFS_TOKEN`, for example, is allowed — only `GIT_CONFIG_` is the
+factory's).
 
 ## Models
 

@@ -250,7 +250,7 @@ export class E2bLapMachine implements LapMachineLike {
       gates: false,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
-    });
+    }, undefined, this.stateDir);
     const res = await this.bash(env + "\n" + bootstrapScriptFor(this.cfg, branchName(this.issue)), { timeoutMs: 10 * 60_000 });
     if (res.code !== 0 || !res.stdout.includes("BOOTSTRAP_OK")) {
       const detail = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
@@ -276,7 +276,7 @@ export class E2bLapMachine implements LapMachineLike {
   ): Promise<MachineStageResult & { stage: typeof stage }> {
     const shape = stageShape(stage); // see machine.ts — acceptance: no gates/restore/bootstrap
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch });
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     const sbx = await this.ensure();
     // the create TTL counts from NOW and its expiry action is a silent kill —
     // refresh it before every stage so a lap that lives stage-to-stage never

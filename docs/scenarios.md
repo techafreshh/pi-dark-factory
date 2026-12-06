@@ -25,3 +25,10 @@ inside the worker, ports published on `127.0.0.1`); the machine modes (instabox,
 step (setup, start, readiness, probes, teardown) inside the machine over its exec channel,
 against the machine's own `127.0.0.1`. The scenario files stay in factory state either way;
 only their commands travel to the machine, per run.
+
+**Per-repo secrets reach scenario code.** A repo's own product credentials
+(`state/repos/<slug>/secrets.env`, `src/secrets.ts`) are exported into setup, start,
+probes and teardown in every mode — the product usually cannot boot without its keys.
+They come from that file, never from the factory's service env, and only for this repo.
+Because probe stdout is receipted into laps.log, a probe must never echo a secret: assert
+on *behavior* (`status:200`, `json:ok=true`), never `body_contains:<the key>`.

@@ -485,7 +485,7 @@ export class DockerCloudLapMachine implements LapMachineLike {
       gates: false,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
-    });
+    }, undefined, this.stateDir);
     const res = await this.bash(env + "\n" + bootstrapScriptFor(this.cfg, branchName(this.issue)), { timeoutMs: 10 * 60_000 });
     if (res.code !== 0 || !res.stdout.includes("BOOTSTRAP_OK")) {
       const detail = (res.stderr.trim() || res.stdout.trim()).slice(0, 300);
@@ -516,7 +516,7 @@ export class DockerCloudLapMachine implements LapMachineLike {
       restore: shape.restore,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
-    });
+    }, undefined, this.stateDir);
     const sandbox = await this.ensure();
     // keep the billing bound fresh across repair rounds; the service still
     // deletes the sandbox at the end of the lap. Keep the returned handle —

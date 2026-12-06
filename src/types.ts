@@ -194,6 +194,16 @@ export interface RepoConfig {
    * an issue — so an issue from anyone else is skipped, never planned.
    */
   trusted_authors?: string[];
+  /**
+   * Environment-variable NAMES (never values) of the product credentials
+   * this repo expects — a product's own third-party keys, not the factory's.
+   * Values live in state/repos/<slug>/secrets.env (600, outside this file,
+   * never in backups, never in a snapshot) and are injected into every agent
+   * stage and scenario run through the same channels model keys use
+   * (src/secrets.ts). A declared name that is unset makes ticks skip the repo
+   * with a receipt instead of burning attempts on a product that cannot boot.
+   */
+  secrets?: string[];
   pi: {
     binary: string;
     tools: string[];

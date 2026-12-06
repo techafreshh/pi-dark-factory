@@ -38,6 +38,7 @@ import { resolveRepoBakeNames } from "./basebake";
 import { runSecurityScan } from "./security";
 import { runPrdAcceptance } from "./stages/acceptance";
 import { agentEnv } from "./agentenv";
+import { readRepoSecrets, secretsStatus, writeRepoSecrets } from "./secrets";
 import { isMachineMode, type RepoConfig } from "./types";
 
 const repoCfgDir = (stateDir: string, slug: string) => join(stateDir, "repos", slug);
@@ -65,6 +66,9 @@ export interface OpsStatus {
       last?: import("./acceptance-state").AcceptanceLast;
       last_security?: import("./acceptance-state").AcceptanceLast;
     };
+    /** per-repo product secrets readiness (state/repos/<slug>/secrets.env):
+     *  declared names only — status never carries values (src/secrets.ts) */
+    secrets: { path: string; expected: string[]; set: string[]; missing: string[] };
   }[];
   issues: ReturnType<Ledger["listIssues"]>;
   laps: ReturnType<Ledger["recentLaps"]>;
@@ -114,14 +118,23 @@ export async function opsStatus(stateDir: string, slug?: string): Promise<OpsSta
             last: acceptance.last,
             last_security: acceptance.last_security,
           },
+          secrets: secretsStatus(cfg, stateDir),
         };
       } catch (e: any) {
+        // a failed LIVE probe (gh unreachable, bad config field) must not
+        // erase the readiness view: secrets are pure local state, so
+        // recompute them from the config when it still loads
+        let secrets = { path: "", expected: [] as string[], set: [] as string[], missing: [] as string[] };
+        try {
+          secrets = secretsStatus(loadRepoConfig(cfgPath), stateDir);
+        } catch {}
         return {
           slug: entry,
           repo: `unloadable: ${e.message?.slice(0, 80)}`,
           chain: 0,
           in_flight: 0,
           acceptance: { prd_stored: false, gen: 0 },
+          secrets,
         };
       }
     };
@@ -238,6 +251,10 @@ export async function opsOnboard(
     scenario: { ports, runtime: "runtime.json", holdout: "holdout.json" },
     skip_labels: [] as string[],
     trusted_authors: [] as string[],
+    // the product's own credentials (NAMES only; values live in
+    // state/repos/<slug>/secrets.env, 600, written via `dark-factory secrets`).
+    // A declared name that is unset makes ticks skip until it is provided.
+    secrets: [] as string[],
     // limits is intentionally omitted: the loader defaults host/compose to 60
     // and docker-cloud to a cloud-priced 10, so a later mode switch inherits
     // the right ceiling without an operator edit
@@ -291,6 +308,7 @@ export async function opsOnboard(
     next_steps: [
       "set models in config.json (default tier + per-stage overrides)",
       "fill runtime.json + holdout.json probes for this product",
+      "declare product secret NAMES in config.json (secrets: [...]) and upload values with dark-factory secrets <slug> --file <local.env>",
       "foreman backlog (or POST /repos/<slug>/backlog) to slice the PRD",
       "foreman tick / POST /repos/<slug>/tick for the first lap (spends tokens)",
     ],
@@ -1212,6 +1230,7 @@ export async function opsProveGates(
         defaultProbeMs: cfg.timeouts.probe_ms,
         preClean: `pdf-${slug}-`,
         passEnv: cfg.env.pass_env,
+        secrets: readRepoSecrets(stateDir, cfg.slug),
       });
       const expects = new Map(spec.probes.map((p) => [p.id, p.expect]));
       let sPlanted = 0;
@@ -1278,7 +1297,7 @@ export async function opsScenarioTest(
     try {
       const tok = await ib.createSshToken(m.id, { name: "factory", ttlSeconds: 3600 });
       const conn = { host: tok.host, port: tok.port, user: tok.token };
-      const envFile = buildMachineEnvFile(cfg, { gates: false, branch: target, base: cfg.default_branch });
+      const envFile = buildMachineEnvFile(cfg, { gates: false, branch: target, base: cfg.default_branch }, undefined, stateDir);
       // from:"branch" — the bench tests the BRANCH's tree; laps' default
       // (branch-at-base) would leave a fresh machine on main's tree
       const boot = await machineBash(conn, envFile + "\n" + bootstrapScriptFor(cfg, target, { from: "branch" }), { timeoutMs: 10 * 60_000 });
@@ -1293,6 +1312,7 @@ export async function opsScenarioTest(
           defaultProbeMs: cfg.timeouts.probe_ms,
           key: `${slug}-scen-test`,
           reservedPorts: cfg.scenario.ports,
+          secrets: readRepoSecrets(stateDir, cfg.slug),
         }
       );
     } finally {
@@ -1330,6 +1350,7 @@ export async function opsScenarioTest(
       worktree: wt,
       preClean: `pdf-${slug}-`,
       passEnv: cfg.env.pass_env,
+      secrets: readRepoSecrets(stateDir, cfg.slug),
       wrap: envBuild
         ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
         : undefined,
@@ -1492,7 +1513,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
 }
 
 const CONFIG_PATCH_ALLOW = [
-  "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "pi", "discoveries", "limits",
+  "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "secrets", "pi", "discoveries", "limits",
   "scheduling", "acceptance",
 ];
 
@@ -1813,6 +1834,35 @@ export function opsPause(stateDir: string, slug: string, paused: boolean) {
     slug
   );
   return { slug, paused };
+}
+
+/** Read a repo's secrets readiness: declared names, which are set, which are
+ *  missing. Values NEVER leave through this path — the 600-mode file is
+ *  write-only from a client's point of view (upload a replacement to
+ *  change it). */
+export function opsSecretsGet(stateDir: string, slug: string) {
+  const dir = repoCfgDir(stateDir, slug);
+  if (!existsSync(join(dir, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
+  const cfg = loadRepoConfig(join(dir, "config.json"));
+  const s = secretsStatus(cfg, stateDir);
+  return { slug, path: s.path, expected: s.expected, set: s.set, missing: s.missing };
+}
+
+/** Replace state/repos/<slug>/secrets.env from uploaded env-file text.
+ *  Strict parse → atomic 600 write; the receipt and response name what
+ *  changed in counts/names only, never values. */
+export function opsSecretsSet(stateDir: string, slug: string, content: string) {
+  const dir = repoCfgDir(stateDir, slug);
+  if (!existsSync(join(dir, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
+  const written = writeRepoSecrets(stateDir, slug, content);
+  const cfg = loadRepoConfig(join(dir, "config.json"));
+  const s = secretsStatus(cfg, stateDir);
+  receipt(
+    stateDir,
+    `secrets.env updated for ${slug} (${written.names.length} vars${s.missing.length ? `; declared but still missing: ${s.missing.join(", ")}` : "; all declared names set"})`,
+    slug
+  );
+  return { ok: true, path: written.path, vars: written.names.length, set: s.set, missing: s.missing };
 }
 
 export async function opsUnblock(stateDir: string, slug: string, issue: number, prune: boolean, force = false) {

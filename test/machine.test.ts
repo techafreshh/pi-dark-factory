@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { execSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LapMachine, STAGE_DRIVER, bootstrapScriptFor, buildMachineEnvFile, callMachineStage, machineBash, outcomeFromRun, PortForwarder, type SshTarget } from "../src/machine";
@@ -391,6 +391,24 @@ describe("buildMachineEnvFile (token resolution)", () => {
     const skillsIdx = STAGE_DRIVER.indexOf("PDF_PI_SKILLS_B64");
     expect(skillsIdx).toBeGreaterThan(extIdx);
     expect(skillsIdx).toBeLessThan(STAGE_DRIVER.indexOf("PI_ARGS"));
+  });
+
+  test("the repo's own secrets ride env.sh from its 600-mode state file, per slug", () => {
+    const state = mkdtempSync(join(tmpdir(), "pdfsecrets-state-"));
+    mkdirSync(join(state, "repos", "toy"), { recursive: true });
+    writeFileSync(join(state, "repos", "toy", "secrets.env"), "STRIPE_KEY='sk_live x'\nEMPTY=\n");
+    try {
+      const f = buildMachineEnvFile(miniCfg, { gates: true, branch: "factory/issue-1", base: "main" }, null, state);
+      expect(f).toContain("export STRIPE_KEY='sk_live x'");
+      expect(f).not.toContain("EMPTY"); // an empty value exports nothing
+      // another repo's state file is invisible to this slug
+      const other = buildMachineEnvFile({ ...miniCfg, slug: "other" } as RepoConfig, { gates: true, branch: "factory/issue-1", base: "main" }, null, state);
+      expect(other).not.toContain("STRIPE_KEY");
+      // without a stateDir the channel is inert (older call sites, tests)
+      expect(buildMachineEnvFile(miniCfg, { gates: true, branch: "factory/issue-1", base: "main" }, null)).not.toContain("STRIPE_KEY");
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
   });
 
   test("bootstrap sources the env file before its script", async () => {

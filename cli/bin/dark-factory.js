@@ -631,6 +631,31 @@ async function cmdPrd(a, ctx) {
   return 0;
 }
 
+/* ── per-repo product secrets (state/repos/<slug>/secrets.env, 600) ─────── */
+
+async function cmdSecrets(a, ctx) {
+  const slug = a._[0];
+  const enc = encodeURIComponent(slug);
+  if (a.file) {
+    let content;
+    try {
+      content = readFileSync(a.file, "utf8");
+    } catch {
+      throw new Error(`secrets file not found: ${a.file}`);
+    }
+    const { body } = await ctx.api("POST", `/repos/${enc}/secrets`, { content });
+    ctx.out(`secrets.env updated for ${slug}: ${body.vars} vars (${body.path})`);
+    if ((body.missing ?? []).length) ctx.out(`declared but still missing: ${body.missing.join(", ")}`);
+    return 0;
+  }
+  const { body } = await ctx.api("GET", `/repos/${enc}/secrets`);
+  ctx.out(`expected: ${(body.expected ?? []).join(", ") || "(none declared in config)"}`);
+  ctx.out(`set: ${(body.set ?? []).join(", ") || "(none)"}`);
+  if ((body.missing ?? []).length) ctx.out(`missing: ${body.missing.join(", ")}`);
+  ctx.out(`file: ${body.path} (values never leave the server)`);
+  return 0;
+}
+
 async function cmdAcceptance(a, ctx) {
   const slug = a._[0];
   const enc = encodeURIComponent(slug);
@@ -809,6 +834,7 @@ const VERBS = {
   unblock: { min: 2, fn: cmdUnblock },
   cleanup: { min: 0, fn: cmdCleanup },
   prd: { min: 1, fn: cmdPrd },
+  secrets: { min: 1, fn: cmdSecrets },
   acceptance: { min: 1, fn: cmdAcceptance },
   "security-scan": { min: 1, fn: cmdSecurityScan },
   "host-tools": { min: 0, fn: cmdHostTools },
@@ -941,6 +967,14 @@ Store or replace the repo's PRD text WITHOUT slicing a new backlog — the
 delivery contract the drain-time acceptance walk judges (backlog slicing
 stores it automatically; this updates it). Bumps the acceptance generation:
 a stale PASS never survives a new contract.`,
+  secrets: `secrets SLUG [--file F]
+Per-repo product credentials. Without --file: print the names the config
+declares, which are set, which are missing. With --file: upload a local
+env-file (KEY=VALUE lines) to state/repos/<slug>/secrets.env on the server —
+values never ride the request URL, the transcript, or any read. The file is
+stored 600, excluded from backups and snapshots, and injected into every
+stage + scenario run of THIS repo only. Write the names into config first:
+dark-factory config SLUG --json '{"secrets":["STRIPE_KEY"]}'`,
   acceptance: `acceptance SLUG [--status]
 Run the drain-time PRD acceptance walk on demand (bypasses the daily cap):
 serves the product the way verify does, runs the authored e2e suite, then
@@ -995,6 +1029,7 @@ pause SLUG / unpause SLUG        pull a repo off / put it back on the tick wheel
 unblock SLUG ISSUE [--prune] [--force]               drop a ledger row (optionally close PR/branch)
 cleanup                          prune caches, kill stale pi workers
 prd SLUG --prd-file F            store/replace the PRD the acceptance walks judge
+secrets SLUG [--file F]          per-repo product secrets: names/status, or upload values
 acceptance SLUG [--status]       run (or read) the drain-time PRD acceptance walk
 security-scan SLUG               penthera scan of merged main, findings become issues
 host-tools                       install/verify the host browser + scanner toolchain

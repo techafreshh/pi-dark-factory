@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { MACHINE_MODES, SECURITY_SEVERITIES, isMachineMode, type ModelEntry, type ModelSpec, type RepoConfig, type StageModels } from "./types";
+import { SECRET_NAME_RE, isReservedSecretName } from "./secrets";
 
 const DEFAULTS = {
   attempts: 3,
@@ -198,6 +199,7 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     },
     skip_labels: raw.skip_labels ?? DEFAULTS.skip_labels,
     trusted_authors: raw.trusted_authors ?? [],
+    secrets: raw.secrets ?? [],
     discoveries: { ...DEFAULTS.discoveries, ...(raw.discoveries ?? {}) },
     ui: { ...DEFAULTS.ui, ...(raw.ui ?? {}) },
     limits: { ...DEFAULTS.limits, ...(raw.limits ?? {}) },
@@ -257,6 +259,16 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
   // fails fast like the boolean flags above
   if (!Array.isArray(cfg.trusted_authors) || cfg.trusted_authors.some((a) => typeof a !== "string" || !/^[^\s]+$/.test(a)))
     throw new Error(`config trusted_authors must be an array of GitHub logins (got ${JSON.stringify(cfg.trusted_authors)})`);
+  // the per-repo secrets contract: NAMES only (values live in the 600-mode
+  // file), env-var-shaped, and never a name the factory delivers itself — a
+  // typo'd shape would silently drop the readiness gate, so it fails fast
+  if (!Array.isArray(cfg.secrets) || cfg.secrets.some((s) => typeof s !== "string" || !SECRET_NAME_RE.test(s)))
+    throw new Error(`config secrets must be an array of environment-variable names (got ${JSON.stringify(cfg.secrets)})`);
+  const reservedSecrets = cfg.secrets.filter(isReservedSecretName);
+  if (reservedSecrets.length > 0)
+    throw new Error(
+      `config secrets must not declare ${reservedSecrets.join(", ")} — reserved by the factory (delivered secrets and stage runtime plumbing)`
+    );
   // Docker Cloud Sandboxes bill per sandbox-hour ($0.14/h at the small size),
   // so the fleet's 60-attempt default would let one repo spend ~$8/day and a
   // handful of repos drain a $250 credit in days. A repo that opts into the

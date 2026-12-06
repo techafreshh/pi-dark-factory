@@ -171,3 +171,96 @@ describe("factoryd (remote-control API)", () => {
     expect(((await repo.json()) as any).error).toContain("not onboarded");
   });
 });
+
+describe("factoryd per-repo secrets routes", () => {
+  const h = { "x-api-key": "test-key", "content-type": "application/json" };
+  const repoDir = join(dir, "repos", "sec");
+
+  test("setup: an onboarded repo declaring two secret names", async () => {
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(
+      join(repoDir, "config.json"),
+      JSON.stringify({
+        repo: "acme/sec",
+        slug: "sec",
+        models: { default: { provider: "x", model: "y" } },
+        scenario: { ports: [] },
+        env: { mode: "host" },
+        secrets: ["STRIPE_KEY", "RESEND_KEY"],
+      })
+    );
+    expect(existsSync(join(repoDir, "config.json"))).toBe(true);
+  });
+
+  test("GET is key-gated and bad slugs are refused", async () => {
+    expect((await fetch(base + "repos/sec/secrets")).status).toBe(401);
+    const traversal = await fetch(base + "repos/..%2F..%2Fx/secrets", { headers: h });
+    expect(traversal.status).toBe(400);
+    expect(((await traversal.json()) as any).error).toContain("bad repo slug");
+  });
+
+  test("GET lists declared names and set/missing — never values", async () => {
+    const r = await fetch(base + "repos/sec/secrets", { headers: h });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.expected).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    expect(body.missing).toEqual(["STRIPE_KEY", "RESEND_KEY"]);
+    expect(body.set).toEqual([]);
+  });
+
+  test("POST validates the body shape and the env-file content before writing", async () => {
+    const noBody = await fetch(base + "repos/sec/secrets", { method: "POST", headers: h, body: "{}" });
+    expect(noBody.status).toBe(422);
+    expect(((await noBody.json()) as any).error).toContain("body must be {content:");
+
+    const bad = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: "STRIPE_KEY=sk_live_1\nNOT A LINE\n" }),
+    });
+    expect(bad.status).toBe(422);
+    expect(((await bad.json()) as any).error).toContain("line 2");
+
+    const reserved = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: "GITHUB_TOKEN=stolen\n" }),
+    });
+    expect(reserved.status).toBe(422);
+    // nothing was half-written
+    expect(existsSync(join(repoDir, "secrets.env"))).toBe(false);
+  });
+
+  test("POST writes the 600-mode file; GET then reports it — values never echo", async () => {
+    const r = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: 'STRIPE_KEY="sk_live_secret"\n' }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.vars).toBe(1);
+    expect(body.set).toEqual(["STRIPE_KEY"]);
+    expect(body.missing).toEqual(["RESEND_KEY"]);
+    expect(JSON.stringify(body)).not.toContain("sk_live_secret");
+
+    const { statSync, readFileSync } = await import("node:fs");
+    const file = join(repoDir, "secrets.env");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    // the validated original text is stored (re-rendering corrupts quoted
+    // values — review finding), so the upload's quotes survive on disk
+    expect(readFileSync(file, "utf8")).toBe('STRIPE_KEY="sk_live_secret"\n');
+
+    const read = await fetch(base + "repos/sec/secrets", { headers: h });
+    const readBody = (await read.json()) as any;
+    expect(readBody.set).toEqual(["STRIPE_KEY"]);
+    expect(readBody.missing).toEqual(["RESEND_KEY"]);
+    expect(JSON.stringify(readBody)).not.toContain("sk_live_secret"); // the read path never carries values
+  });
+
+  test("an unknown slug is a 404, not a 500", async () => {
+    const r = await fetch(base + "repos/ghost/secrets", { headers: h });
+    expect(r.status).toBe(404);
+    expect(((await r.json()) as any).error).toContain("not onboarded");
+  });
+});

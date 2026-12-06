@@ -26,18 +26,23 @@ server-side is handed to the operator as an exact command.
 | operate: status, logs, sessions, pause, unblock, cleanup | [references/operations.md](references/operations.md) |
 | an issue is blocked or a receipt looks wrong | [references/failure-signatures.md](references/failure-signatures.md) |
 | exact verb flags, exit codes, CLI quirks | [references/cli.md](references/cli.md) |
+| a repo needs its own product credentials (Stripe, a registry) | [references/cli.md](references/cli.md#per-repo-secrets) |
 | a fix only the operator can make | [references/server-side.md](references/server-side.md) |
 
 ## Rules
 
 - **Get a yes before anything that spends tokens or writes:** `tick`, `backlog`
   (the preview runs the LLM slicer too), `backlog --create`, `onboard`,
-  `config --json`, scenario writes, `discoveries --file`, `unblock --prune`.
-  Show the exact payload or file first.
+  `config --json`, scenario writes, `secrets --file`, `discoveries --file`,
+  `unblock --prune`. Show the exact payload or file first.
 - **Confirm results on GitHub.** A `merged` row is real once `gh pr view`
   shows the PR merged and the issue closed.
 - **Never echo a secret.** The API key lives in `~/.dark-factory/config.json`
   (600) or env; provider keys stay on the server. Print names, never values.
+  Product secrets follow the same rule: the agent declares NAMES in the config,
+  and the operator uploads values with `secrets SLUG --file <local.env>` — the
+  agent never reads, prints, or composes a value (and the server's read path
+  only ever returns names and set/missing).
 - **Never edit the ledger or receipts.** They change only through verbs.
   Config goes through `config`; the one exception is a key outside the
   allowlist, which the operator edits server-side.
