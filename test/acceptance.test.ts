@@ -378,7 +378,13 @@ describe("browser toolchain scripts (text invariants)", () => {
     expect(s).toContain(`sudo -n mkdir -p ${"/opt/pdf-e2e"}`);
     expect(s).toContain(`sudo -n chown "$(id -u):$(id -g)"`);
     expect(s).toContain("|| mkdir -p /opt/pdf-e2e");
-    expect(s).toContain("apt-get install -y chromium");
+    // apt on a fresh cloud sandbox can meet the image's own apt-daily lock;
+    // the helper waits/retries, and the dependency set carries the Ubuntu
+    // 24.04 libasound2t64 rename plus libglib (the shell kit lacks both)
+    expect(s).toContain("apt_wait install -y chromium chromium-driver");
+    expect(s).toContain("Acquire::LockTimeout=120");
+    expect(s).toContain("libglib2.0-0");
+    expect(s).toContain("libasound2t64");
     expect(s).toContain("npm install");
     expect(s).toContain("e2e @e2e-dev/web playwright-core");
     // the smoke is the egress verdict: no launchable Chromium exits 31

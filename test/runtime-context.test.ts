@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildRuntimeContext } from "../src/runtime-context";
+import { buildRuntimeContext, dockerCloudRuntimeFacts } from "../src/runtime-context";
 import { machineNameFor } from "../src/instabox";
 import { buildStageCmd } from "../src/env";
 import type { RepoConfig } from "../src/types";
@@ -60,6 +60,27 @@ describe("buildRuntimeContext (the where-am-I brief)", () => {
 
   test("the ui router stays silent unless disabled", () => {
     expect(ctx).not.toContain("UI libraries");
+  });
+});
+
+describe("docker-cloud mode plumbing", () => {
+  test("the where/toolchain brief names the sandbox, clone path and account egress policy", () => {
+    const base = cfg("instabox");
+    const dc = {
+      ...base,
+      env: {
+        ...base.env,
+        mode: "docker-cloud",
+        docker_cloud: { repo_dir: "/home/agent/workspace/repo", snapshot: "shared-base", ttl_minutes: 120 },
+      },
+    } as any;
+    const f = dockerCloudRuntimeFacts(dc, 3, 7);
+    expect(f.where).toContain("Docker Cloud sandbox");
+    expect(f.where).toContain("pdf-app-i3-g7");
+    expect(f.where).toContain("/home/agent/workspace/repo");
+    expect(f.where).toContain("account policy");
+    expect(f.toolchain).toContain("bun");
+    expect(f.toolchain).toContain("account policy");
   });
 });
 

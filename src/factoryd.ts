@@ -80,6 +80,14 @@ export function startFactoryd(opts: FactorydOpts) {
           // parity with web_tools.key_set: doctor flags a half-provisioned
           // laptop-key rollout without shell access to the box
           laptop_key_set: !!process.env.DARK_FACTORY_LAPTOP_KEY,
+          // docker-cloud readiness without a shell: the SDK needs a Docker ID
+          // and a PAT with sandbox:use. No network call here — the doctor
+          // probes the API, /health only reports the configuration.
+          docker_cloud: {
+            configured: !!process.env.DOCKER_ID && !!process.env.DOCKER_PAT,
+            id_set: !!process.env.DOCKER_ID,
+            pat_set: !!process.env.DOCKER_PAT,
+          },
           // which snapshot `shared-base` resolves to right now — configs and
           // skills say the token and NEVER a version; this answer is the truth
           shared_base: readSharedBase(opts.stateDir),
@@ -138,7 +146,7 @@ export function startFactoryd(opts: FactorydOpts) {
           // 409 = one is live, 400 = validation
           const body = await readJson(req);
           if (typeof body.platform !== "string" || !body.platform || typeof body.name !== "string" || !body.name)
-            return fail(422, "body must be {platform: 'instabox'|'boxd'|'daytona'|'e2b', name: '<versioned>', seed?, seedKind?, alias?}");
+            return fail(422, "body must be {platform: 'instabox'|'boxd'|'daytona'|'e2b'|'docker-cloud', name: '<versioned>', seed?, seedKind?, alias?}");
           try {
             const r = spawnBaseBake(opts.stateDir, {
               platform: body.platform,

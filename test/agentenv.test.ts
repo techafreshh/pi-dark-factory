@@ -24,6 +24,13 @@ describe("agentEnv (what an agent-run process may see)", () => {
     expect(Object.keys(env).sort()).toEqual(["DOCKER_HOST", "LC_ALL", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "XDG_RUNTIME_DIR"]);
   });
 
+  test("the Docker Cloud PAT never rides the DOCKER_ prefix into agent-run code", () => {
+    const env = agentEnv([], { DOCKER_HOST: "unix:///x", DOCKER_ID: "me", DOCKER_PAT: "s3cret" });
+    expect(env.DOCKER_HOST).toBe("unix:///x");
+    expect(env.DOCKER_ID).toBe("me");
+    expect(env.DOCKER_PAT).toBeUndefined();
+  });
+
   test("always:false drops the force-keys — for non-agent callers (penthera, host-tools, the e2e suite)", () => {
     const source = { TINYFISH_API_KEY: "s", PATH: "/bin" };
     expect(agentEnv([], source).TINYFISH_API_KEY).toBe("s"); // agent stages keep it

@@ -21,6 +21,7 @@ import { boxdClientFromEnv, boxdBash, raceDeadline, BOXD_DEFAULT_SNAPSHOT } from
 import { daytonaClientFromEnv, daytonaBash } from "./machine-daytona";
 import { e2bFromEnv } from "./machine-e2b";
 import { instavmClientFromEnv } from "./machine-instavm";
+import { dockerCloudBash, dockerCloudFromEnv, dockerCloudNetworkPolicies, withNetworkPolicies } from "./machine-docker-cloud";
 import { Template as E2bTemplate } from "e2b";
 import { Ledger } from "./ledger";
 import { portBusy, resolveScenarioPort, runScenario, runScenarioInMachine } from "./scenario";
@@ -226,7 +227,7 @@ export async function opsOnboard(
   const ports = await pickPorts(stateDir);
   const cfg = {
     _readme:
-      "pi-dark-factory repo config. models.default applies to every stage until overridden; stage keys: plan, implement, review. fallback entries are 'provider/model[:thinking]' strings tried in order on provider errors (timeouts are NOT retried on another model). required_checks: names of GitHub checks that must pass before merge; [\"*\"] (the onboard default) autodetects — every check the PR reports must pass, and a repo that has ACTIVE workflows but reports none within merge.ci_grace_seconds (default 600) fails the lap instead of merging; a repo with no active workflows is ungated (disabled workflows never produce a check-run); an empty list disables the CI gate. scenario.ports are RESERVED across all repos. trusted_authors: GitHub logins (besides the repo owner and the factory's own gh account, always trusted) whose issues intake may claim — anyone else's issue is skipped, because its text becomes agent prompts. limits.daily_attempts: implement attempts per repo per UTC day before the chain stops until tomorrow (0 = no ceiling). env: 'host' runs stages as plain processes; 'compose' runs every stage as root inside the product's own docker-compose worker (must publish the scenario ports on 127.0.0.1) or the fallback image with cache volumes. Machine modes: env.<platform>.snapshot defaults to the 'shared-base' alias, which resolves per platform to the fleet dev base (foreman base bake — node/python/go/pi + e2e Chromium + penthera); a per-repo foreman bake <slug> layers on the alias and switches the repo to <slug>-base.",
+      "pi-dark-factory repo config. models.default applies to every stage until overridden; stage keys: plan, implement, review. fallback entries are 'provider/model[:thinking]' strings tried in order on provider errors (timeouts are NOT retried on another model). required_checks: names of GitHub checks that must pass before merge; [\"*\"] (the onboard default) autodetects — every check the PR reports must pass, and a repo that has ACTIVE workflows but reports none within merge.ci_grace_seconds (default 600) fails the lap instead of merging; a repo with no active workflows is ungated (disabled workflows never produce a check-run); an empty list disables the CI gate. scenario.ports are RESERVED across all repos. trusted_authors: GitHub logins (besides the repo owner and the factory's own gh account, always trusted) whose issues intake may claim — anyone else's issue is skipped, because its text becomes agent prompts. limits.daily_attempts: implement attempts per repo per UTC day before the chain stops until tomorrow (0 = no ceiling). env: 'host' runs stages as plain processes; 'compose' runs every stage as root inside the product's own docker-compose worker (must publish the scenario ports on 127.0.0.1) or the fallback image with cache volumes. Machine modes: env.<platform>.snapshot defaults to the 'shared-base' alias, which resolves per platform to the fleet dev base (foreman base bake — node/python/go/pi + e2e Chromium + penthera); a per-repo foreman bake <slug> layers on the alias and switches the repo to <slug>-base. docker-cloud restores a cloud snapshot via the @docker/sandboxes SDK (DOCKER_ID + DOCKER_PAT with sandbox:use; no host KVM) and defaults to a cloud-priced 10 implement attempts/day because each lap is a metered sandbox-hour.",
     repo: target,
     slug,
     default_branch: branch,
@@ -237,7 +238,9 @@ export async function opsOnboard(
     scenario: { ports, runtime: "runtime.json", holdout: "holdout.json" },
     skip_labels: [] as string[],
     trusted_authors: [] as string[],
-    limits: { daily_attempts: 60 },
+    // limits is intentionally omitted: the loader defaults host/compose to 60
+    // and docker-cloud to a cloud-priced 10, so a later mode switch inherits
+    // the right ceiling without an operator edit
     // PRD-delivery acceptance (docs/acceptance.md): every capability opt-in —
     // a repo turns on e2e / prd_check / security through a config patch after
     // onboarding, once it has a runtime scenario the product can serve from
@@ -256,6 +259,7 @@ export async function opsOnboard(
       boxd: { snapshot: "shared-base" },
       daytona: { snapshot: "shared-base" },
       e2b: { snapshot: "shared-base" },
+      docker_cloud: { snapshot: "shared-base" },
     },
     pi: {
       binary: "pi",
@@ -304,7 +308,7 @@ export async function opsBake(stateDir: string, slug: string, opts: { boxdClient
   machine: string;
   snapshot: string;
   snapshotId: string;
-  platform: "instabox" | "daytona" | "e2b" | "instavm" | "boxd";
+  platform: "instabox" | "daytona" | "e2b" | "instavm" | "boxd" | "docker-cloud";
   rootSizeBytes?: number;
   dataSizeBytes?: number;
   config_updated: boolean;
@@ -312,12 +316,14 @@ export async function opsBake(stateDir: string, slug: string, opts: { boxdClient
   const cfg = loadRepoConfig(join(repoCfgDir(stateDir, slug), "config.json"));
   // the newer machine platforms bake differently (daytona: sandbox →
   // mutate → snapshot; e2b/instavm: definition-based remote builds; boxd:
-  // machine → mutate → snapshots.create) — each has its own path below;
-  // instabox keeps the original machine flow
+  // machine → mutate → snapshots.create; docker-cloud: restore → mutate →
+  // snapshot) — each has its own path below; instabox keeps the original
+  // machine flow
   if (cfg.env.mode === "daytona") return bakeDaytona(stateDir, cfg, slug, opts);
   if (cfg.env.mode === "e2b") return bakeE2b(stateDir, cfg, slug, opts);
   if (cfg.env.mode === "instavm") return bakeInstavm(stateDir, cfg, slug, opts);
   if (cfg.env.mode === "boxd") return bakeBoxd(stateDir, cfg, slug, opts);
+  if (cfg.env.mode === "docker-cloud") return bakeDockerCloud(stateDir, cfg, slug, opts);
   if (cfg.env.mode !== "instabox")
     throw new Error(`bake applies to machine-mode repos (got env.mode "${cfg.env.mode}")`);
   const ibx = cfg.env.instabox;
@@ -475,8 +481,8 @@ function bakeCloneScriptFor(cfg: RepoConfig, repoDir: string): string {
     .join("\n");
 }
 
-export function bakeScriptRunner(cfg: RepoConfig, repoDir: string): string {
-  const bake = (cfg.env.daytona?.bake ?? "").trim();
+export function bakeScriptRunner(cfg: RepoConfig, repoDir: string, platform: "daytona" | "docker-cloud" = "daytona"): string {
+  const bake = ((platform === "docker-cloud" ? cfg.env.docker_cloud?.bake : cfg.env.daytona?.bake) ?? "").trim();
   const parts = [`set -eu\ncd ${escapeSh(repoDir)}`];
   if (bake) parts.push(`printf %s ${Buffer.from(bake, "utf8").toString("base64")} | base64 -d | bash`);
   else parts.push(`echo BAKE_SKIPPED`);
@@ -494,13 +500,17 @@ function browserAcceptanceOn(cfg: RepoConfig): boolean {
  *  instabox bake does when it first names the golden snapshot. force=true
  *  overwrites an existing value (the boxd first bake: the config may carry
  *  the default base name and must still be repointed at the per-repo one). */
-function writeSnapshotToConfig(stateDir: string, slug: string, platform: "daytona" | "e2b" | "instavm" | "boxd", snapName: string, force = false): boolean {
+export function writeSnapshotToConfig(stateDir: string, slug: string, platform: "daytona" | "e2b" | "instavm" | "boxd" | "docker-cloud", snapName: string, force = false): boolean {
   const cfgPath = join(repoCfgDir(stateDir, slug), "config.json");
   const raw = JSON.parse(readFileSync(cfgPath, "utf8"));
   raw.env = raw.env ?? {};
-  const existing = raw.env[platform]?.snapshot;
+  // the mode string and the env block key differ for docker-cloud ("docker-cloud"
+  // vs "docker_cloud"); writing the mode string silently left the repo on its old
+  // snapshot (caught by the per-repo bake validation, 2026-12-05).
+  const envKey = platform === "docker-cloud" ? "docker_cloud" : platform;
+  const existing = raw.env[envKey]?.snapshot;
   if (existing && !force) return false;
-  raw.env[platform] = { ...(raw.env[platform] ?? {}), snapshot: snapName };
+  raw.env[envKey] = { ...(raw.env[envKey] ?? {}), snapshot: snapName };
   writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + "\n");
   return true;
 }
@@ -654,6 +664,131 @@ async function bakeDaytona(stateDir: string, cfg: RepoConfig, slug: string, opts
   }
   const config_updated = writeSnapshotToConfig(stateDir, slug, "daytona", snapName, names.switchConfig);
   return { machine: name, snapshot: snapName, snapshotId: snapName, platform: "daytona", config_updated };
+}
+
+/**
+ * docker-cloud bake: restore the fleet base snapshot, clone the repo, run the
+ * repo's env.docker_cloud.bake plus the browser toolchain when acceptance is
+ * on, scrub credentials, snapshot as `<slug>-base`, delete the bake sandbox.
+ * The snapshot is the per-repo golden environment every lap restores.
+ */
+async function bakeDockerCloud(
+  stateDir: string,
+  cfg: RepoConfig,
+  slug: string,
+  opts: { from?: string; name?: string } = {}
+): Promise<{
+  machine: string;
+  snapshot: string;
+  snapshotId: string;
+  platform: "instabox" | "daytona" | "e2b" | "instavm" | "boxd" | "docker-cloud";
+  rootSizeBytes?: number;
+  dataSizeBytes?: number;
+  config_updated: boolean;
+}> {
+  const client = dockerCloudFromEnv();
+  const dx = cfg.env.docker_cloud!;
+  // see basebake: a failed bake's sandbox display name stays reserved
+  const name = `pdf-bake-${sanitizeMachinePart(slug).slice(0, 40)}-${Date.now().toString(36).slice(-5)}`;
+  const names = resolveRepoBakeNames(stateDir, slug, "docker-cloud", dx.snapshot, opts);
+  // cloud snapshot values are account resource names ("snapshots/<uid>"), not
+  // display tags; a re-bake of a repo already on a literal must not try to
+  // use that resource name as the new snapshot's display name. Display names
+  // are unique per account, so every bake gets a versioned suffix; the config
+  // stores the returned resource name, not this label.
+  const baseDisplay = /^snapshots\//.test(names.name) ? `${sanitizeMachinePart(slug)}-base` : names.name;
+  const displayName = `${baseDisplay}-${Date.now().toString(36).slice(-5)}`;
+  const bootFrom = resolveSnapshotName(stateDir, names.from ?? "shared-base", "docker-cloud");
+  receipt(stateDir, `bake ${slug}: restoring Docker Cloud sandbox ${name} from snapshot ${bootFrom}${names.switchConfig ? ` (layering on the base — saves ${displayName})` : ""}`, slug);
+  let sandbox: any;
+  try {
+    try {
+      const old = await client.getSandbox(name);
+      await old.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
+      if (old.waitUntilDeleted) await old.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+    } catch {}
+    const base = await client.getSnapshot(bootFrom);
+    sandbox = await base.restore(
+      {
+        displayName: name,
+        launchOverrides: withNetworkPolicies(
+          { labels: { factory: "1", bake: slug } },
+          dockerCloudNetworkPolicies(),
+          "networkPolicies"
+        ),
+      },
+      { timeoutMs: 300_000, idempotencyKey: `repo-bake-${slug}-${Date.now()}` }
+    );
+    await sandbox.waitUntilRunning({ timeoutMs: 300_000 });
+    await sandbox.renewTimeout?.({ timeoutMs: 120 * 60_000 }).catch(() => {});
+    await sandbox.setOnTimeout?.({ onTimeout: "delete" }).catch(() => {});
+
+    const cloned = await dockerCloudBash(sandbox, bakeCloneScriptFor(cfg, dx.repo_dir), { timeoutMs: 15 * 60_000 });
+    if (cloned.code !== 0 || !cloned.stdout.includes("CLONE_OK")) {
+      throw new Error(`bake clone failed (exit ${cloned.code}): ${(cloned.stderr || cloned.stdout).trim().slice(0, 300)}`);
+    }
+    const baked = await dockerCloudBash(sandbox, bakeScriptRunner(cfg, dx.repo_dir, "docker-cloud"), { timeoutMs: 120 * 60_000 });
+    if (baked.code !== 0 && !baked.stdout.includes("BAKE_SKIPPED")) {
+      throw new Error(`bake script failed (exit ${baked.code}): ${(baked.stderr || baked.stdout).trim().slice(0, 500)}`);
+    }
+    // a snapshot captures the filesystem, so the clone's token config and
+    // any pi auth files must be gone before the capture; tokens live in the
+    // lap env, never in the golden image
+    const scrub = [
+      `set -u`,
+      `rm -f "$HOME/.gitconfig" "$HOME/.pi/agent/auth.json" "$HOME/.pi/agent/models.json" 2>/dev/null || true`,
+      `rm -rf "$HOME/.config/gh" 2>/dev/null || true`,
+      `echo SCRUB_OK`,
+    ].join("\n");
+    const scrubbed = await dockerCloudBash(sandbox, scrub, { timeoutMs: 60_000 });
+    if (scrubbed.code !== 0 || !scrubbed.stdout.includes("SCRUB_OK"))
+      throw new Error(`bake scrub failed (exit ${scrubbed.code}): ${(scrubbed.stderr || scrubbed.stdout).trim().slice(0, 400)}`);
+    // A multi-GB snapshot is the one place a credential would persist. Verify
+    // the scrub actually took effect before capturing it.
+    const check = [
+      `set -u`,
+      `REPO_DIR=${escapeSh(dx.repo_dir)}`,
+      `BAD=$(grep -RIl --exclude-dir=node_modules --exclude-dir=.git -E 'x-access-token|ghp_|github_pat_|gho_|ghs_' "$HOME" 2>/dev/null | head -5 || true)`,
+      `if [ -f "$REPO_DIR/.git/config" ] && grep -Eq 'x-access-token|ghp_|github_pat_|gho_|ghs_' "$REPO_DIR/.git/config"; then BAD="$BAD $REPO_DIR/.git/config"; fi`,
+      `if [ -n "$BAD" ]; then echo "TOKEN_RESIDUE:$BAD"; exit 33; fi`,
+      `echo SCRUB_CLEAN`,
+    ].join("\n");
+    const checked = await dockerCloudBash(sandbox, check, { timeoutMs: 60_000 });
+    if (checked.code !== 0 || !checked.stdout.includes("SCRUB_CLEAN"))
+      throw new Error(
+        `bake scrub verification failed (exit ${checked.code}): ${(checked.stdout || checked.stderr).trim().slice(0, 500)} — refusing to snapshot a credential-bearing filesystem`
+      );
+
+    receipt(stateDir, `bake ${slug}: capturing cloud snapshot ${displayName}`, slug);
+    const snap = await sandbox.snapshot(
+      { displayName, description: `pi-dark-factory golden environment for ${cfg.repo}`, captureMode: "disk" },
+      { timeoutMs: 300_000, idempotencyKey: `repo-snapshot-${slug}-${Date.now()}` }
+    );
+    await snap.waitUntilReady({ timeoutMs: 60 * 60_000 });
+    // the resource name is always new after a snapshot; always repoint the
+    // config, or a re-bake leaves the repo booting the previous snapshot
+    const config_updated = writeSnapshotToConfig(stateDir, slug, "docker-cloud", snap.name, true);
+    const size = Number(snap.totalSizeBytes ?? 0);
+    receipt(stateDir, `bake ${slug}: cloud snapshot ${displayName} ready (${Math.round(size / 2 ** 30)} GiB)`, slug);
+    return {
+      machine: name,
+      snapshot: snap.name,
+      snapshotId: snap.name,
+      platform: "docker-cloud",
+      rootSizeBytes: Number.isFinite(size) && size > 0 ? size : undefined,
+      config_updated,
+    };
+  } finally {
+    try {
+      if (sandbox) {
+        // snapshot changed the resource version; refresh before deleting
+        if (sandbox.refresh) sandbox = await sandbox.refresh().catch(() => sandbox);
+        const deleted = await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => null);
+        if ((deleted ?? sandbox).waitUntilDeleted) await (deleted ?? sandbox).waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+      }
+    } catch {}
+    await client.close().catch(() => {});
+  }
 }
 
 /**
@@ -1551,6 +1686,14 @@ export async function opsSetConfig(stateDir: string, slug: string, patch: any) {
     warnings: [
       ...rosterWarnings,
       ...(rosterMissing ? ["models roster unavailable (~/.pi/agent/models.json not found) — roster checks skipped"] : []),
+      // Docker Cloud bills per sandbox-hour; an explicit 60-attempt ceiling
+      // (the onboard default) is not a cloud-priced budget. Warn, never
+      // override an operator's explicit value.
+      ...(merged.env?.mode === "docker-cloud" && (merged.limits?.daily_attempts ?? 0) > 10
+        ? [
+            `docker-cloud bills per sandbox-hour ($0.14/h small): limits.daily_attempts is ${merged.limits?.daily_attempts} — set it to 10 or lower to bound the Docker credit spend`,
+          ]
+        : []),
     ],
   };
 }
@@ -1803,7 +1946,7 @@ export async function reapOrphanMachines(
   stateDir: string,
   ledger: Pick<Ledger, "getIssue">,
   log: (m: string) => void,
-  opts: { boxdClient?: any; daytonaClient?: any; e2bClient?: any; instavmClient?: any } = {}
+  opts: { boxdClient?: any; daytonaClient?: any; e2bClient?: any; instavmClient?: any; dockerCloudClient?: any } = {}
 ): Promise<number> {
   const reposDir = join(stateDir, "repos");
   if (!existsSync(reposDir)) return 0;
@@ -1812,6 +1955,7 @@ export async function reapOrphanMachines(
   const daytonaBySlug = new Map<string, RepoConfig>();
   const e2bBySlug = new Map<string, RepoConfig>();
   const instavmBySlug = new Map<string, RepoConfig>();
+  const dockerCloudBySlug = new Map<string, RepoConfig>();
   let instaboxClientCfg: RepoConfig | null = null;
   for (const slug of readdirSync(reposDir)) {
     const cfgPath = join(reposDir, slug, "config.json");
@@ -1831,6 +1975,7 @@ export async function reapOrphanMachines(
         daytonaBySlug.set(key, cfg);
         e2bBySlug.set(key, cfg);
         instavmBySlug.set(key, cfg);
+        dockerCloudBySlug.set(key, cfg);
       }
       if (cfg.env.mode === "instabox" && cfg.env.instabox) instaboxClientCfg ??= cfg;
     } catch {}
@@ -1848,6 +1993,8 @@ export async function reapOrphanMachines(
   if (anyOf(daytonaBySlug, "daytona")) reaped += await reapDaytonaMachines(stateDir, ledger, log, daytonaBySlug, opts.daytonaClient);
   if (anyOf(e2bBySlug, "e2b")) reaped += await reapE2bMachines(stateDir, ledger, log, e2bBySlug, opts.e2bClient);
   if (anyOf(instavmBySlug, "instavm")) reaped += await reapInstavmMachines(stateDir, ledger, log, instavmBySlug, opts.instavmClient);
+  if (anyOf(dockerCloudBySlug, "docker-cloud"))
+    reaped += await reapDockerCloudSandboxes(stateDir, ledger, log, dockerCloudBySlug, opts.dockerCloudClient);
   return reaped;
 }
 
@@ -2059,6 +2206,57 @@ async function reapInstavmMachines(
     }
   } catch (e: any) {
     log(`instavm janitor skipped: ${String(e?.message ?? e).slice(0, 150)}`);
+  }
+  return reaped;
+}
+
+/**
+ * docker-cloud lane of the janitor: only `pdf-*` display names are ever
+ * considered (the Docker account may hold operator sandboxes too), the
+ * live-lap guard reads the ledger, and a live acceptance walk's issue-0
+ * sandbox is protected by its marker. A deleted sandbox is not billed;
+ * a surviving one is, so this lane runs on every tick tail and cleanup.
+ */
+async function reapDockerCloudSandboxes(
+  stateDir: string,
+  ledger: Pick<Ledger, "getIssue">,
+  log: (m: string) => void,
+  bySlug: Map<string, RepoConfig>,
+  client?: any
+): Promise<number> {
+  let c = client;
+  if (!c) {
+    try {
+      c = dockerCloudFromEnv();
+    } catch (e: any) {
+      log(`docker-cloud janitor skipped: ${String(e?.message ?? e).slice(0, 150)}`);
+      return 0;
+    }
+  }
+  let reaped = 0;
+  try {
+    const all = await c.listSandboxes();
+    for (const s of all) {
+      const name = s?.displayName ?? "";
+      const hit = MACHINE_NAME_RE.exec(name);
+      if (!hit) continue; // never touch a non-factory sandbox
+      if (acceptanceMachineLive(stateDir, name)) continue; // a live acceptance walk (issue 0 + marker)
+      const repo = bySlug.get(hit[1])?.repo ?? s?.core?.labels?.repo;
+      const row = repo ? ledger.getIssue(repo, Number(hit[2])) : null;
+      if (row && row.state === "in_progress") continue; // a lap is live in it
+      try {
+        await s.delete({ force: true }, { timeoutMs: 60_000 });
+        if (s.waitUntilDeleted) await s.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+        reaped++;
+        log(`janitor deleted docker-cloud sandbox ${name} (${row?.state ?? (repo ? "no ledger row" : "unknown repo")})`);
+      } catch (e: any) {
+        log(`janitor could not delete docker-cloud sandbox ${name}: ${String(e?.message ?? e).slice(0, 120)}`);
+      }
+    }
+  } catch (e: any) {
+    log(`docker-cloud janitor skipped: ${String(e?.message ?? e).slice(0, 150)}`);
+  } finally {
+    await c.close?.().catch(() => {});
   }
   return reaped;
 }

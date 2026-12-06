@@ -16,6 +16,7 @@
   "dependencies": {
     "@boxd-sh/sdk": "0.3.0",
     "@daytona/sdk": "0.231.1",
+    "@docker/sandboxes": "0.54.0",
     "e2b": "2.63.0"
   }
 }

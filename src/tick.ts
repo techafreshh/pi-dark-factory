@@ -11,6 +11,7 @@ import { openBoxdLapMachine } from "./machine-boxd";
 import { openDaytonaLapMachine } from "./machine-daytona";
 import { openE2bLapMachine } from "./machine-e2b";
 import { openInstavmLapMachine } from "./machine-instavm";
+import { openDockerCloudLapMachine } from "./machine-docker-cloud";
 import { acquireSlot, bindLease, configForPool, lanePools, releaseSlot, type SlotLease } from "./allocator";
 import { maybeDrainAcceptance, runPostMergeExtras } from "./postmerge";
 import { runParallel, type MergeQueue } from "./parallel";
@@ -25,7 +26,7 @@ import { buildPlanPrompt, parsePlan, PLANNER_SYSTEM } from "./stages/plan";
 import { buildImplementPrompt, IMPLEMENTER_SYSTEM } from "./stages/implement";
 import { buildReviewPrompt, parseDiscoveries, parseVerdict, REVIEWER_SYSTEM } from "./stages/review";
 import { fileDiscoveries } from "./ops";
-import { buildRuntimeContext } from "./runtime-context";
+import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
 import { syncHostSkills } from "./skills";
 import { reapOrphanMachines } from "./ops";
@@ -45,6 +46,8 @@ export function openLapMachineFor(cfg: RepoConfig, issue: number, log: (m: strin
       return openE2bLapMachine(cfg, issue, log, lapId, stateDir);
     case "instavm":
       return openInstavmLapMachine(cfg, issue, log, lapId, stateDir);
+    case "docker-cloud":
+      return openDockerCloudLapMachine(cfg, issue, log, lapId, stateDir);
     default:
       return openLapMachine(cfg, issue, log, lapId, stateDir);
   }
@@ -364,7 +367,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     return f;
   };
   let lastError = "attempts exhausted";
-  // machine modes (instabox/boxd/daytona/e2b/instavm): one machine per lap,
+  // machine modes (instabox/boxd/daytona/e2b/instavm/docker-cloud): one machine per lap,
   // created lazily by the first stage that needs it (plan, or implement when
   // a reclaimed lap reuses its saved plan) and kept across this lap's repair
   // rounds; the finally below destroys it however the lap ends (a reclaimed
@@ -458,7 +461,9 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
                 ? `your own ephemeral E2B sandbox "${machineNameFor(cfg.slug, n, lapId)}" — a hardware-isolated Firecracker microVM; the clone of ${cfg.repo} lives at ${cfg.env.e2b?.repo_dir}; git, gh (token via env), bun and the toolchain are preinstalled`
                 : cfg.env.mode === "instavm"
                   ? `your own ephemeral InstaVM machine "${machineNameFor(cfg.slug, n, lapId)}" — a hardware-isolated microVM with root; the clone of ${cfg.repo} lives at ${cfg.env.instavm?.repo_dir}; git, gh (token via env) and the toolchain are preinstalled`
-                  : cfg.env.mode === "compose"
+                  : cfg.env.mode === "docker-cloud"
+                    ? dockerCloudRuntimeFacts(cfg, n, lapId).where
+                    : cfg.env.mode === "compose"
                   ? `inside the product's own docker compose "worker" service — a root, ephemeral container; the repo and factory state are bind-mounted at their host paths; the model API resolves via the factory-injected host-gateway`
                   : `on the factory VPS as plain processes (no container); the model API resolves via the factory-injected host-gateway`,
       cwd,
@@ -473,7 +478,9 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
                 ? `whatever the template ships — bun, node, git, gh (token via env), python3, curl; outbound internet is open`
                 : cfg.env.mode === "instavm"
                   ? `whatever the snapshot ships — bun, node, git, gh (token via env), python3, curl; network egress per the platform policy`
-                  : cfg.env.mode === "compose"
+                  : cfg.env.mode === "docker-cloud"
+                    ? dockerCloudRuntimeFacts(cfg, n, lapId).toolchain
+                    : cfg.env.mode === "compose"
                   ? `the worker image provides the runtime; the factory injects git identity + safe.directory and the pi binary at /usr/local/bin/pi; test servers bind INSIDE this container only`
                   : `factory user environment on the VPS: node, bun, git, gh all on PATH`,
       webTools: webEnabled,

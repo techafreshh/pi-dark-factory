@@ -84,9 +84,10 @@ plain stack and proxy to `127.0.0.1:8077`).
 The rest of Phase 0 is shared. For Docker, skip the systemd detection block
 below, run D1's checks instead, and treat questions as follows:
 - 1 (GitHub auth): a token only. `gh auth login` is not used.
-- 5 (lanes): `host`, `instabox`, `boxd`, `daytona`, `e2b`, `instavm`.
-  `compose` is not available on the Docker path; send a compose-mode repo to
-  the systemd install.
+- 5 (lanes): `host`, `instabox`, `boxd`, `daytona`, `e2b`, `instavm`,
+  `docker-cloud`. `compose` is not available on the Docker path; send a
+  compose-mode repo to the systemd install. `docker-cloud` works on BOTH
+  paths (no host KVM): only outbound HTTPS plus `DOCKER_ID` + `DOCKER_PAT`.
 - 7 (key router) and 9 (backups): not offered on the Docker path.
 - 8 (dashboard): always part of the stack, on loopback. It needs an auth layer
   only if it is exposed beyond loopback.
@@ -128,6 +129,16 @@ Ask in one batch. The defaults hold on "just set it up".
      stage timeouts under ~50 min).
    - `instavm` needs `INSTAVM_API_KEY` **and a card on file even on the Free
      tier** (both VM and session creates 403 `card_required` otherwise).
+   - `docker-cloud` needs `DOCKER_ID` + `DOCKER_PAT` (a personal access token
+     with the `sandbox:use` permission) and the shared dev base
+     (`foreman base bake --platform docker-cloud`). No host KVM, no `sbx`
+     login, no local image. Set the account policy once with
+     `sbx --cloud policy init balanced` (or `deny-all` + allows), and watch
+     the Docker credit: the mode defaults to a cloud-priced 10 implement
+     attempts/day and a 2h delete-on-timeout sandbox TTL. On a dedicated host
+     or for the first smoke, `PDF_DOCKER_CLOUD_NETWORK=allow-all` rides an
+     inline allow-all policy through the base bake and every lap (unset
+     inherits the account policy; it cannot widen an account deny).
    - `compose` needs docker on the host.
    - `host` needs nothing.
 6. **TinyFish web grounding** (default on): needs `TINYFISH_API_KEY`.
@@ -181,7 +192,7 @@ Then write the rest, each the same way (`VALUE="$TOKEN" setenvf GH_TOKEN`):
 - the model keys they chose (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`,
   `ZAI_API_KEY`, `DEEPSEEK_API_KEY`), skipped for providers they will log in to
   with OAuth in D3;
-- `TINYFISH_API_KEY`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `DAYTONA_API_KEY`, `E2B_API_KEY`, `INSTAVM_API_KEY` per Phase 0;
+- `TINYFISH_API_KEY`, `INSTABOX_API_KEY`, `BOXD_API_KEY`, `DAYTONA_API_KEY`, `E2B_API_KEY`, `INSTAVM_API_KEY`, `DOCKER_ID` + `DOCKER_PAT` per Phase 0;
 - `FACTORYD_HOST_PORT` / `DASHBOARD_HOST_PORT` if D1 found a clash;
 - `GIT_USER_NAME` / `GIT_USER_EMAIL` only if they want a specific commit
   identity (the entrypoint derives one from the token otherwise).
@@ -396,7 +407,7 @@ heredoc with secrets passed straight in, never printed:
 | `FACTORY_API_KEY` | `$(openssl rand -hex 32)` |
 | `DARK_FACTORY_LAPTOP_KEY` | optional second key, `openssl rand -hex 32`, so the laptop key can be revoked on its own |
 | `GH_TOKEN` and `GITHUB_TOKEN` | both, same value, if the token route was chosen (machine stages read `GITHUB_TOKEN`) |
-| `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` / `TINYFISH_API_KEY` | per Phase 0 |
+| `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` / `TINYFISH_API_KEY` / `DOCKER_ID` + `DOCKER_PAT` | per Phase 0 |
 
 **5b. `/etc/systemd/system/pi-factoryd.service`.** The daemon serves the API
 and schedules the ticks: every 15 minutes it starts one `foreman tick --repo`

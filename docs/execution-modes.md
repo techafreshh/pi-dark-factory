@@ -1,6 +1,10 @@
 # Execution modes — where the work runs
 
-Each repo picks one via `env.mode` in its config: host, compose, or one of the five machine platforms — instabox (disposable Firecracker machines), boxd (microVMs over the boxd SDK), daytona (Daytona cloud sandboxes), e2b (E2B Firecracker sandboxes) or instavm (InstaVM microVMs over raw REST).
+Each repo picks one via `env.mode` in its config: host, compose, or one of the six machine
+platforms — instabox (disposable Firecracker machines), boxd (microVMs over the boxd SDK),
+daytona (Daytona cloud sandboxes), e2b (E2B Firecracker sandboxes), instavm (InstaVM
+microVMs over raw REST) or docker-cloud (Docker Cloud Sandboxes over the official
+`@docker/sandboxes` SDK).
 
 ## Where the work runs — the execution modes
 
@@ -180,14 +184,58 @@ officially Bun-supported):
   **A card on file is REQUIRED even on Free** (recorded: VM *and* session creates both 403
   `card_required`, 2026-11-13) — until one is added, repos cannot use this mode.
 
+### `"docker-cloud"` — Docker Cloud Sandboxes over the SDK
+
+[Docker Cloud Sandboxes](https://docs.docker.com/ai/sandboxes/cloud/) run the same lap
+shape (plan, implement, review and scenarios all in a per-lap cloud microVM), driven by the
+official `@docker/sandboxes` SDK. Unlike the other machine lanes this one needs **no host
+KVM, no local image and no Docker daemon** — only outbound HTTPS and a Docker account.
+
+- **Auth is a Docker PAT, not `sbx login`.** The SDK exchanges `DOCKER_ID` + `DOCKER_PAT`
+  (permission `sandbox:use`) for short-lived tokens and renews them. This works in the
+  Docker Compose install and in a headless service; there is no keyring or local daemon.
+- **Bake is a cloud snapshot.** `foreman base bake --platform docker-cloud --name <n>`
+  launches the bundled `shell` kit, runs the same `baseBakeScript()` every other lane runs
+  (Node 22+, gh, Go, Bun, pi, Chromium/e2e, penthera), snapshots the filesystem and deletes
+  the bake sandbox. No local disk is touched; the multi-GB snapshot lives in your Docker
+  account. Every lap restores it. A per-repo `foreman bake <slug>` layers
+  `env.docker_cloud.bake` on the fleet base and saves `<slug>-base`.
+- **No workspace mount.** The repo is cloned inside the sandbox at
+  `env.docker_cloud.repo_dir` (default `/home/agent/workspace/repo`); the clone is the
+  lap's worktree, stages push `factory/issue-<n>`, and the foreman re-judges the pushed
+  branch from host git truth. Scenario setup/start/probes/teardown run against the
+  sandbox's own loopback, so nothing is port-forwarded.
+- **Billing is the TTL.** Each sandbox gets `env.docker_cloud.ttl_minutes` (default 120;
+  max 1440) with `onTimeout: delete`; the driver deletes it when the lap ends and the
+  janitor reaps `pdf-*` leftovers. Stopped sandboxes are not billed but count toward the
+  account's stored-sandbox quota, so the lane deletes rather than stops.
+- **The default attempt ceiling is cloud-priced.** A `docker-cloud` repo without an
+  explicit `limits.daily_attempts` gets 10 (not the fleet's 60), because each lap is a
+  metered sandbox-hour ($0.14/h at the small size). The pool is `PDF_POOL_DOCKER_CLOUD`
+  (default 5, within the account's 10-concurrent quota). Keep the daily ceiling low and
+  watch the credit balance.
+- **Network policy is cloud-account policy.** Local/organization policy does not transfer.
+  Set the account default with `sbx --cloud policy init balanced` (or `deny-all` plus
+  explicit allows) and add model-provider/package-registry hosts as needed. Cloud policy
+  has no HTTP method/path rules; verify blocks with `sbx --cloud policy log <sandbox>`.
+  For a dedicated host or the first smoke, `PDF_DOCKER_CLOUD_NETWORK=allow-all` adds an
+  inline allow-all policy to the base bake and every lap; `deny-all` locks a sandbox down;
+  unset inherits the account policy. An inline policy cannot widen an account deny.
+- **Docker works inside, with one known caveat:** `docker exec` can see the sandbox
+  filesystem instead of the target container's, which also affects `docker compose exec`
+  and healthchecks. Container main processes are fine; scenario readiness stays HTTP.
+- **Snapshots capture the filesystem.** The per-repo bake scrubs `~/.gitconfig` and pi
+  auth files before `snapshot()`; never put credentials in a golden image. Use cloud
+  stored secrets or the per-stage env channel instead.
+
 ### Shared dev bases — bake once per platform
 
-`foreman base bake --platform <instabox|boxd|daytona|e2b> --name <versioned-name>` bakes a
+`foreman base bake --platform <instabox|boxd|daytona|e2b|docker-cloud> --name <versioned-name>` bakes a
 fleet dev base from the provider's richest stock image and records it under
 `shared-base.platforms.<platform>` in `state/base-snapshot.json`. From a laptop,
 `dark-factory base ensure --platform <p> --yes --wait` (or `dark-factory base bake`) starts
-the same job server-side; the daemon runs it detached and the CLI polls, so a long E2B or
-Daytona build never holds the connection open. A repo config says
+the same job server-side; the daemon runs it detached and the CLI polls, so a long E2B,
+Daytona or Docker Cloud build never holds the connection open. A repo config says
 `"snapshot": "shared-base"`; resolution is **per platform**, so a snapshot name from one
 platform is never handed to another platform's API (the "snapshot not found" class).
 
@@ -197,6 +245,7 @@ platform is never handed to another platform's API (the "snapshot not found" cla
 | boxd | default Ubuntu 24.04 image | pi + gh if absent; the image already has node/python/go/git/chrome |
 | daytona | snapshot `daytona-medium` | Go, gh, Bun, pi; the snapshot already has Python + Node |
 | e2b | `base` / `fromBaseImage()` | Go, Bun, pi; the base already has python/node/git/gh |
+| docker-cloud | bundled `shell` kit | Node 22+, gh, Go, Bun, pi, Chromium/e2e, penthera; the kit already has python/git/docker CLI |
 
 Every base also gets the acceptance toolchain (`/opt/pdf-e2e`: Chromium, the `e2e` runner,
 agent-browser, with a headless launch smoke) and the pinned `penthera` scanner. The in-box

@@ -34,18 +34,19 @@ import { Template as E2bTemplate } from "e2b";
 import { browserBakeScript } from "./browserbake";
 import { pentheraSpec } from "./security";
 import { escapeSh, machineBash } from "./machine";
+import { dockerCloudBash, dockerCloudFromEnv, dockerCloudNetworkPolicies, withNetworkPolicies } from "./machine-docker-cloud";
 import { readBases, setBasePlatform, SHARED_BASE_ALIAS } from "./sharedbase";
 import { receipt } from "./receipts";
 import { MACHINE_MODES, type MachineMode } from "./types";
 
-export const BASE_PLATFORMS = ["instabox", "boxd", "daytona", "e2b"] as const;
+export const BASE_PLATFORMS = ["instabox", "boxd", "daytona", "e2b", "docker-cloud"] as const;
 export type BasePlatform = (typeof BASE_PLATFORMS)[number];
 
 export function isBasePlatform(p: string | undefined | null): p is BasePlatform {
   return (BASE_PLATFORMS as readonly string[]).includes(p ?? "");
 }
 
-export type BaseSeedKind = "template" | "snapshot" | "image";
+export type BaseSeedKind = "template" | "snapshot" | "image" | "kit";
 
 export interface BaseSeed {
   kind: BaseSeedKind;
@@ -76,6 +77,11 @@ export const BASE_SEEDS: Record<BasePlatform, BaseSeed> = {
     value: "base",
     label: "e2b base image (Debian: python/node/git/gh/build-essential)",
   },
+  "docker-cloud": {
+    kind: "kit",
+    value: "shell",
+    label: "Docker Cloud Sandboxes shell kit (Ubuntu: node/python/go/git/docker CLI; agent user with sudo)",
+  },
 };
 
 /** Pinned so a base is reproducible; override with PDF_GO_VERSION. */
@@ -92,7 +98,7 @@ const DEV_TOOLS_INSTALL = [
   `SUDO=""`,
   `if [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi`,
   `export DEBIAN_FRONTEND=noninteractive`,
-  `apt_install() { if command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update -qq >/dev/null 2>&1 || true; $SUDO apt-get install -y "$@" >/dev/null 2>&1 || $SUDO apt-get install -y "$@"; fi; }`,
+  `apt_install() { if command -v apt-get >/dev/null 2>&1; then for i in 1 2 3 4 5; do $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 update -qq >/dev/null 2>&1 && break; sleep 10; done; for i in 1 2 3; do $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 install -y "$@" >/dev/null 2>&1 && return 0; sleep 5; done; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::LockTimeout=120 -o DPkg::Lock::Timeout=120 install -y "$@"; fi; }`,
   // npm globals must land on the PATH the stage shell uses. On boxd the
   // image's node is nvm-managed: a plain `npm i -g` installs into
   // /home/boxd/.nvm/.../bin, which is NOT on that PATH — the install exits 0
@@ -112,16 +118,19 @@ const DEV_TOOLS_INSTALL = [
   `for t in git curl ca-certificates jq; do command -v "$t" >/dev/null 2>&1 || apt_install "$t"; done`,
   `command -v gcc >/dev/null 2>&1 || apt_install build-essential`,
   `command -v python3 >/dev/null 2>&1 || apt_install python3 python3-pip python3-venv`,
-  // a seed Node older than 22 cannot run pi/e2e. Install the official Node
-  // tarball under /usr/local rather than NodeSource+apt: on Debian the
-  // distro `npm` package conflicts with NodeSource `nodejs`, so the upgrade
-  // fails and the seed's Node 20 remains (daytona-medium, 2026-11-24).
-  `NODE_MAJOR=0`,
-  `command -v node >/dev/null 2>&1 && NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)`,
-  `if [ "\${NODE_MAJOR:-0}" -lt 22 ]; then`,
+  // pi/e2e need Node 22.22.3+ or 24.8+; a major-only check left the Docker
+  // Cloud shell kit's 22.22.1 in place and every e2e invocation failed at
+  // bake time (2026-12-05). Install the official Node tarball under /usr/local
+  // rather than NodeSource+apt: on Debian the distro `npm` package conflicts
+  // with NodeSource `nodejs`, so the upgrade fails and the seed's Node 20
+  // remains (daytona-medium, 2026-11-24).
+  `NODE_OK=0`,
+  `command -v node >/dev/null 2>&1 && NODE_OK=$(node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.stdout.write(((a>24)||(a===24&&b>=8)||(a===22&&(b>22||(b===22&&c>=3))))?"1":"0")' 2>/dev/null || echo 0)`,
+  `if [ "\${NODE_OK:-0}" != "1" ]; then`,
+  `  NODE_CUR=$(node -p 'process.versions.node' 2>/dev/null || echo none)`,
   `  NARCH=$(uname -m); case "$NARCH" in aarch64|arm64) NARCH=arm64 ;; *) NARCH=x64 ;; esac`,
   `  NODE_DIR=/usr/local/lib/nodejs/node-v${BASE_NODE_VERSION}-linux-\${NARCH}`,
-  `  echo "BASE_TOOLS: installing Node ${BASE_NODE_VERSION} ($NARCH, found \${NODE_MAJOR:-none})"`,
+  `  echo "BASE_TOOLS: installing Node ${BASE_NODE_VERSION} ($NARCH, found \${NODE_CUR})"`,
   `  curl -fsSL "https://nodejs.org/dist/v${BASE_NODE_VERSION}/node-v${BASE_NODE_VERSION}-linux-\${NARCH}.tar.gz" -o /tmp/pdf-node.tgz`,
   `  $SUDO mkdir -p /usr/local/lib/nodejs`,
   `  $SUDO tar -xzf /tmp/pdf-node.tgz -C /usr/local/lib/nodejs`,
@@ -340,6 +349,7 @@ export function seedFor(platform: BasePlatform, opts: BaseBakeOpts): BaseSeed {
     boxd: ["image", "snapshot"],
     daytona: ["snapshot", "image"],
     e2b: ["template", "image"],
+    "docker-cloud": ["kit"],
   };
   if (!allowed[platform].includes(kind))
     throw new Error(`base bake ${platform} cannot seed from a ${kind} — supported: ${allowed[platform].join(" | ")}`);
@@ -380,6 +390,7 @@ export async function opsBaseBake(stateDir: string, platform: string, opts: Base
     if (p === "instabox") result = await bakeInstaboxBase(stateDir, opts.name, seed, alias, script, log);
     else if (p === "boxd") result = await bakeBoxdBase(stateDir, opts.name, seed, alias, script, log);
     else if (p === "daytona") result = await bakeDaytonaBase(stateDir, opts.name, seed, alias, script, log);
+    else if (p === "docker-cloud") result = await bakeDockerCloudBase(stateDir, opts.name, seed, alias, script, log);
     else result = await bakeE2bBase(stateDir, opts.name, seed, alias, script, log);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -607,6 +618,98 @@ async function bakeE2bBase(
     contents,
   });
   return { platform: "e2b", alias, snapshot: name, snapshotId: String(info.templateId ?? name), seed: seed.label, contents };
+}
+
+/**
+ * docker-cloud base bake: launch the bundled `shell` kit (Ubuntu with
+ * node/python/go/git/docker CLI), run the same baseBakeScript every other
+ * lane runs, snapshot the filesystem, delete the bake sandbox. No local KVM,
+ * Docker build, or disk is involved — the cloud does the work and stores the
+ * multi-GB snapshot; every lap restores it.
+ */
+async function bakeDockerCloudBase(
+  stateDir: string,
+  name: string,
+  seed: BaseSeed,
+  alias: string,
+  script: string,
+  log: (m: string) => void
+): Promise<BaseBakeResult> {
+  if (seed.kind !== "kit") throw new Error(`docker-cloud base bake needs a kit seed (got ${seed.kind})`);
+  const client = dockerCloudFromEnv();
+  // cloud sandbox names stay reserved for a while after deletion; a retry
+  // with the same display name gets alreadyExists even though the old one is
+  // gone. The snapshot keeps the versioned name; only the sandbox is unique.
+  const sandboxName = `pdf-base-bake-${sanitizeMachinePart(name).slice(0, 40)}-${Date.now().toString(36).slice(-5)}`;
+  let sandbox: any;
+  try {
+    // clear a bake sandbox a crashed earlier run left behind; the name is
+    // account-unique and the restore/create below would conflict
+    try {
+      const stale = await client.getSandbox(sandboxName);
+      await stale.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
+      if (stale.waitUntilDeleted) await stale.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+    } catch {}
+    log(`launching Docker Cloud shell kit as ${sandboxName}`);
+    sandbox = await client.launchKit(
+      seed.value || "shell",
+      withNetworkPolicies(
+        {
+          displayName: sandboxName,
+          resources: "small",
+          lifecycle: { timeoutMs: 120 * 60_000, onTimeout: "delete" },
+          labels: { factory: "1", base: name },
+        },
+        dockerCloudNetworkPolicies(),
+        "network"
+      ),
+      { timeoutMs: 300_000, idempotencyKey: `base-bake-${name}-${Date.now()}` }
+    );
+    await sandbox.waitUntilRunning({ timeoutMs: 300_000 });
+    log(`shell kit ready — running the toolchain bake (this can take 15-30 min)`);
+    // root guarantees the system installs (/usr/local, /opt/pdf-e2e) succeed
+    // even where the shell kit's agent has no passwordless sudo; the stage
+    // user later reaches the same binaries through /usr/local/bin
+    const res = await dockerCloudBash(sandbox, script, { timeoutMs: 45 * 60_000, user: "root" });
+    if (res.code !== 0 || !res.stdout.includes("DEV_TOOLS_OK"))
+      throw new Error(
+        `base toolchain failed in the Docker Cloud sandbox (exit ${res.code}): ${(res.stderr + "\n" + res.stdout).trim().slice(-2000)}`
+      );
+    log("toolchain smokes passed — capturing a cloud snapshot");
+    const snap = await sandbox.snapshot(
+      { displayName: name, description: `pi-dark-factory shared dev base (${seed.label})`, captureMode: "disk" },
+      { timeoutMs: 300_000, idempotencyKey: `base-snapshot-${name}-${Date.now()}` }
+    );
+    await snap.waitUntilReady({ timeoutMs: 60 * 60_000 });
+    const contents = summarizeBase(seed, res.stdout);
+    const size = Number(snap.totalSizeBytes ?? 0);
+    setBasePlatform(stateDir, alias, "docker-cloud", {
+      snapshot: snap.name,
+      bakedAt: new Date().toISOString(),
+      template: seed.label,
+      contents,
+    });
+    return {
+      platform: "docker-cloud",
+      alias,
+      snapshot: snap.name,
+      snapshotId: snap.name,
+      seed: seed.label,
+      contents,
+      sizeBytes: Number.isFinite(size) && size > 0 ? size : undefined,
+    };
+  } finally {
+    try {
+      if (sandbox) {
+        // the snapshot changed the resource version; refresh before deleting
+        if (sandbox.refresh) sandbox = await sandbox.refresh().catch(() => sandbox);
+        const deleted = await sandbox.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => null);
+        if ((deleted ?? sandbox).waitUntilDeleted) await (deleted ?? sandbox).waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+        log("bake sandbox deleted");
+      }
+    } catch {}
+    await client.close().catch(() => {});
+  }
 }
 
 /** Read-only view for `foreman base list` / operator triage. */
