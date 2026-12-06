@@ -131,11 +131,16 @@ recommendation**: always write the config with the chosen mode
 **Policy.** If a machine-platform key is available, prefer a machine mode:
 `instabox` is the default lane, `boxd` when you need more concurrency,
 `docker-cloud` on the Docker install, `daytona`/`e2b` when already paying,
-`instavm` only after the gating smoke. Use `host` only for a single-tenant repo
-with no outside contributors and its deps already on the host. Use `compose`
-only when the repo already owns a compose file (or will) and the host runs
-Docker. A repo on `shared-base` needs **no per-repo bake**; never point a repo
-at a snapshot name that does not exist.
+`instavm` only after the gating smoke (operator-run:
+`bin/smoke-machine-platforms.ts --platform instavm`; `docs/execution-modes.md`).
+Use `host` only for a single-tenant repo with no outside contributors and its
+deps already on the host. Use `compose` only when the repo already owns a
+compose file (or will) and the host runs Docker. A repo on `shared-base` needs
+**no per-repo bake**; never point a repo at a snapshot name that does not
+exist.
+
+`doctor` shows which platforms have a baked `shared-base`. A platform missing
+there has no key or no base yet, so ask the operator rather than guessing.
 
 Mode mechanics, snapshot rules and the onboarding stages are in
 [references/onboarding.md](references/onboarding.md).

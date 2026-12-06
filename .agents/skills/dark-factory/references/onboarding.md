@@ -37,10 +37,11 @@ shows each provider, model id, context window, and which thinking levels a
 model actually supports.
 
 **Write the config.** Start from `templates/config.example.json`: fill the
-models and pick `env.mode`. For a docker-cloud lane,
-`templates/config.docker-cloud.example.json` shows the mode block, the
-`shared-base` snapshot token and the 10-attempt default. Show it, get a yes,
-then:
+models and pick `env.mode`. The template's `instabox` is an example, not an
+inherited default — confirm the mode with the user before copying it. For a
+docker-cloud lane, `templates/config.docker-cloud.example.json` shows the mode
+block, the `shared-base` snapshot token and the 10-attempt default. Show it,
+get a yes, then:
 
 ```bash
 dark-factory config SLUG --json "$(cat config.json)"
@@ -80,7 +81,8 @@ dark-factory config SLUG            # read back the effective config and check i
     wrong pool, so ask the operator.
 - **`env.mode`.** The decision table and policy are in
   [SKILL.md](../SKILL.md). Mechanics and caveats:
-  - `instabox` (use `"snapshot": "shared-base"`; the per-platform dev base already carries node/python/go/gh/pi/e2e).
+  - `instabox` (use `"snapshot": "shared-base"`; the per-platform dev base
+    already carries node/python/go/gh/pi/e2e).
   - `boxd` (use `"snapshot": "shared-base"`. A repo still on the old literal
     `factory-base-boxd-r1` gets bun, git, gh and python3 but no node or Chrome).
   - `daytona` (needs `DAYTONA_API_KEY`; use `"snapshot": "shared-base"` — the
@@ -91,7 +93,8 @@ dark-factory config SLUG            # read back the effective config and check i
     `timeouts.stage_minutes` under ~50).
   - `instavm` (needs `INSTAVM_API_KEY` **and a card on file even on Free**;
     no shared dev base — its snapshot build disk is capped at 3 GiB, so keep
-    it lean and per-repo; run the gating smoke before trusting it with laps).
+    it lean and per-repo; run the gating smoke before trusting it with laps —
+    operator-run, `docs/execution-modes.md`).
   - `docker-cloud` (needs `DOCKER_ID` + `DOCKER_PAT` with the `sandbox:use`
     permission; use `"snapshot": "shared-base"`. No host KVM and it works in
     the Compose stack too. Because each lap is a metered sandbox-hour, leave
