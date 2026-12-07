@@ -1,46 +1,210 @@
 @import "tailwindcss";
 
-/* the app is dark-only: <html class="dark"> drives beUI's dark: variants */
+/* the app is dark-only: <html class="dark"> drives the dark: variants */
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --color-background: #0b0d10;
-  --color-foreground: #e6e8eb;
-  --color-card: #111418;
-  --color-card-foreground: #e6e8eb;
-  --color-popover: #15191e;
-  --color-popover-foreground: #e6e8eb;
-  --color-primary: #e6e8eb;
-  --color-primary-foreground: #0b0d10;
-  --color-secondary: #1a1f25;
-  --color-secondary-foreground: #e6e8eb;
-  --color-muted: #1a1f25;
-  --color-muted-foreground: #8b949e;
-  --color-accent: #1a1f25;
-  --color-accent-foreground: #e6e8eb;
-  --color-destructive: #f85149;
-  --color-border: #232a31;
-  --color-input: #2b333b;
-  --color-ring: #58a6ff;
+  --color-background: #080a0d;
+  --color-surface: #0c1014;
+  --color-card: #0f141a;
+  --color-card-hover: #131a21;
+  --color-popover: #141b23;
+  --color-foreground: #e8edf2;
+  --color-card-foreground: #e8edf2;
+  --color-popover-foreground: #e8edf2;
+  --color-primary: #e8edf2;
+  --color-primary-foreground: #080a0d;
+  --color-secondary: #171e26;
+  --color-secondary-foreground: #e8edf2;
+  --color-muted: #161d25;
+  --color-muted-foreground: #8a96a3;
+  --color-accent: #1a232c;
+  --color-accent-foreground: #e8edf2;
+  --color-destructive: #f06a6a;
+  --color-border: #202932;
+  --color-border-strong: #2c3843;
+  --color-input: #28333e;
+  --color-ring: #5aa7ff;
 
-  --color-ok: #3fb950;
-  --color-warn: #d29922;
-  --color-bad: #f85149;
+  --color-ok: #46b95c;
+  --color-warn: #d6a242;
+  --color-bad: #f06a6a;
   --color-info: #58a6ff;
-  --color-violet: #a371f7;
-  --color-orange: #f0883e;
+  --color-violet: #a78bfa;
+  --color-orange: #f08a4b;
+  --color-cyan: #4dd6c1;
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-sidebar: #0a0d11;
+  --color-sidebar-foreground: #e8edf2;
+  --color-sidebar-border: #1c242c;
+  --color-sidebar-accent: #141b22;
+  --color-sidebar-accent-foreground: #e8edf2;
+
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.03), 0 14px 36px -24px rgb(0 0 0 / 0.9);
+  --shadow-float: 0 24px 64px -24px rgb(0 0 0 / 0.9), 0 0 0 1px rgb(255 255 255 / 0.05);
+
+  /* Techa components read these; map them onto the console palette. */
+  --rb-accent: #58a6ff;
+  --rb-accent-fg: #04101d;
+  --rb-r-xs: 4px;
+  --rb-r-sm: 8px;
+  --rb-r-lg: 12px;
 }
 
-html { color-scheme: dark; }
-html, body, #root { height: 100%; }
-body {
-  background: var(--color-background);
-  color: var(--color-foreground);
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  /* a low, cool glow plus a faint engineering grid — reads as console, not SaaS */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(1100px 520px at 12% -8%, rgb(88 166 255 / 0.075), transparent 62%),
+      radial-gradient(900px 480px at 100% -4%, rgb(167 139 250 / 0.05), transparent 58%),
+      linear-gradient(to bottom, rgb(255 255 255 / 0.012), transparent 28%);
+  }
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.5;
+    background-image:
+      linear-gradient(to right, rgb(255 255 255 / 0.022) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(255 255 255 / 0.022) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: linear-gradient(to bottom, black, transparent 42%);
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--color-info) 35%, transparent);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2a3540 transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #2a3540;
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: #3a4754;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
 }
-::selection { background: color-mix(in srgb, var(--color-info) 35%, transparent); }
-.tabular { font-variant-numeric: tabular-nums; }
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+  .scrollbar-none,
+  .scrollbar-hide {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar,
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .surface-highlight {
+    box-shadow: var(--shadow-card);
+  }
+  .edge-top {
+    box-shadow: inset 0 1px 0 0 rgb(255 255 255 / 0.04);
+  }
+  .animate-live {
+    animation: pdf-pulse 2.2s ease-in-out infinite;
+  }
+  .animate-shimmer {
+    background-image: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.045), transparent);
+    background-size: 200% 100%;
+    animation: pdf-shimmer 1.7s linear infinite;
+  }
+  .animate-rise {
+    animation: pdf-rise 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .stagger-1 { animation-delay: 30ms; }
+  .stagger-2 { animation-delay: 60ms; }
+  .stagger-3 { animation-delay: 90ms; }
+  .stagger-4 { animation-delay: 120ms; }
+  .stagger-5 { animation-delay: 150ms; }
+  .stagger-6 { animation-delay: 180ms; }
+}
+
+@keyframes pdf-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes pdf-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes pdf-rise {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

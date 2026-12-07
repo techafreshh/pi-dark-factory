@@ -1,7 +1,9 @@
+import { PoolPanel } from "@/components/console/pool-panel";
 import { PageHeader } from "@/components/shell";
-import { Badge, Card, CardHeader, Empty, ErrorNote, EXIT_TONE, Link, Table, Td, Th, Tr, type Tone } from "@/components/ui";
+import { Badge, Card, CardHeader, Empty, ErrorNote, EXIT_TONE, Link, Meter, Table, Td, Th, Tr, type Tone } from "@/components/ui";
 import { useApi, type MergeQueueRow, type Scheduling } from "@/lib/api";
-import { ago, since } from "@/lib/format";
+import { ago, dur, since } from "@/lib/format";
+import { useNow } from "@/lib/hooks/use-now";
 import { href } from "@/lib/router";
 
 const PRIORITY_TONE: Record<string, Tone> = { high: "orange", normal: "neutral", low: "neutral" };
@@ -51,8 +53,9 @@ function QueueRows({ rows }: { rows: MergeQueueRow[] }) {
 
 export function SchedulingPage() {
   const { data: d, error } = useApi<Scheduling>("api/scheduling", 10_000);
+  const now = useNow(1000);
   if (error && !d) return <ErrorNote>Scheduling failed to load: {error}</ErrorNote>;
-  if (!d) return <div className="text-sm text-muted-foreground">loading…</div>;
+  if (!d) return <div className="text-sm text-muted-foreground">loading scheduling…</div>;
 
   return (
     <>
@@ -67,26 +70,11 @@ export function SchedulingPage() {
         }
       />
 
-      <div className="mb-5 grid gap-3 md:grid-cols-2">
-        {d.pools.map((p) => {
-          const full = p.used >= p.cap;
-          return (
-            <Card key={p.pool} className="px-4 py-3">
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-medium">{p.pool}</div>
-                <Badge tone={full ? "warn" : p.used ? "info" : "neutral"}>{full ? "full" : `${p.cap - p.used} free`}</Badge>
-              </div>
-              <div className="mt-1 font-mono text-2xl tabular">{p.used}<span className="text-base text-muted-foreground"> / {p.cap}</span></div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
-                <div className={`h-full ${full ? "bg-warn" : "bg-info"}`} style={{ width: `${p.cap ? Math.min(100, (p.used / p.cap) * 100) : 0}%` }} />
-              </div>
-              <div className="mt-1.5 text-xs text-muted-foreground">{p.waiting} waiting · {p.parked} parked between ticks</div>
-            </Card>
-          );
-        })}
+      <div className="mb-4">
+        <PoolPanel pools={d.pools} />
       </div>
 
-      <Card className="mb-5">
+      <Card className="mb-4">
         <CardHeader title={`Leases (${d.leases.length})`} description="Every lap holding a machine slot, from before its claim until its machine is destroyed." />
         {d.leases.length === 0 ? <Empty>No lap holds a slot right now.</Empty> : (
           <Table>
@@ -103,13 +91,12 @@ export function SchedulingPage() {
                     <Td><Priority base={l.priority} /></Td>
                     <Td>
                       {l.stage ? (
-                        <Badge tone={running ? "info" : EXIT_TONE(l.stage.exit)}>
-                          {running && <span className="size-1.5 animate-pulse rounded-full bg-info" />}
+                        <Badge tone={running ? "info" : EXIT_TONE(l.stage.exit)} dot={!!running}>
                           {l.stage.stage}{running ? "" : ` · ${l.stage.exit}`}
                         </Badge>
-                      ) : <Badge>booting</Badge>}
+                      ) : <Badge dot>booting</Badge>}
                     </Td>
-                    <Td align="right">{since(l.granted_at)}</Td>
+                    <Td align="right">{dur((now - Date.parse(l.granted_at)) / 1000)}</Td>
                   </Tr>
                 );
               })}
@@ -118,7 +105,7 @@ export function SchedulingPage() {
         )}
       </Card>
 
-      <Card className="mb-5">
+      <Card className="mb-4">
         <CardHeader title={`Waiting queue (${d.waiting.length})`} description="Requests in the order the next free slots go to. Parked requests keep their place while their repo waits for its next tick." />
         {d.waiting.length === 0 ? <Empty>Nothing is waiting for a slot.</Empty> : (
           <Table>
@@ -126,13 +113,13 @@ export function SchedulingPage() {
             <tbody>
               {d.waiting.map((w) => (
                 <Tr key={w.id}>
-                  <Td align="right">{w.position}</Td>
+                  <Td align="right" className="font-mono text-xs text-muted-foreground">{w.position}</Td>
                   <Td><Link href={href(`/projects/${w.slug}`)}>{w.slug}</Link></Td>
                   <Td>{w.lane}{w.extra_lane && <span className="ml-1.5 text-xs text-muted-foreground">extra</span>}</Td>
-                  <Td>{w.pools.join(" → ")}</Td>
+                  <Td className="text-xs text-muted-foreground">{w.pools.join(" → ")}</Td>
                   <Td><Priority base={w.priority} effective={w.effective} /></Td>
-                  <Td><Badge tone={w.state === "parked" ? "neutral" : "info"}>{w.state}</Badge></Td>
-                  <Td align="right">{since(w.requested_at)}</Td>
+                  <Td><Badge tone={w.state === "parked" ? "neutral" : "info"} dot={w.state !== "parked"}>{w.state}</Badge></Td>
+                  <Td align="right">{dur((now - Date.parse(w.requested_at)) / 1000)}</Td>
                 </Tr>
               ))}
             </tbody>
@@ -140,11 +127,11 @@ export function SchedulingPage() {
         )}
       </Card>
 
-      <Card className="mb-5">
+      <Card className="mb-4">
         <CardHeader title="Lanes" description="Parallel projects and every project holding a slot: lanes in use out of the project's maximum." />
         {d.lanes.length === 0 ? <Empty>No project runs in parallel mode, and no lap holds a slot.</Empty> : (
           <Table>
-            <thead><tr><Th>Project</Th><Th>Mode</Th><Th>Priority</Th><Th>Lanes</Th><Th>In flight</Th></tr></thead>
+            <thead><tr><Th>Project</Th><Th>Mode</Th><Th>Priority</Th><Th className="w-48">Lanes</Th><Th>In flight</Th></tr></thead>
             <tbody>
               {d.lanes.map((r) => (
                 <Tr key={r.repo} href={href(`/projects/${r.slug}`)}>
@@ -155,13 +142,15 @@ export function SchedulingPage() {
                     {r.spill_over && <Badge tone="violet" className="ml-1.5">spill-over</Badge>}
                   </Td>
                   <Td><Priority base={r.priority} /></Td>
-                  <Td className="whitespace-nowrap">
-                    <span className="inline-flex gap-1" aria-label={`${r.laps.length} of ${r.max_lanes} lanes in use`}>
-                      {Array.from({ length: r.max_lanes }, (_, i) => (
-                        <span key={i} className={`size-2.5 rounded-sm ${i < r.laps.length ? "bg-info" : "bg-muted"}`} />
-                      ))}
-                    </span>
-                    <span className="ml-2 text-xs text-muted-foreground">{r.laps.length}/{r.max_lanes}{r.waiting ? ` · ${r.waiting} waiting` : ""}</span>
+                  <Td>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex gap-1" aria-label={`${r.laps.length} of ${r.max_lanes} lanes in use`}>
+                        {Array.from({ length: r.max_lanes }, (_, i) => (
+                          <span key={i} className={`size-2.5 rounded-sm ${i < r.laps.length ? "bg-info" : "bg-muted"}`} />
+                        ))}
+                      </span>
+                      <span className="text-xs tabular text-muted-foreground">{r.laps.length}/{r.max_lanes}{r.waiting ? ` · ${r.waiting} waiting` : ""}</span>
+                    </div>
                   </Td>
                   <Td className="max-w-md truncate">
                     {r.laps.length === 0 ? <span className="text-muted-foreground">—</span> : r.laps.map((l) => (
@@ -177,7 +166,7 @@ export function SchedulingPage() {
         )}
       </Card>
 
-      <Card className="mb-5">
+      <Card className="mb-4">
         <CardHeader title="Merge queues" description="Parallel projects land one approved branch at a time: rebased onto the current main and re-verified when main moved." />
         {d.merge_queues.length === 0 ? <Empty>No merge-queue activity in the last 7 days.</Empty> : (
           <div className="divide-y divide-border">

@@ -1,92 +1,172 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { Boxes, KeyRound, PauseCircle, Search, ShieldAlert } from "lucide-react";
 import { PageHeader } from "@/components/shell";
 import { LapsTable } from "@/components/laps-table";
-import { Badge, Card, Empty, ErrorNote, Input, Kpi, Link, Table, Td, Th, Tr } from "@/components/ui";
+import { Badge, Card, Empty, ErrorNote, Input, Kpi, Link, Meter, Table, Td, Th, Tr } from "@/components/ui";
 import { useApi, type Project } from "@/lib/api";
 import { href, setQuery, type Route } from "@/lib/router";
 import { ago, num, pct, usd } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 type Key = keyof Project;
 const NUMERIC: Key[] = ["laps", "merged", "laps_7d", "merged_7d", "issues_blocked", "tokens", "cost", "cost_7d"];
+const SEGMENTS = [
+  { id: "all", label: "All" },
+  { id: "running", label: "Running" },
+  { id: "paused", label: "Paused" },
+  { id: "blocked", label: "Blocked" },
+  { id: "idle", label: "Idle" },
+] as const;
+
+const stateOf = (r: Project) =>
+  r.running ? "running" : r.paused ? "paused" : !r.onboarded ? "removed" : r.issues_blocked ? "blocked" : "idle";
+
+function StateBadge({ r }: { r: Project }) {
+  const state = stateOf(r);
+  if (state === "running") return <Badge tone="info" dot>running</Badge>;
+  if (state === "paused") return <Badge tone="warn" title={r.paused?.reason}>paused</Badge>;
+  if (state === "blocked") return <Badge tone="bad">{r.issues_blocked} blocked</Badge>;
+  if (state === "removed") return <Badge>removed</Badge>;
+  return <Badge>idle</Badge>;
+}
 
 export function Projects({ route }: { route: Route }) {
   const { data, error } = useApi<{ rows: Project[] }>("api/projects", 30_000);
   const sort = (route.query.get("sort") ?? "last_lap") as Key;
   const order = route.query.get("order") ?? "desc";
   const [filter, setFilter] = useState("");
+  const [segment, setSegment] = useState<(typeof SEGMENTS)[number]["id"]>("all");
+
+  const counts = useMemo(() => {
+    const rows = data?.rows ?? [];
+    return Object.fromEntries(SEGMENTS.map((s) => [s.id, s.id === "all" ? rows.length : rows.filter((r) => stateOf(r) === s.id).length])) as Record<string, number>;
+  }, [data]);
 
   const rows = useMemo(() => {
-    const list = (data?.rows ?? []).filter((r) => !filter || r.slug.toLowerCase().includes(filter.toLowerCase()));
+    const list = (data?.rows ?? [])
+      .filter((r) => segment === "all" || stateOf(r) === segment)
+      .filter((r) => !filter || r.slug.toLowerCase().includes(filter.toLowerCase()) || r.repo.toLowerCase().includes(filter.toLowerCase()));
     const dir = order === "asc" ? 1 : -1;
     return list.sort((a, b) => {
       const x = a[sort] ?? (NUMERIC.includes(sort) ? 0 : ""), y = b[sort] ?? (NUMERIC.includes(sort) ? 0 : "");
       return (x < y ? -1 : x > y ? 1 : 0) * dir;
     });
-  }, [data, filter, sort, order]);
+  }, [data, filter, segment, sort, order]);
   const onSort = (key: string) => setQuery({ sort: key, order: sort === key && order === "desc" ? "asc" : "desc" });
   const th = { sort, order, onSort };
 
   if (error && !data) return <ErrorNote>Could not load projects: {error}</ErrorNote>;
   return (
     <>
-      <PageHeader title="Projects" description="Every onboarded repository. Pick one to see its laps." />
+      <PageHeader title="Projects" description="Every onboarded repository, its lane, and how its laps are landing." />
       <Card>
-        <div className="border-b border-border p-3">
-          <label className="relative block w-full sm:w-72">
+        <div className="flex flex-col gap-2 border-b border-border/70 p-3 lg:flex-row lg:items-center">
+          <label className="relative block w-full lg:w-72">
             <span className="sr-only">Filter projects</span>
             <Search aria-hidden className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" />
             <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter projects…" className="pl-8" />
           </label>
-        </div>
-        <Table>
-          <thead>
-            <tr>
-              <Th sortKey="slug" {...th}>Project</Th>
-              <Th sortKey="mode" {...th}>Lane</Th>
-              <Th>State</Th>
-              <Th sortKey="laps" {...th} align="right">Laps</Th>
-              <Th sortKey="merged" {...th} align="right">Merged</Th>
-              <Th sortKey="merged_7d" {...th} align="right">Merged · 7d</Th>
-              <Th sortKey="issues_blocked" {...th} align="right">Blocked</Th>
-              <Th sortKey="cost_7d" {...th} align="right">Cost · 7d</Th>
-              <Th sortKey="cost" {...th} align="right">Cost</Th>
-              <Th sortKey="last_lap" {...th}>Last lap</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <Tr key={r.repo} href={href(`/projects/${r.slug}`)}>
-                <Td><Link href={href(`/projects/${r.slug}`)}>{r.slug}</Link></Td>
-                <Td className="text-muted-foreground">{r.mode ?? "—"}</Td>
-                <Td>
-                  <span className="flex gap-1">
-                    {r.running && <Badge tone="info"><span className="size-1.5 animate-pulse rounded-full bg-info" />running</Badge>}
-                    {r.paused && <Badge tone="warn" title={r.paused.reason}>paused</Badge>}
-                    {!r.onboarded && <Badge>removed</Badge>}
-                    {!r.running && !r.paused && r.onboarded && <Badge>idle</Badge>}
-                  </span>
-                </Td>
-                <Td align="right">{r.laps}</Td>
-                <Td align="right">{r.merged} <span className="text-xs text-muted-foreground">({pct(r.laps ? r.merged / r.laps : null)})</span></Td>
-                <Td align="right">{r.merged_7d}</Td>
-                <Td align="right" className={r.issues_blocked ? "text-bad" : undefined}>{r.issues_blocked}</Td>
-                <Td align="right">{usd(r.cost_7d)}</Td>
-                <Td align="right">{usd(r.cost)}</Td>
-                <Td className="text-muted-foreground">{ago(r.last_lap)}</Td>
-              </Tr>
+          <div role="radiogroup" aria-label="Project state" className="flex flex-wrap items-center gap-0.5 rounded-sm bg-muted/30 p-0.5">
+            {SEGMENTS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                role="radio"
+                aria-checked={segment === s.id}
+                onClick={() => setSegment(s.id)}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                  segment === s.id ? "bg-card text-foreground shadow-card" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {s.label}
+                <span className="text-[10px] tabular text-muted-foreground/70">{counts[s.id] ?? 0}</span>
+              </button>
             ))}
-          </tbody>
-        </Table>
-        {data && rows.length === 0 && <Empty>No project matches.</Empty>}
+          </div>
+          <span className="text-xs text-muted-foreground lg:ml-auto">{rows.length} shown</span>
+        </div>
+
+        <div className="hidden md:block">
+          <Table>
+            <thead>
+              <tr>
+                <Th sortKey="slug" {...th}>Project</Th>
+                <Th sortKey="mode" {...th}>Lane</Th>
+                <Th>State</Th>
+                <Th sortKey="laps" {...th} align="right">Laps</Th>
+                <Th sortKey="merged" {...th} className="w-36">Merged</Th>
+                <Th sortKey="merged_7d" {...th} align="right">7d</Th>
+                <Th sortKey="issues_blocked" {...th} align="right">Blocked</Th>
+                <Th sortKey="cost_7d" {...th} align="right">Cost · 7d</Th>
+                <Th sortKey="cost" {...th} align="right">Cost</Th>
+                <Th sortKey="last_lap" {...th}>Last lap</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <Tr key={r.repo} href={href(`/projects/${r.slug}`)}>
+                  <Td>
+                    <div className="flex items-center gap-2">
+                      <Link href={href(`/projects/${r.slug}`)}>{r.slug}</Link>
+                      {r.secrets?.missing?.length ? (
+                        <Badge tone="warn" title={`missing secrets: ${r.secrets.missing.join(", ")}`}>
+                          <KeyRound aria-hidden className="size-2.5" /> {r.secrets.missing.length}
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </Td>
+                  <Td className="text-muted-foreground">{r.mode ?? "—"}</Td>
+                  <Td><StateBadge r={r} /></Td>
+                  <Td align="right">{r.laps}</Td>
+                  <Td>
+                    <div className="flex items-center gap-2">
+                      <Meter value={r.merged} max={Math.max(1, r.laps)} tone={r.laps && r.merged === r.laps ? "ok" : "info"} label={`${r.slug} merge rate`} />
+                      <span className="w-9 text-right text-[11px] tabular text-muted-foreground">{pct(r.laps ? r.merged / r.laps : null)}</span>
+                    </div>
+                  </Td>
+                  <Td align="right">{r.merged_7d}</Td>
+                  <Td align="right" className={r.issues_blocked ? "text-bad" : undefined}>{r.issues_blocked}</Td>
+                  <Td align="right">{usd(r.cost_7d)}</Td>
+                  <Td align="right">{usd(r.cost)}</Td>
+                  <Td className="text-muted-foreground">{ago(r.last_lap)}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+
+        <div className="divide-y divide-border/60 md:hidden">
+          {rows.map((r) => (
+            <a key={r.repo} href={href(`/projects/${r.slug}`)} className="block px-4 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium">{r.slug}</span>
+                <StateBadge r={r} />
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                <span>{r.mode ?? "—"}</span>
+                <span>· {r.laps} laps</span>
+                <span>· {r.merged} merged ({pct(r.laps ? r.merged / r.laps : null)})</span>
+                <span>· {usd(r.cost_7d)} 7d</span>
+                <span>· last {ago(r.last_lap)}</span>
+              </div>
+              <div className="mt-2"><Meter value={r.merged} max={Math.max(1, r.laps)} tone="info" label={`${r.slug} merge rate`} /></div>
+            </a>
+          ))}
+        </div>
+
+        {data && rows.length === 0 && <Empty icon={<Boxes aria-hidden className="size-4" />}>No project matches.</Empty>}
       </Card>
     </>
   );
 }
 
 export function ProjectPage({ route, slug }: { route: Route; slug: string }) {
-  const { data } = useApi<{ rows: Project[] }>("api/projects", 30_000);
+  const { data, error } = useApi<{ rows: Project[] }>("api/projects", 30_000);
   const p = data?.rows.find((r) => r.slug === slug);
+  if (error && !data) return <ErrorNote>Could not load {slug}: {error}</ErrorNote>;
+  if (data && !p)
+    return <Empty icon={<Boxes aria-hidden className="size-4" />}>No project named {slug}. <a className="text-info hover:underline" href="#/projects">Back to projects</a>.</Empty>;
   return (
     <>
       <PageHeader
@@ -96,20 +176,56 @@ export function ProjectPage({ route, slug }: { route: Route; slug: string }) {
           <span className="flex flex-wrap items-center gap-2">
             <Link href={`https://github.com/${p.repo}`} external>{p.repo}</Link>
             {p.mode && <Badge>{p.mode}</Badge>}
-            {p.running && <Badge tone="info">running</Badge>}
-            {p.paused && <Badge tone="warn">paused {ago(p.paused.at)}: {p.paused.reason}</Badge>}
+            <StateBadge r={p} />
             <a className="text-xs hover:text-foreground" href={href("/activity", { slug })}>activity log →</a>
           </span>
         )}
+        actions={
+          p && (
+            <a
+              href={`https://github.com/${p.repo}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:border-border-strong hover:bg-muted"
+            >
+              GitHub
+            </a>
+          )
+        }
       />
+      {p?.paused && (
+        <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/[0.06] px-3 py-2.5 text-[13px]">
+          <PauseCircle aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+          <div>
+            <div className="font-medium text-warn">paused {ago(p.paused.at)}</div>
+            <div className="text-muted-foreground">{p.paused.reason}</div>
+          </div>
+        </div>
+      )}
+      {p?.secrets?.missing?.length ? (
+        <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/[0.06] px-3 py-2.5 text-[13px]">
+          <KeyRound aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+          <div>
+            <div className="font-medium text-warn">{p.secrets.missing.length} secret{p.secrets.missing.length === 1 ? "" : "s"} unset</div>
+            <div className="font-mono text-xs text-muted-foreground">{p.secrets.missing.join(", ")}</div>
+            <div className="mt-0.5 text-xs text-muted-foreground">Ticks skip this repo until the names are set in <span className="font-mono">state/repos/{slug}/secrets.env</span>.</div>
+          </div>
+        </div>
+      ) : null}
       {p && (
-        <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           <Kpi label="Laps" value={p.laps} hint={`${p.laps_7d} in 7d`} />
           <Kpi label="Merged" value={p.merged} tone="text-ok" hint={`${p.merged_7d} in 7d`} />
           <Kpi label="Merge rate" value={pct(p.laps ? p.merged / p.laps : null)} />
-          <Kpi label="Blocked issues" value={p.issues_blocked} tone={p.issues_blocked ? "text-bad" : undefined} />
+          <Kpi label="Blocked issues" value={p.issues_blocked} tone={p.issues_blocked ? "text-bad" : undefined} hint={`${p.blocked_laps} blocked laps`} />
           <Kpi label="Cost · 7d" value={usd(p.cost_7d)} />
           <Kpi label="Cost · all" value={usd(p.cost)} hint={`${num(p.tokens)} tokens`} />
+        </div>
+      )}
+      {p && p.issues_blocked > 0 && (
+        <div className="mb-4 flex items-center gap-2 rounded-lg border border-bad/25 bg-bad/[0.05] px-3 py-2 text-xs text-muted-foreground">
+          <ShieldAlert aria-hidden className="size-4 text-bad" />
+          {p.issues_blocked} blocked issue{p.issues_blocked === 1 ? "" : "s"} — open the laps list with the blocked filter to see the failure receipts.
         </div>
       )}
       <LapsTable route={route} repo={slug} />
