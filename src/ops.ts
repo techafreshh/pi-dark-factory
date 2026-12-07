@@ -23,9 +23,9 @@ import { e2bFromEnv } from "./machine-e2b";
 import { instavmClientFromEnv } from "./machine-instavm";
 import { dockerCloudBash, dockerCloudFromEnv, dockerCloudNetworkPolicies, withNetworkPolicies } from "./machine-docker-cloud";
 import { Template as E2bTemplate } from "e2b";
-import { Ledger } from "./ledger";
+import { Ledger, type MergeQueueRow } from "./ledger";
 import { portBusy, resolveScenarioPort, runScenario, runScenarioInMachine } from "./scenario";
-import { acquireRepoLock, releaseRepoLock } from "./lock";
+import { acquireRepoLock, releaseRepoLock, RepoBusyError } from "./lock";
 import { loadScenario, type ScenarioResult } from "./scenario";
 import { buildSlicerPrompt, filterNew, graphProblems, parseSlicerOutput } from "./slicer";
 import { DISCOVERY_LABEL, MINOR_LABEL } from "./stages/intake";
@@ -77,6 +77,10 @@ export interface OpsStatus {
   /** machine-slot pools (src/allocator.ts) and every open lease/request */
   pools: PoolStatus[];
   slots: SlotRequestRow[];
+  /** parallel-mode landing queue: every turn, newest last (docs/parallel-mode.md).
+   *  Open states are waiting/rebasing/reverifying/merging; merged/bounced are
+   *  terminal. The dashboard reads the same table. */
+  merge_queue: MergeQueueRow[];
 }
 
 export async function opsStatus(stateDir: string, slug?: string): Promise<OpsStatus> {
@@ -163,6 +167,24 @@ export async function opsStatus(stateDir: string, slug?: string): Promise<OpsSta
     slots: (ledger.db
       .query("SELECT * FROM slot_requests WHERE state IN ('waiting', 'granted', 'parked') ORDER BY id")
       .all() as SlotRequestRow[]).filter((r) => !repoForStages || r.repo === repoForStages),
+    // parallel-mode landing queue: every open turn, plus the recent window for
+    // context. The table is append-only; the dashboard keeps the full history,
+    // status must never hide a turn that is still waiting to land.
+    merge_queue: (
+      slug
+        ? repoForStages
+          ? (ledger.db
+              .query(
+                "SELECT * FROM merge_queue WHERE repo = ? AND (state NOT IN ('merged','bounced') OR id IN (SELECT id FROM merge_queue WHERE repo = ? ORDER BY id DESC LIMIT 100)) ORDER BY id"
+              )
+              .all(repoForStages, repoForStages) as MergeQueueRow[])
+          : []
+        : (ledger.db
+            .query(
+              "SELECT * FROM merge_queue WHERE state NOT IN ('merged','bounced') OR id IN (SELECT id FROM merge_queue ORDER BY id DESC LIMIT 100) ORDER BY id"
+            )
+            .all() as MergeQueueRow[])
+    ),
   };
 }
 
@@ -307,6 +329,7 @@ export async function opsOnboard(
     config_written: ["config.json", "runtime.json", "holdout.json"].map((f) => join(repoCfgDir(stateDir, slug), f)),
     next_steps: [
       "set models in config.json (default tier + per-stage overrides)",
+      "walk every config decision with the operator — env.mode, acceptance (e2e / prd_check / security), ui.enabled, discoveries, web grounding, scheduling, limits — before the first tick",
       "fill runtime.json + holdout.json probes for this product",
       "declare product secret NAMES in config.json (secrets: [...]) and upload values with dark-factory secrets <slug> --file <local.env>",
       "foreman backlog (or POST /repos/<slug>/backlog) to slice the PRD",
@@ -1208,7 +1231,7 @@ export async function opsProveGates(
   ] as [string, string | undefined][]).filter((pair): pair is [string, string] => !!pair[1]);
   if (files.length === 0) throw new Error(`no scenarios configured for ${slug}`);
   if (!acquireRepoLock(stateDir, slug)) {
-    throw new Error(`a lap is live for ${slug} (repo lock held) — run prove-gates when the repo is idle`);
+    throw new RepoBusyError(`a tick is live for ${slug} (repo lock held) — run prove-gates when the repo is idle`);
   }
   try {
     const STUB_START =
@@ -1259,12 +1282,41 @@ export async function opsProveGates(
   }
 }
 
+/** Result of the verifier's test bench (scenario --test). `mode` lets the
+ *  client warn when a machine-mode repo fell back to a VPS worktree. */
+export interface ScenarioTestResult {
+  slug: string;
+  kind: string;
+  branch: string;
+  result: ScenarioResult;
+  machine?: string;
+  mode: string;
+}
+
+/** Serialize the test bench with ticks: it shares the source checkout, the
+ *  reserved ports and (for instabox) the `pdf-<slug>-scen-test` machine, so
+ *  it takes the repo lock exactly like prove-gates/acceptance. */
 export async function opsScenarioTest(
   stateDir: string,
   slug: string,
   kind: "runtime" | "holdout",
   branch?: string
-): Promise<{ slug: string; kind: string; branch: string; result: ScenarioResult; machine?: string }> {
+): Promise<ScenarioTestResult> {
+  if (!acquireRepoLock(stateDir, slug))
+    throw new RepoBusyError(`a tick is live for ${slug} (repo lock held) — run the scenario test when the repo is idle`);
+  try {
+    return await scenarioTestUnlocked(stateDir, slug, kind, branch);
+  } finally {
+    releaseRepoLock(stateDir, slug);
+  }
+}
+
+async function scenarioTestUnlocked(
+  stateDir: string,
+  slug: string,
+  kind: "runtime" | "holdout",
+  branch?: string
+): Promise<ScenarioTestResult> {
   const cfgDir = repoCfgDir(stateDir, slug);
   if (!existsSync(join(cfgDir, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
   const cfg = loadRepoConfig(join(cfgDir, "config.json"));
@@ -1324,7 +1376,7 @@ export async function opsScenarioTest(
       }
     }
     receipt(stateDir, `scenario ${kind} TEST vs ${target} (machine ${name}, destroyed): ${result.pass ? "ALL GREEN" : "FAILED"}`, slug);
-    return { slug, kind, branch: target, result, machine: name };
+    return { slug, kind, branch: target, result, machine: name, mode: cfg.env.mode };
   }
 
   // host / compose: temp worktree of the branch, same runners as the gate
@@ -1356,7 +1408,7 @@ export async function opsScenarioTest(
         : undefined,
     });
     receipt(stateDir, `scenario ${kind} TEST vs ${target} (host worktree): ${result.pass ? "ALL GREEN" : "FAILED"}`, slug);
-    return { slug, kind, branch: target, result };
+    return { slug, kind, branch: target, result, mode: cfg.env.mode };
   } finally {
     await sh(["git", "-C", src, "worktree", "remove", "--force", wt], { timeoutMs: 120000 });
     rmSync(scratch, { recursive: true, force: true });
@@ -1395,7 +1447,7 @@ export async function opsHostTools(stateDir: string): Promise<{ ok: boolean; lin
 export async function opsAcceptanceRun(stateDir: string, slug: string, opts: { force?: boolean } = {}): Promise<ReturnType<typeof runPrdAcceptance>> {
   const cfg = loadRepoConfig(join(repoCfgDir(stateDir, slug), "config.json"));
   if (!acquireRepoLock(stateDir, slug)) {
-    throw new Error(`a tick is live for ${slug} (repo lock held) — run the acceptance walk when the repo is idle`);
+    throw new RepoBusyError(`a tick is live for ${slug} (repo lock held) — run the acceptance walk when the repo is idle`);
   }
   const ledger = new Ledger(join(stateDir, "factory.db"));
   try {
@@ -1420,7 +1472,7 @@ export async function opsAcceptanceRun(stateDir: string, slug: string, opts: { f
 export async function opsSecurityScan(stateDir: string, slug: string): Promise<Awaited<ReturnType<typeof runSecurityScan>>> {
   const cfg = loadRepoConfig(join(repoCfgDir(stateDir, slug), "config.json"));
   if (!acquireRepoLock(stateDir, slug)) {
-    throw new Error(`a tick is live for ${slug} (repo lock held) — run the security scan when the repo is idle`);
+    throw new RepoBusyError(`a tick is live for ${slug} (repo lock held) — run the security scan when the repo is idle`);
   }
   try {
     return await runSecurityScan(cfg, new Gh(cfg.repo), { stateDir, atDrain: true });
@@ -1514,7 +1566,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
 
 const CONFIG_PATCH_ALLOW = [
   "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "secrets", "pi", "discoveries", "limits",
-  "scheduling", "acceptance",
+  "scheduling", "acceptance", "ui",
 ];
 
 function deepMerge(base: any, patch: any): any {
@@ -1643,6 +1695,15 @@ export async function opsSetConfig(stateDir: string, slug: string, patch: any) {
       throw new Error("config patch discoveries must be an object {auto_file?: boolean}");
     if (patch.discoveries.auto_file !== undefined && typeof patch.discoveries.auto_file !== "boolean")
       throw new Error("config patch discoveries.auto_file must be true or false");
+  }
+  // ui.enabled is an onboarding decision (does this repo get the UI router?),
+  // so it is patchable like the other capability toggles — reject a non-object
+  // or a truthy string at write time with the field named, same as discoveries
+  if (patch.ui !== undefined) {
+    if (typeof patch.ui !== "object" || patch.ui === null || Array.isArray(patch.ui))
+      throw new Error("config patch ui must be an object {enabled?: boolean}");
+    if (patch.ui.enabled !== undefined && typeof patch.ui.enabled !== "boolean")
+      throw new Error("config patch ui.enabled must be true or false");
   }
   if (patch.models && typeof patch.models === "object") {
     for (const [stage, entry] of Object.entries(patch.models)) {

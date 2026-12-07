@@ -70,6 +70,11 @@ export function releaseTickLock(stateDir: string) {
   lockRelease(join(stateDir, "tick.lock"));
 }
 
+/** A long verb refused because a live tick holds the repo lock. factoryd
+ *  maps this to 409 (a conflict with running work, never a server fault) —
+ *  the agent should wait for the tick to settle, not report a 500. */
+export class RepoBusyError extends Error {}
+
 const repoLockName = (slug: string) => `tick-${slug.replace(/[^a-z0-9-]+/g, "-")}.lock`;
 
 /**

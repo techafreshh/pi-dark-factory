@@ -101,6 +101,66 @@ describe("factoryd (remote-control API)", () => {
     expect(body.skipped).toContain("already live");
   });
 
+  test("idle-required verbs answer 409, not 500, while the repo's tick lock is held", async () => {
+    const repoDir = join(dir, "repos", "busy");
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(
+      join(repoDir, "config.json"),
+      JSON.stringify({
+        repo: "acme/busy",
+        models: { default: { provider: "x", model: "y" } },
+        scenario: { ports: [] },
+        env: { mode: "host" },
+      })
+    );
+    writeFileSync(join(dir, "tick-busy.lock"), `${process.pid}\n`);
+    try {
+      for (const [route, body] of [
+        ["acceptance/run", {}],
+        ["security/scan", {}],
+        ["scenario/test", { kind: "runtime" }],
+      ] as const) {
+        const r = await fetch(base + `repos/busy/${route}`, {
+          method: "POST",
+          headers: { "x-api-key": "test-key", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        expect(r.status, route).toBe(409);
+        expect(((await r.json()) as any).error, route).toContain("repo lock held");
+      }
+    } finally {
+      rmSync(join(dir, "tick-busy.lock"), { force: true });
+    }
+  });
+
+  test("status carries the merge queue (a queued lap is visible, not a wedge)", async () => {
+    const l = new Ledger(join(dir, "factory.db"));
+    const id = l.mergeQueueEnter("acme/app", 9, 3);
+    l.mergeQueueSet(id, "rebasing", "main moved");
+    l.db.close();
+    const body = (await (await fetch(base + "status", { headers: { "x-api-key": "test-key" } })).json()) as any;
+    const row = body.merge_queue.find((q: any) => q.issue_number === 9);
+    expect(row).toMatchObject({ repo: "acme/app", state: "rebasing", detail: "main moved", lap_id: 3 });
+  });
+
+  test("status keeps every open merge-queue turn even behind 100 terminal rows", async () => {
+    const l = new Ledger(join(dir, "factory.db"));
+    const openId = l.mergeQueueEnter("acme/queue", 1, 1);
+    l.mergeQueueSet(openId, "waiting");
+    for (let i = 0; i < 105; i++) {
+      const id = l.mergeQueueEnter("acme/queue", 100 + i, 2);
+      l.mergeQueueSet(id, "merged");
+    }
+    l.db.close();
+    const body = (await (await fetch(base + "status", { headers: { "x-api-key": "test-key" } })).json()) as any;
+    const queue = body.merge_queue as any[];
+    // the old open turn is not shadowed by the recent-100 window
+    expect(queue.some((q) => q.issue_number === 1 && q.state === "waiting")).toBe(true);
+    // the window still bounds the terminal history: the oldest rows drop out
+    expect(queue.some((q) => q.issue_number === 100)).toBe(false);
+    expect(queue.some((q) => q.issue_number === 204)).toBe(true);
+  });
+
   test("models serves the live provider roster without keys", async () => {
     const r = await fetch(base + "models", { headers: { "x-api-key": "test-key" } });
     expect(r.status).toBe(200);

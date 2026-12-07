@@ -195,7 +195,8 @@ first. Serial mode keeps oldest-first: with one lane, the order does not change 
 ### Merge queue
 
 All lanes of a repo run in one process, so the queue is an in-process FIFO mutex: ready order
-is arrival order. Its state is mirrored to a `merge_queue` table for the dashboard
+is arrival order. Its state is mirrored to a `merge_queue` table read by the dashboard,
+`status` (open turns) and `doctor`
 (`waiting | rebasing | reverifying | merging | merged | bounced`).
 
 After review approves, the lap enters the queue. At the front:

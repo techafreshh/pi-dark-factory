@@ -235,6 +235,18 @@ describe("run (verbs over a mocked API)", () => {
       fetchImpl: async () => new Response(JSON.stringify({ branch: "main", result: { results: [], pass: false } }), { status: 200 }),
     });
     expect(fail).toBe(1);
+    // a non-instabox machine mode has no machine-backed bench: say so instead
+    // of silently running the product on the VPS
+    const boxd: string[] = [];
+    const boxdCode = await run(["scenario", "app", "runtime", "--test"], {
+      out: (s) => boxd.push(String(s)),
+      err: () => {},
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ branch: "main", mode: "boxd", result: { results: [], pass: true } }), { status: 200 }),
+    });
+    expect(boxdCode).toBe(0);
+    expect(boxd.join("")).toContain("(boxd VPS worktree)");
+    expect(boxd.join("")).toContain("note: boxd has no machine-backed bench");
   });
 
   test("config --json must parse before anything is sent", async () => {
@@ -372,6 +384,28 @@ describe("readability (TTY paint)", () => {
     expect(formatDoctor(h, st)).toContain("✔ factoryd: pi-dark-factory v9 — reachable");
     expect(formatDoctor(h, st)).not.toContain("\x1b[");
   });
+
+  test("doctor reports the scheduler mode, slot usage and an open merge queue", () => {
+    const h = {
+      service: "pi-dark-factory",
+      version: "9",
+      web_tools: { extension_on_host: true, key_set: true },
+      shared_base: {},
+      scheduler_minutes: 15,
+      pools: [{ pool: "boxd", cap: 10, used: 2, waiting: 1, parked: 0 }],
+    };
+    const st = {
+      repos: [],
+      merge_queue: [{ repo: "o/app", issue_number: 7, lap_id: 1, state: "waiting", detail: null, entered_at: "", updated_at: "" }],
+    };
+    const s = formatDoctor(h, st);
+    expect(s).toContain("scheduler: daemon, every 15 min");
+    expect(s).toContain("machine slots: boxd 2/10 (+1 waiting)");
+    expect(s).toContain("merge queue: 1 open — o/app#7 waiting");
+    const noDaemon = formatDoctor({ ...h, scheduler_minutes: null, pools: [] }, { repos: [] });
+    expect(noDaemon).toContain("scheduler: daemon scheduler off");
+    expect(noDaemon).toContain("not verifiable from here");
+  });
 });
 
 describe("formatters", () => {
@@ -386,6 +420,33 @@ describe("formatters", () => {
     expect(s).toContain("app (o/app) — chain: unknown (GitHub probe >5s) · in flight: 1");
     expect(s).toContain("#7 o/app [in_progress] attempts=2 PR#9 — boom");
     expect(s).toContain("#11 implement a1 m ok tok=10/5");
+  });
+
+  test("status renders the merge queue, machine slots and per-repo readiness", () => {
+    const s = formatStatus({
+      repos: [
+        {
+          slug: "app",
+          repo: "o/app",
+          chain: 2,
+          in_flight: 0,
+          acceptance: { prd_stored: true, gen: 3, last: { status: "pass", at: "x" }, last_security: { status: "pass", at: "y" } },
+          secrets: { path: "", expected: ["K"], set: [], missing: ["K"] },
+        },
+      ],
+      issues: [],
+      laps: [],
+      stages: [],
+      worktrees: [],
+      merge_queue: [{ repo: "o/app", issue_number: 7, lap_id: 3, state: "rebasing", detail: "main moved", entered_at: "", updated_at: "" }],
+      pools: [{ pool: "boxd", cap: 10, used: 2, waiting: 1, parked: 0 }],
+    });
+    expect(s).toContain("merge queue");
+    expect(s).toContain("o/app #7 rebasing — main moved (lap 3)");
+    expect(s).toContain("machine slots");
+    expect(s).toContain("boxd: 2/10 used · 1 waiting");
+    expect(s).toContain("prd stored · gen 3 · walk pass · security pass");
+    expect(s).toContain("missing secrets: K");
   });
 
   test("models renders thinking support and the roster warning", () => {

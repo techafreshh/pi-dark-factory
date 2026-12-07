@@ -32,3 +32,13 @@ probes and teardown in every mode — the product usually cannot boot without it
 They come from that file, never from the factory's service env, and only for this repo.
 Because probe stdout is receipted into laps.log, a probe must never echo a secret: assert
 on *behavior* (`status:200`, `json:ok=true`), never `body_contains:<the key>`.
+
+## The test bench (`scenario --test`)
+
+`dark-factory scenario SLUG runtime|holdout --test [--branch B]` runs the stored scenario
+without spending a lap. It takes the repo lock (a live tick answers HTTP 409) because it
+shares the source checkout, the reserved ports and, for instabox, the
+`pdf-<slug>-scen-test` machine. Instabox repos test in a throwaway machine; every other
+mode — host, compose and the other machine modes — runs the product in a temporary
+worktree on the VPS. The CLI prints the mode and a `note:` when a machine-mode repo fell
+back to that worktree.

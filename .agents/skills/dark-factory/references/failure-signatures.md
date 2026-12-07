@@ -16,3 +16,13 @@
 | `skipping SLUG: its config.json does not load` | a hand edit broke the file | operator fixes the file; the rest of the fleet keeps running |
 | `skipping SLUG: expected secret X not set` | the config declares a product secret the repo does not have; NO lap ran and no attempt was spent | have the operator upload values (`secrets SLUG --file <local.env>`); the next tick resumes by itself |
 | `machine gate failed (git push …)` | the box couldn't push the branch | `unblock --prune` once; if it recurs, report (token or credentials on the server) |
+| `fleet daily attempt ceiling reached: X/Y` | the fleet-wide implement ceiling (`PDF_FLEET_DAILY_ATTEMPTS`) is spent for today (UTC); every repo stops | operator raises/lifts it in `factoryd.env` and restarts; the per-repo ceiling is `limits.daily_attempts` |
+| `[e2e] …` in a verify failure | the authored browser suite failed — a real gate failure, not an infra skip | it routes into the repair loop; do NOT edit the suite from the agent (it lives server-side) |
+| `acceptance walk: not run — no prd.md stored` | no acceptance contract exists | slice a backlog (`--create` stores it) or `prd SLUG --prd-file F` |
+| `acceptance walk: not run — no runtime scenario configured` | the walk cannot serve the product | write `scenario.runtime` (onboarding Stage 3) |
+| `daily acceptance cap (2) reached` | automatic walks are capped at 2/UTC day | a manual `acceptance SLUG` bypasses the cap (idle repo required) |
+| `security scan … penthera` missing / unparsable report | the scanner failed; the scan fails closed and files nothing | operator installs the toolchain (`host-tools` / `shared-base`); a malformed report is not a product finding |
+| `a tick is live for SLUG (repo lock held)` | a long verb (`bake`, `acceptance`, `security-scan`, `prove-gates`, `scenario --test`) was fired at a busy repo; HTTP 409 | wait for the tick to settle and retry; `status --repo SLUG` shows `in_flight` |
+| `slot wait window (14 min) spent — request parked` | the repo's machine platform is at its cap; no lap ran and no attempt was spent | normal backpressure: the next tick adopts the parked request; `health` shows pools |
+| `host-tools failed` | the VPS browser/scanner install failed (sudo/apt/network/browser download) | operator-run; report the tail |
+| `post-merge regression: REGRESSION on main` | the factory re-probed merged main after a merge and filed a deduped issue | report-only; the chain continues. Treat the issue as a product bug |

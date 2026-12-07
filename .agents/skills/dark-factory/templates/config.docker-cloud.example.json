@@ -13,7 +13,19 @@
   "attempts": 3,
   "limits": { "daily_attempts": 10 },
   "trusted_authors": [],
+  "secrets": [],
+  "skip_labels": [],
   "discoveries": { "auto_file": true },
+  "ui": { "enabled": true },
+  "pi": { "web": { "search": true, "fetch": true } },
+  "scheduling": { "priority": "normal", "parallel": false, "max_lanes": 3, "spill_over": false },
+  "acceptance": {
+    "e2e": false,
+    "prd_check": false,
+    "security": false,
+    "security_public": true,
+    "severity_floor": "medium"
+  },
   "env": {
     "mode": "docker-cloud",
     "docker_cloud": { "snapshot": "shared-base", "ttl_minutes": 120 }

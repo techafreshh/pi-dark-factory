@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
 import { opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
-import { repoLockHeld } from "./lock";
+import { repoLockHeld, RepoBusyError } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
 import { poolStatus } from "./allocator";
 import { Ledger } from "./ledger";
@@ -407,6 +407,10 @@ export function startFactoryd(opts: FactorydOpts) {
         return fail(404, `no route ${req.method} ${path}`);
       } catch (e: any) {
         const msg = e.message ?? String(e);
+        // a long verb refused because a live tick holds the repo lock is a
+        // CONFLICT (409), not a server fault — the agent should wait for the
+        // tick to settle, never report "HTTP 500" as a factory problem
+        if (e instanceof RepoBusyError) return fail(409, msg);
         // an unknown-slug read/write is a 404, not a 500 — "config show"
         // once answered "HTTP 500: repo show is not onboarded" and read as
         // a server fault (tic-tac-toe postmortem 2026-10-25, P1-15c)

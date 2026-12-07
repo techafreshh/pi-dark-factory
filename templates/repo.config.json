@@ -47,6 +47,12 @@
   ],
   "trusted_authors": [],
   "secrets": [],
+  "discoveries": {
+    "auto_file": true
+  },
+  "ui": {
+    "enabled": true
+  },
   "limits": {
     "daily_attempts": 60
   },
