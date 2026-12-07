@@ -5,17 +5,17 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | verb | effect |
 |---|---|
 | `setup URL KEY` / `where` | store / show the connection |
-| `health` / `doctor [--format json]` | open liveness / auth + readiness sweep |
+| `health` / `doctor [--format json]` | open liveness / auth + readiness sweep. `health` is raw JSON: scheduler mode (`scheduler_minutes`), machine-slot `pools`, base aliases, web-tools and docker-cloud readiness. `doctor` prints the scheduler mode, slot usage and any open merge-queue turns |
 | `models [--format json]` | live provider roster |
-| `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth |
+| `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth. The human view also shows per-repo readiness, the open merge queue and slot usage; `--format json` additionally carries the full `merge_queue` history, `acceptance`, `secrets`, `pools` and open `slots` |
 | `logs [--repo SLUG] [--tail N] [--format json]` | receipts (default 200 lines) |
 | `session SLUG [--follow] [--think] [--issue N]` | rendered agent session; follow reconnects every 5 s, server caps a stream at 4 h |
 | `onboard OWNER/NAME` | **writes** config + scenario templates + ports; `env.mode` lands as `host` |
-| `config SLUG [--json PATCH]` | read effective config / **write** a deep-merge patch |
-| `scenario SLUG runtime\|holdout --file F [--lint] \| --dump \| --test [--branch B]` | **write** / validate / print / run without a lap |
-| `prove-gates SLUG` | plant every probe on a 200-stub; exit 1 if gates are dead |
+| `config SLUG [--json PATCH]` | read effective config / **write** a deep-merge patch. Switching to a machine mode warns when `shared-base` has no snapshot for it — `base ensure --platform P` fixes that |
+| `scenario SLUG runtime\|holdout --file F [--lint] \| --dump \| --test [--branch B]` | **write** / validate / print / run without a lap. `--test` needs the repo idle; `instabox` uses a throwaway machine, every other mode runs the product in a temp worktree **on the VPS** |
+| `prove-gates SLUG` | plant every probe on a 200-stub; exit 1 if gates are dead. Needs the repo idle (repo lock) |
 | `discoveries SLUG [--file yes]` | list harvested findings / **file** issues |
-| `backlog SLUG --prd-file F [--max N] [--create]` | **spends tokens** to slice; `--create` files issues |
+| `backlog SLUG --prd-file F [--max N] [--create]` | **spends tokens** to slice; `--create` files issues and stores the PRD as the acceptance contract (bumps the generation) |
 | `tick SLUG` | **spends tokens**: start a lap now |
 | `pause SLUG` / `unpause SLUG` | stop / resume a repo's ticks |
 | `unblock SLUG N [--prune] [--force]` | drop the ledger row (± close PR, delete branch) |
@@ -23,19 +23,31 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `prd SLUG --prd-file F` | **writes** the stored PRD the acceptance walks judge (no slicing; bumps the generation) |
 | `secrets SLUG` | names the config declares + which are set/missing — **never values** |
 | `secrets SLUG --file F` | **writes**: replace the repo's `secrets.env` from a LOCAL env-file (`KEY=VALUE` lines); the response counts names only |
-| `acceptance SLUG [--status]` | **spends tokens**: run the drain-time PRD walk now (files `[prd-gap]` issues); `--status` reads the verdicts |
-| `security-scan SLUG` | penthera scan of merged main; findings above the floor **file** `[security]` issues |
-| `host-tools` | install/verify the host browser + scanner toolchain (once per VPS) |
+| `acceptance SLUG [--status]` | **spends tokens**: run the drain-time PRD walk now (files `[prd-gap]` issues); exit 1 when the walk fails. Needs the repo idle and a stored PRD + runtime scenario. `--status` reads the verdicts without running |
+| `security-scan SLUG` | penthera scan of merged main; findings at/above the floor **file** `[security]` issues and exit 1. Needs the repo idle and penthera installed (`host-tools` / `shared-base`) |
+| `host-tools` | install/verify the host browser + scanner toolchain (once per VPS; passwordless sudo needed — otherwise operator-run) |
 | `base list` | shared base aliases → per-platform snapshots + live bake jobs |
 | `base bake --platform P --name N [--seed V] [--seed-kind K] [--alias A] [--wait]` | **spends cloud time**: start a server-side dev-base bake; `--wait` polls |
 | `base ensure --platform P [--alias A] [--name N] [--yes] [--wait]` | no-op when the alias (default `shared-base`) already maps P; otherwise explains and **only bakes with `--yes`** |
-| `bake SLUG [--wait]` | **spends cloud time**: server-side per-repo golden-snapshot bake |
+| `bake SLUG [--from BASE] [--name SNAPSHOT] [--wait]` | **spends cloud time**: server-side per-repo golden-snapshot bake. Needs the repo idle (repo lock); a `shared-base`/alias boot saves `<slug>-base` and switches the config, a literal enriches it in place |
 
 CLI quirks (v0.1.5):
 - **`-f` does not follow.** Use `--follow`.
 - **`--file` takes a value.** On `discoveries`, write `--file yes`.
 - **Warnings and graph problems aren't printed.** `config --json` hides
   roster warnings, and `backlog` hides `graph_problems`.
+- **Long verbs need an idle repo.** `bake`, `acceptance`, `security-scan`,
+  `prove-gates` and `scenario --test` take the repo lock; while a tick is
+  live they answer `a tick is live for SLUG (repo lock held)` as **HTTP 409**
+  (a conflict, not a server fault). `status --repo SLUG` shows `in_flight`;
+  wait or run them after the tick settles.
+- **`status` JSON is the deep view.** The human view shows the open merge
+  queue, slot usage and per-repo readiness; `status --format json` adds the
+  full `merge_queue` history and every open slot request (or use
+  `acceptance SLUG --status` / `secrets SLUG`).
+- **One bake at a time.** `base bake` serializes per platform and `bake` per
+  repo (pidfile); a second answers 409 / `a bake is already live` — `base
+  list` shows the running job.
 
 ## Per-repo secrets
 

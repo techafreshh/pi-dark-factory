@@ -31,10 +31,19 @@ server-side is handed to the operator as an exact command.
 
 ## Rules
 
+- **Onboarding is an interview.** Walk every Stage 2 decision as its own
+  question — models, mode, CI gate, attempts, spend ceiling, trusted authors,
+  secrets, scheduling, discoveries, UI, web grounding and each `acceptance`
+  capability (e2e, PRD walk, security). Never leave a capability at a default
+  the user has not seen ([references/onboarding.md](references/onboarding.md)).
 - **Get a yes before anything that spends tokens or writes:** `tick`, `backlog`
   (the preview runs the LLM slicer too), `backlog --create`, `onboard`,
   `config --json`, scenario writes, `secrets --file`, `discoveries --file`,
   `unblock --prune`. Show the exact payload or file first.
+- **Repo-idle verbs.** `bake`, `acceptance`, `security-scan`, `prove-gates`
+  and `scenario --test` take the repo lock; while a tick is live they answer
+  HTTP 409 (a conflict, not a server fault). Check `status --repo SLUG`
+  (`in_flight`) and retry when it is idle.
 - **Confirm results on GitHub.** A `merged` row is real once `gh pr view`
   shows the PR merged and the issue closed.
 - **Never echo a secret.** The API key lives in `~/.dark-factory/config.json`
@@ -70,9 +79,14 @@ dark-factory doctor
   `DARK_FACTORY_API_KEY` env vars, which beat the config file. `where` shows
   the active connection with the key masked (`where` and `session` ignore the
   flags).
-- **`doctor` reports:** the daemon version; web-tools readiness; which
-  per-platform snapshot each base alias (`shared-base`, …) maps to, and its
-  contents; onboarded repos.
+- **Cleartext.** `setup` warns when an `http://` URL is not loopback — the key
+  would travel in cleartext. Use `https://` except on a trusted local network.
+- **`doctor` reports:** the daemon version; web-tools readiness; the laptop
+  key; docker-cloud credential readiness; the scheduler mode; machine-slot
+  usage; any open merge-queue turns; which per-platform snapshot each base
+  alias (`shared-base`, …) maps to, and its contents; onboarded repos.
+  `health` is the raw readiness JSON: scheduler mode (`scheduler_minutes`),
+  machine-slot pools, base aliases.
 - **Errors.** A 401 means a wrong key. A connection error that is not a 401
   means the daemon or the edge proxy is down: hand it to the operator.
 
@@ -81,9 +95,11 @@ behind SSO, so agents use the CLI.
 
 ## How the factory works
 
-- **Scheduling.** Every 15 minutes the daemon starts one tick process per
-  onboarded repo, unless that repo's previous tick still runs. A per-repo
-  pidfile arbitrates, so a manual `tick` can never double-run a lap.
+- **Scheduling.** Every 15 minutes a scheduler starts ticks: the daemon's
+  per-repo scheduler when `PDF_SCHEDULER_MINUTES` is set, otherwise the
+  systemd timer's fleet tick. A repo whose previous tick still runs is
+  skipped; a per-repo pidfile arbitrates, so a manual `tick` can never
+  double-run a lap. `health` says which mode is live (`scheduler_minutes`).
 - **Chain.** A tick works one issue at a time and chains to the next claimable
   one after each lap. It stops after 6 laps or 12 minutes, whichever comes
   first; the in-flight lap always finishes, and the next tick continues.
@@ -112,8 +128,13 @@ behind SSO, so agents use the CLI.
   UTC day, and a stagnation breaker when the same failure repeats. When a fuse
   trips, the factory posts a FAILURE SUMMARY comment on the issue. Any `config`
   or `scenario` write resets both fuses for that repo (the "inputs epoch").
+- **Spend ceilings.** `limits.daily_attempts` caps implement runs per repo
+  per UTC day; `PDF_FLEET_DAILY_ATTEMPTS` (operator env, default off) caps
+  them across the fleet. Reaching either stops the chain until the next UTC
+  day (or the operator lifts it); the in-flight lap always finishes.
 
-Lap outcomes, the daily ceiling and the connection-blip cooldown are in
+Lap outcomes, the daily and fleet ceilings, machine-slot waits and the
+connection-blip cooldown are in
 [references/operations.md](references/operations.md).
 
 ## Choosing `env.mode`

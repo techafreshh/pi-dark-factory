@@ -125,4 +125,68 @@ describe("repo operator skills (.agents/skills — the installer reads these)", 
       expect(desc, `[${dir}] description`).toBe(true);
     }
   });
+
+  test("onboarding interviews every config decision — acceptance and ui included", () => {
+    // the live complaint (2026-12-07): onboarding asked models/scenarios and
+    // silently left e2e / prd_check / security / ui at their defaults. The
+    // interview table is the contract; keep every decision named.
+    const base = join(import.meta.dir, "..", ".agents", "skills", "dark-factory");
+    const onboarding = readFileSync(join(base, "references", "onboarding.md"), "utf8");
+    for (const key of [
+      "one question at a time",
+      "acceptance.e2e",
+      "acceptance.prd_check",
+      "acceptance.security",
+      "acceptance.security_public",
+      "ui.enabled",
+      "discoveries.auto_file",
+      "pi.web.search",
+      "scheduling",
+      "trusted_authors",
+      "secrets",
+    ])
+      expect(onboarding).toContain(key);
+    // the per-mode env table is the anti-trap: boxd's loader default is an old
+    // literal, and daytona/e2b default to an empty snapshot — a hand-written
+    // config that only flips env.mode silently loses the dev base
+    expect(onboarding).toContain("Per-mode `env` blocks");
+    for (const snippet of [
+      '"boxd":{"snapshot":"shared-base"}',
+      '"daytona":{"snapshot":"shared-base"}',
+      '"e2b":{"snapshot":"shared-base"}',
+      '"docker_cloud":{"snapshot":"shared-base","ttl_minutes":120}',
+    ])
+      expect(onboarding).toContain(snippet);
+    // both shipped starting points must surface the decisions, not just the
+    // loader defaults (the agent starts from these templates)
+    for (const file of ["config.example.json", "config.docker-cloud.example.json"]) {
+      const tpl = JSON.parse(readFileSync(join(base, "templates", file), "utf8"));
+      for (const key of ["acceptance", "ui", "discoveries", "scheduling", "secrets"]) expect(tpl[key], `${file} ${key}`).toBeDefined();
+    }
+  });
+
+  test("operations docs carry the stops an operator must recognize", () => {
+    // these are engine behaviors the agent otherwise misreads as a wedge:
+    // a fleet-wide ceiling, the repo-idle lock on long verbs, security
+    // findings that re-file without wontfix, acceptance's caps, slot parking,
+    // and the post-merge regression issue.
+    const base = join(import.meta.dir, "..", ".agents", "skills", "dark-factory");
+    const ops = readFileSync(join(base, "references", "operations.md"), "utf8");
+    for (const s of [
+      "fleet daily attempt ceiling",
+      "wontfix",
+      "acceptance SLUG --status",
+      "PDF_SLOT_WAIT_MS",
+      "post-merge regression",
+      "merge queue",
+      "[e2e]",
+      "daily acceptance cap",
+    ])
+      expect(ops).toContain(s);
+    const cli = readFileSync(join(base, "references", "cli.md"), "utf8");
+    for (const s of ["--from BASE", "Long verbs need an idle repo", "status --format json", "merge_queue", "scenario --test", "security-scan"])
+      expect(cli).toContain(s);
+    const server = readFileSync(join(base, "references", "server-side.md"), "utf8");
+    for (const s of ["origin_url", "PDF_FLEET_DAILY_ATTEMPTS", "host-tools"]) expect(server).toContain(s);
+  });
 });

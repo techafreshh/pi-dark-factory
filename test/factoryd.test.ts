@@ -101,6 +101,48 @@ describe("factoryd (remote-control API)", () => {
     expect(body.skipped).toContain("already live");
   });
 
+  test("idle-required verbs answer 409, not 500, while the repo's tick lock is held", async () => {
+    const repoDir = join(dir, "repos", "busy");
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(
+      join(repoDir, "config.json"),
+      JSON.stringify({
+        repo: "acme/busy",
+        models: { default: { provider: "x", model: "y" } },
+        scenario: { ports: [] },
+        env: { mode: "host" },
+      })
+    );
+    writeFileSync(join(dir, "tick-busy.lock"), `${process.pid}\n`);
+    try {
+      for (const [route, body] of [
+        ["acceptance/run", {}],
+        ["security/scan", {}],
+        ["scenario/test", { kind: "runtime" }],
+      ] as const) {
+        const r = await fetch(base + `repos/busy/${route}`, {
+          method: "POST",
+          headers: { "x-api-key": "test-key", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        expect(r.status, route).toBe(409);
+        expect(((await r.json()) as any).error, route).toContain("repo lock held");
+      }
+    } finally {
+      rmSync(join(dir, "tick-busy.lock"), { force: true });
+    }
+  });
+
+  test("status carries the merge queue (a queued lap is visible, not a wedge)", async () => {
+    const l = new Ledger(join(dir, "factory.db"));
+    const id = l.mergeQueueEnter("acme/app", 9, 3);
+    l.mergeQueueSet(id, "rebasing", "main moved");
+    l.db.close();
+    const body = (await (await fetch(base + "status", { headers: { "x-api-key": "test-key" } })).json()) as any;
+    const row = body.merge_queue.find((q: any) => q.issue_number === 9);
+    expect(row).toMatchObject({ repo: "acme/app", state: "rebasing", detail: "main moved", lap_id: 3 });
+  });
+
   test("models serves the live provider roster without keys", async () => {
     const r = await fetch(base + "models", { headers: { "x-api-key": "test-key" } });
     expect(r.status).toBe(200);

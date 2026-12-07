@@ -14,7 +14,18 @@
   "limits": { "daily_attempts": 60 },
   "trusted_authors": [],
   "secrets": [],
+  "skip_labels": [],
   "discoveries": { "auto_file": true },
+  "ui": { "enabled": true },
+  "pi": { "web": { "search": true, "fetch": true } },
+  "scheduling": { "priority": "normal", "parallel": false, "max_lanes": 3, "spill_over": false },
+  "acceptance": {
+    "e2e": false,
+    "prd_check": false,
+    "security": false,
+    "security_public": true,
+    "severity_floor": "medium"
+  },
   "env": {
     "mode": "instabox",
     "instabox": { "snapshot": "shared-base" }

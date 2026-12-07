@@ -203,6 +203,15 @@ describe("opsModels + roster validation (live model discovery — no hardcoded r
       const good = await opsSetConfig(state, "demo", { models: { review: { provider: "meta", model: "muse-1", thinking: "high", fallback: ["meta/muse-1:xhigh", "river/glm-flash:high"] } } });
       expect(good.warnings).toEqual([]);
     }));
+
+  test("a config patch flips the ui router (an onboarding decision) and rejects a non-boolean", async () => {
+    seedConfig();
+    const r = await opsSetConfig(state, "demo", { ui: { enabled: false } });
+    expect(r.config.ui.enabled).toBe(false);
+    expect(opsGetConfig(state, "demo").config.ui?.enabled).toBe(false);
+    await expect(opsSetConfig(state, "demo", { ui: { enabled: "no" } })).rejects.toThrow(/ui\.enabled must be true or false/);
+    await expect(opsSetConfig(state, "demo", { ui: true })).rejects.toThrow(/ui must be an object/);
+  });
 });
 
 describe("opsGetConfig (the read verb)", () => {
@@ -565,6 +574,7 @@ describe("opsScenarioTest (host mode — the verifier's own test bench)", () => 
     writeScenario("body_contains:hello");
     const green = await opsScenarioTest(st, "demo", "runtime");
     expect(green.branch).toBe("main");
+    expect(green.mode).toBe("host");
     expect(green.result.pass).toBe(true);
     expect(green.result.results[0].pass).toBe(true);
 
@@ -576,6 +586,16 @@ describe("opsScenarioTest (host mode — the verifier's own test bench)", () => 
     expect(red.result.results[0].pass).toBe(false);
     expect(red.result.results[0].detail).toBeTruthy();
   }, 60000);
+
+  test("takes the repo lock — a live tick refuses the bench (no port/worktree collision)", async () => {
+    const { acquireRepoLock, releaseRepoLock } = await import("../src/lock");
+    expect(acquireRepoLock(st, "demo")).toBe(true);
+    try {
+      await expect(opsScenarioTest(st, "demo", "runtime")).rejects.toThrow(/repo lock held/);
+    } finally {
+      releaseRepoLock(st, "demo");
+    }
+  });
 });
 
 describe("beginTick (per-repo locks + honest refusals)", () => {

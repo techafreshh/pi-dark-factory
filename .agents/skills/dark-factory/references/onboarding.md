@@ -52,9 +52,12 @@ dark-factory config SLUG            # read back the effective config and check i
 
 - **Allowed top-level keys:** `models`, `env`, `timeouts`, `merge`,
   `default_branch`, `attempts`, `skip_labels`, `trusted_authors`, `secrets`,
-  `pi`, `discoveries`, `limits`, `scheduling`, `acceptance`. Anything else is
-  rejected, including `_readme`, `repo`, `scenario` and `ui`. `ui.enabled:false`
-  is a server-side edit.
+  `pi`, `discoveries`, `limits`, `scheduling`, `acceptance`, `ui`. Anything
+  else is rejected, including `_readme`, `repo` and `scenario`.
+- **`origin_url` is outside the remote allowlist.** A private repo whose
+  clone needs a token (or a test fixture) is a server-side edit of
+  `state/repos/<slug>/config.json`; the factory's gh account must also have
+  repo access for issues and PRs.
 - **Models are objects:** `{"provider", "model", "thinking", "fallback": []}`.
   - `model` is the bare id; the level goes in `thinking`.
   - `fallback` entries are `"provider/model[:thinking]"` strings, the only
@@ -71,7 +74,41 @@ dark-factory config SLUG            # read back the effective config and check i
     the revive fuses. Read with `config SLUG` instead.
 - Every successful write resets the revive fuses (the inputs epoch).
 
-### Decisions to walk with the user
+### Ask every decision — one question at a time
+
+Onboarding is an interview, not a form. Ask the questions below **one at a
+time**, in this order, and wait for an answer before moving on. A recommended
+default is still a question ("E2E gate: I recommend on — yes?"), never an
+assumption: the user is choosing the repo's autonomy, spend and acceptance
+bar. If they say "you choose", name the recommendation you are taking and why.
+Questions 12–15 are capabilities this flow must never silently leave at a
+default.
+
+| # | ask the user | config key | default / recommendation |
+|---|---|---|---|
+| 1 | Model per stage (plan / implement / review, fallbacks)? | `models.*` | strong implement + review, cheaper plan; ids from `dark-factory models` |
+| 2 | Where do laps run? | `env.mode` | a machine mode when a platform key exists; `host` only for a single-tenant repo |
+| 3 | Which CI checks gate a merge? | `merge.required_checks` | `["*"]` (every reported check; fail-closed when workflows exist); `[]` disables |
+| 4 | How many attempts before an issue blocks? | `attempts` | `3` |
+| 5 | Daily implement-attempt ceiling? | `limits.daily_attempts` | `60`; docker-cloud `10`; `0` = none |
+| 6 | Who besides the owner and the factory account may file work? | `trusted_authors` | `[]` |
+| 7 | Which product credentials does it need (NAMES only)? | `secrets` | `[]`; the operator uploads the values |
+| 8 | Scheduling: priority, parallel lanes, spill-over? | `scheduling.*` | `normal`, `parallel:false`, `max_lanes:3`, `spill_over:false`; machine modes only |
+| 9 | Auto-file reviewer discoveries as issues? | `discoveries.auto_file` | `true` |
+| 10 | Should lap agents use the UI component-library router? | `ui.enabled` | `true`; `false` for a backend-only / CLI / no-frontend repo |
+| 11 | Web grounding for the lap agents? | `pi.web.search` / `pi.web.fetch` | `true` / `true` |
+| 12 | E2E browser suite as a verify gate? | `acceptance.e2e` | on for a product with a UI; off for an API/CLI |
+| 13 | Drain-time PRD acceptance walk? | `acceptance.prd_check` | on when a PRD exists (the backlog stores it) |
+| 14 | Penthera security scan of merged main? | `acceptance.security` | on |
+| 15 | If security is on: publish findings on a public repo? severity floor? | `acceptance.security_public` / `severity_floor` | `true` / `medium` |
+| 16 | Any labels that mean "do not touch"? | `skip_labels` | `[]` |
+| 17 | Merge method / delete the branch after merge? | `merge.method` / `merge.delete_branch` | `squash` / `true` |
+
+Skip question 8 only when `env.mode` is `host` or `compose` (`scheduling` is
+rejected for those modes) — say so instead of asking. Apply every answer in
+one patch, then read the effective config back.
+
+### Details behind the questions
 
 - **Models.** A strong model for implement and review, a cheaper one or a
   lower thinking level for plan.
@@ -99,12 +136,42 @@ dark-factory config SLUG            # read back the effective config and check i
     permission; use `"snapshot": "shared-base"`. No host KVM and it works in
     the Compose stack too. Because each lap is a metered sandbox-hour, leave
     `limits.daily_attempts` at the mode's default 10 (or lower) and use the
-    `ttl_minutes` delete-on-timeout bound; the account network policy is
-    separate from local policy).
+    `ttl_minutes` delete-on-timeout bound (default 120, max 1440); the account
+    network policy is separate from local policy).
   - `compose` (stages run as root in the repo's own `docker-compose.yml`
     worker; until one exists, `env.image` must carry the toolchain, e.g.
-    `node:22`).
+    `node:22`). Ask for the compose file path, the service name and the
+    fallback image; write `env.compose_file`, `env.service` and `env.image`.
   - `host` (no isolation; avoid for repos with outside contributors).
+  Switching to a machine mode prints a warning when `shared-base` has no
+  snapshot for it; `base ensure --platform <p> --yes --wait` bakes it
+  (operator, spends cloud time).
+
+#### Per-mode `env` blocks
+
+Every mode shares the same config; only `env.mode` and its platform block
+differ. On an already-onboarded repo every machine block is present (onboard
+writes `shared-base` for instabox/boxd/daytona/e2b/docker-cloud), so a switch
+is just `{"env":{"mode":"<mode>"}}`. When hand-writing from
+`templates/config.example.json`, copy the block too — the loader's defaults
+are not the fleet's dev base.
+
+| mode | `env` block |
+|---|---|
+| `host` | `{"mode":"host"}` |
+| `compose` | `{"mode":"compose","compose_file":"docker-compose.yml","service":"worker","image":"node:22"}` |
+| `instabox` | `{"mode":"instabox","instabox":{"snapshot":"shared-base"}}` |
+| `boxd` | `{"mode":"boxd","boxd":{"snapshot":"shared-base"}}` — the loader default is the old literal `factory-base-boxd-r1` (no node/Chrome) |
+| `daytona` | `{"mode":"daytona","daytona":{"snapshot":"shared-base"}}` — the loader default snapshot is empty |
+| `e2b` | `{"mode":"e2b","e2b":{"snapshot":"shared-base"}}` — the loader default snapshot is empty |
+| `instavm` | `{"mode":"instavm","instavm":{"repo_dir":"/app/repo","snapshot":"<slug>-base"}}` — no shared base; a per-repo bake writes it |
+| `docker-cloud` | `{"mode":"docker-cloud","docker_cloud":{"snapshot":"shared-base","ttl_minutes":120}}` + `{"limits":{"daily_attempts":10}}` — metered sandbox-hours |
+
+- **`merge.required_checks`.** `["*"]` is the onboard default and is
+  fail-closed for a repo with active workflows: a PR that reports no check
+  within `merge.ci_grace_seconds` (600) fails instead of merging. Ask for
+  explicit check names if the repo has a known required set; `[]` turns the
+  gate off.
 - **`trusted_authors`.** Anyone besides the owner who may file work. Issue
   text becomes agent prompt, so keep it short.
 - **`secrets` — which product credentials does THIS product need?** Ask for the
@@ -114,6 +181,10 @@ dark-factory config SLUG            # read back the effective config and check i
   declared name that is unset makes ticks skip the repo (no spend) until the
   upload lands; `secrets SLUG` lists declared/set/missing. Details:
   [cli.md](cli.md#per-repo-secrets).
+- **`env.pass_env` — non-secret host variables.** The default list carries the
+  model keys, `GITHUB_TOKEN` and `TINYFISH_API_KEY`. Add a name only when the
+  product needs a non-secret variable from the factory host; product
+  credentials belong in `secrets`, never here.
 - **`limits.daily_attempts`.** The cost ceiling; 0 means none. In parallel
   mode every lane shares it, so a wide repo reaches it sooner.
 - **`scheduling`** (docs/parallel-mode.md). Machine modes only.
@@ -134,7 +205,40 @@ dark-factory config SLUG            # read back the effective config and check i
     differs.
 - **`discoveries.auto_file`.** On by default: reviewer findings become
   `[discovery]` issues. Set false for a quiet repo.
-- **`pi.web.search` / `pi.web.fetch`.** Web tools for the agent, on by default.
+- **`ui.enabled`.** On by default: the `pi-skills/ui` router teaches lap
+  agents the fleet's component libraries. Ask whether the product has a UI
+  the agents should build that way. `false` tells every stage to ignore the
+  router and build frontend from scratch with the repo's own stack — never
+  installing component libraries or registry blocks. It changes prompts only;
+  no other behavior.
+- **`pi.web.search` / `pi.web.fetch`.** Web grounding for the agent, on by
+  default (TinyFish). Turn off for an air-gapped repo or one whose builds must
+  never reach the network.
+- **`acceptance` — PRD-delivery acceptance** (docs/acceptance.md). Ask each
+  capability as its own yes/no; they are independent and default **off** in
+  the loader, so an answer of "on" must be written explicitly.
+  - `e2e`: the verify-stage browser gate. Runs the authored suite in
+    `state/repos/<slug>/e2e/` in the lap's product-up window and blocks the
+    merge on a real test failure. The suite is authored by the acceptance
+    agent during the first drain-time walk; the gate skips until one exists.
+    Recommend on for a product with a UI, off for an API/CLI.
+  - `prd_check`: when the backlog drains, walk the stored PRD
+    (`state/repos/<slug>/prd.md`, written by `backlog`) against the live
+    product with agent-browser and file `[prd-gap]` issues. Recommend on
+    whenever a PRD was sliced.
+  - `security`: penthera scans merged main after every merge (static,
+    host-side) and files `[security]` issues at or above `severity_floor`.
+    Recommend on.
+  - `security_public` (default true): file and show findings on a public repo
+    too. Ask the user before enabling security on a public repo; a sensitive
+    tracker opts out with `false` (the scan still runs and receipts).
+  - `severity_floor` (default `medium`): findings below it stay receipt-only.
+  - `e2e_minutes` / `prd_minutes` (10 / 25): wall-clock caps, tune only if
+    the product is slow.
+  - **Toolchain prerequisite:** e2e and prd_check need Chromium. Host/compose
+    repos install it with `foreman host-tools`; machine repos on `shared-base`
+    already carry it; a per-repo snapshot needs a re-`foreman bake <slug>`
+    with acceptance on. Say this before the user answers yes.
 - **`attempts`, `timeouts.stage_minutes`** (60), **`timeouts.readiness_seconds`**
   (120).
 
@@ -146,6 +250,9 @@ each alias resolves to per platform. `shared-base` is the operator's shared dev
 base: node, python3, go, git, gh, bun, pi, Chromium + the e2e toolchain and
 penthera, baked once per platform with `foreman base bake` (instabox, boxd,
 daytona, e2b, docker-cloud). A repo on `shared-base` needs **no bake**.
+Ask whether the repo's dependencies fit `shared-base`; if not, plan a
+per-repo `foreman bake SLUG` before the first lap. The bake layers on the
+configured alias, saves `<slug>-base` and switches the repo's config to it.
 - **Small extras:** install them in the scenario `setup` or the repo's own
   scripts.
 - **A repo with its own deps:** `foreman bake SLUG` builds a literal
@@ -209,9 +316,11 @@ To check status and body in one probe, use `curl -s -w '\n%{http_code}'`.
 - **`--lint`** catches syntax mistakes.
 - **`--test`** catches probes that assert something the product doesn't do,
   in minutes and for free. Use it before the first lap and after every fix.
+  It needs the repo idle (repo lock; HTTP 409 while a tick is live).
   - instabox repos test in a throwaway machine.
   - host, compose **and boxd/daytona/e2b/instavm/docker-cloud** repos test in
-    a worktree on the VPS, so the product's code runs there.
+    a worktree on the VPS, so the product's code runs there. The CLI prints a
+    `note:` when a machine-mode repo fell back to that VPS worktree.
 - **`prove-gates`** exits 1 if no probe fails against the stub. Weak probes
   are listed in `survived[]` even when the verdict is `healthy`. It needs the
   repo idle.
@@ -228,6 +337,11 @@ dark-factory backlog SLUG --prd-file PRD.md --max 40 --create  # creates issues 
 
 - **Show the preview first.** Show titles and dependencies before
   `--create`; the first issue must be a walking skeleton.
+- **`--create` stores the PRD** as `state/repos/<slug>/prd.md` and bumps the
+  acceptance generation — that file is the contract the drain-time
+  `prd_check` walk judges. Replacing it without re-slicing is
+  `prd SLUG --prd-file F`; a new backlog is a new contract, so a stale PASS
+  never carries over.
 - **Re-running is safe.** Titles dedupe against existing issues.
 - **The dependency graph is validated.** `--create` refuses self, forward or
   out-of-range references; re-slice when it does. (The preview's

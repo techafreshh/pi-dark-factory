@@ -161,6 +161,27 @@ export function formatStatus(body, P = NO_PAINT) {
             : P.cyan(String(r.chain));
       const flight = r.in_flight > 0 ? P.yellow(`in flight: ${r.in_flight}`) : `in flight: 0`;
       L.push(`${P.bold(r.slug)} ${P.gray(`(${r.repo})`)} — chain: ${chainS} · ${flight}`);
+      const acc = r.acceptance;
+      if (acc) {
+        const bits = [`prd ${acc.prd_stored ? "stored" : "none"}`, `gen ${acc.gen}`];
+        if (acc.last) bits.push(`walk ${acc.last.status}`);
+        if (acc.last_security) bits.push(`security ${acc.last_security.status}`);
+        L.push(`  ${P.gray(bits.join(" · "))}`);
+      }
+      if (r.secrets?.missing?.length) L.push(`  ${P.yellow(`missing secrets: ${r.secrets.missing.join(", ")}`)}`);
+    }
+  }
+  const mq = (body.merge_queue ?? []).filter((q) => !["merged", "bounced"].includes(q.state));
+  if (mq.length) {
+    L.push(section(P, "merge queue"));
+    for (const q of mq) L.push(`  ${q.repo} #${q.issue_number} ${q.state}${q.detail ? ` — ${q.detail}` : ""} (lap ${q.lap_id})`);
+  }
+  const pools = (body.pools ?? []).filter((p) => p.cap > 0);
+  if (pools.length) {
+    L.push(section(P, "machine slots"));
+    for (const p of pools) {
+      const extra = [p.waiting ? `${p.waiting} waiting` : "", p.parked ? `${p.parked} parked` : ""].filter(Boolean).join(" · ");
+      L.push(`  ${p.pool}: ${p.used}/${p.cap} used${extra ? ` · ${extra}` : ""}`);
     }
   }
   L.push(section(P, "ledger"));
@@ -205,6 +226,22 @@ export function formatDoctor(health, status, P = NO_PAINT) {
   if (dc && dc.configured === true) L.push(`${P.green("✔")} docker-cloud: DOCKER_ID + DOCKER_PAT configured`);
   else if (dc && dc.configured === false)
     L.push(`${P.yellow("⚠")} docker-cloud: ${!dc.id_set ? "DOCKER_ID" : "DOCKER_PAT"} unset in factoryd.env — docker-cloud repos cannot create sandboxes`);
+  const sched = health.scheduler_minutes;
+  L.push(
+    sched
+      ? `${P.green("✔")} scheduler: daemon, every ${sched} min`
+      : `${P.green("✔")} scheduler: systemd timer (pi-factory.timer)`
+  );
+  const pools = health.pools ?? [];
+  if (pools.length) {
+    const line = pools
+      .map((p) => `${p.pool} ${p.used}/${p.cap}${p.waiting ? ` (+${p.waiting} waiting)` : ""}${p.parked ? ` (+${p.parked} parked)` : ""}`)
+      .join(" · ");
+    L.push(`${P.green("✔")} machine slots: ${line}`);
+  }
+  const mq = (status.merge_queue ?? []).filter((q) => !["merged", "bounced"].includes(q.state));
+  if (mq.length)
+    L.push(`${P.yellow("⚠")} merge queue: ${mq.length} open — ${mq.map((q) => `${q.repo}#${q.issue_number} ${q.state}`).join(", ")}`);
   const sb = health.shared_base ?? {};
   const bases = health.bases ?? (sb.snapshot ? { "shared-base": sb } : {});
   if (Object.keys(bases).length) {
@@ -495,8 +532,10 @@ async function cmdScenario(a, ctx) {
     if (a.branch) body.branch = a.branch;
     const resp = (await ctx.api("POST", `/repos/${enc}/scenario/test`, body, { timeout: TIMEOUT_SLOW })).body;
     const r = resp.result ?? {};
-    const where = resp.machine ? `machine ${resp.machine}` : "host worktree";
+    const where = resp.machine ? `machine ${resp.machine}` : `${resp.mode ?? "host"} VPS worktree`;
     ctx.out(`scenario ${kind} TEST vs ${resp.branch} (${where})`);
+    if (!resp.machine && ["boxd", "daytona", "e2b", "instavm", "docker-cloud"].includes(resp.mode))
+      ctx.out(`  note: ${resp.mode} has no machine-backed bench — the product ran on the factory host's VPS worktree`);
     if (r.error) ctx.out(`  SCENARIO ERROR: ${r.error}`);
     for (const p of r.results ?? []) ctx.out(`  [${p.pass ? "ok " : "FAIL"}] ${p.id} — ${String(p.detail ?? "").slice(0, 140)}`);
     ctx.out(`VERDICT: ${r.pass ? "ALL GREEN" : "FAILED"}`);
