@@ -143,6 +143,24 @@ describe("factoryd (remote-control API)", () => {
     expect(row).toMatchObject({ repo: "acme/app", state: "rebasing", detail: "main moved", lap_id: 3 });
   });
 
+  test("status keeps every open merge-queue turn even behind 100 terminal rows", async () => {
+    const l = new Ledger(join(dir, "factory.db"));
+    const openId = l.mergeQueueEnter("acme/queue", 1, 1);
+    l.mergeQueueSet(openId, "waiting");
+    for (let i = 0; i < 105; i++) {
+      const id = l.mergeQueueEnter("acme/queue", 100 + i, 2);
+      l.mergeQueueSet(id, "merged");
+    }
+    l.db.close();
+    const body = (await (await fetch(base + "status", { headers: { "x-api-key": "test-key" } })).json()) as any;
+    const queue = body.merge_queue as any[];
+    // the old open turn is not shadowed by the recent-100 window
+    expect(queue.some((q) => q.issue_number === 1 && q.state === "waiting")).toBe(true);
+    // the window still bounds the terminal history: the oldest rows drop out
+    expect(queue.some((q) => q.issue_number === 100)).toBe(false);
+    expect(queue.some((q) => q.issue_number === 204)).toBe(true);
+  });
+
   test("models serves the live provider roster without keys", async () => {
     const r = await fetch(base + "models", { headers: { "x-api-key": "test-key" } });
     expect(r.status).toBe(200);

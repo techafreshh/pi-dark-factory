@@ -8,7 +8,7 @@
 | one repo | `status --repo SLUG` (`--format json` for scripts) |
 | acceptance + security verdicts | `acceptance SLUG --status` (stored PRD, generation, last walk, last security scan) |
 | secret readiness | `secrets SLUG` (declared/set/missing — never values) |
-| machine slots, merge queue, scheduler mode | `status` (open merge queue + slot usage), `status --format json` (`pools`, `slots`, full `merge_queue`), `health` (`pools`, `scheduler_minutes`) |
+| machine slots, merge queue, scheduler mode | `status` (open merge queue + slot usage), `status --format json` (`pools`, `slots`, recent 100 `merge_queue` turns plus every open one), `health` (`pools`, `scheduler_minutes`) |
 | what happened | `logs --repo SLUG --tail 300` (receipts: every claim, attempt, gate, revive, pause) |
 | what the agent is doing | `session SLUG --follow` (live), `--think` for reasoning text, `--issue N` to pin one |
 | the truth about code | `gh pr view`, `gh pr checks`, `gh issue view` |
@@ -40,7 +40,7 @@ Things that look wrong but aren't:
 - **A merge-queue turn in `rebasing` or `reverifying`** is a lap whose branch
   is being rebased onto newer main and re-verified — not a stuck lap.
   `waiting` means earlier turns are still landing. `status` shows the open
-  turns; `status --format json` has the full history.
+  turns; `status --format json` has the recent 100 turns plus every open one.
 - **A penthera comment on a PR** is report-only evidence from the verify-time
   branch scan. Only the post-merge scan of merged main files `[security]`
   issues.
@@ -101,7 +101,7 @@ Other stops show up only in receipts:
 | change models, provider down | `models`, then `config SLUG --json '{"models":{…}}'`; it applies from the next lap |
 | `fleet daily attempt ceiling reached` | the fleet-wide implement ceiling (`PDF_FLEET_DAILY_ATTEMPTS`, default off) is spent for today (UTC). The operator lifts/raises it in `factoryd.env` and restarts; the per-repo ceiling is `limits.daily_attempts` |
 | `a tick is live for SLUG (repo lock held)` from `bake` / `acceptance` / `security-scan` / `prove-gates` / `scenario --test` | those verbs need an idle repo (HTTP 409, a conflict not a fault). Wait for the tick to settle (`status --repo SLUG` shows `in_flight`) and retry |
-| a lap sits in the merge queue (`waiting`/`rebasing`/`reverifying`) | normal in parallel mode: one landing at a time per repo, each on the current main. `status` shows open turns, `status --format json` the full history. A dead process's turn is closed by the next tick's reconciliation; a rebase conflict routes back to the lap as a repair |
+| a lap sits in the merge queue (`waiting`/`rebasing`/`reverifying`) | normal in parallel mode: one landing at a time per repo, each on the current main. `status` shows open turns, `status --format json` the recent 100 turns plus every open one. A dead process's turn is closed by the next tick's reconciliation; a rebase conflict routes back to the lap as a repair |
 | `waiting for a machine slot … parked` | normal queueing: the lap waits up to 14 min, then parks; the next tick adopts the request. `health` shows pools. Pool caps are operator env (`PDF_POOL_<PLATFORM>`), not repo config. Only `pause` stops the repo |
 | security findings keep re-filing after a human closed one | close it **with the `wontfix` label** — a bare close is the factory's own fix signal, so it re-files. Create the label if the repo removed it (`gh label create wontfix`). A repo whose tracker must stay private sets `acceptance.security_public:false` (the scan still runs and receipts) |
 | `[prd-gap]` / `[security]` / `minor` issues | factory-authored deferred classes. Major `[prd-gap]` and `[security]` findings are product work; `minor` waits until no product issue is claimable. The drain-time walk runs only when every open issue is one of these |

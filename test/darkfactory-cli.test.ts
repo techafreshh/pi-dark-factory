@@ -402,7 +402,9 @@ describe("readability (TTY paint)", () => {
     expect(s).toContain("scheduler: daemon, every 15 min");
     expect(s).toContain("machine slots: boxd 2/10 (+1 waiting)");
     expect(s).toContain("merge queue: 1 open — o/app#7 waiting");
-    expect(formatDoctor({ ...h, scheduler_minutes: null, pools: [] }, { repos: [] })).toContain("scheduler: systemd timer");
+    const noDaemon = formatDoctor({ ...h, scheduler_minutes: null, pools: [] }, { repos: [] });
+    expect(noDaemon).toContain("scheduler: daemon scheduler off");
+    expect(noDaemon).toContain("not verifiable from here");
   });
 });
 

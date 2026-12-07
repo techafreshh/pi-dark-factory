@@ -167,17 +167,24 @@ export async function opsStatus(stateDir: string, slug?: string): Promise<OpsSta
     slots: (ledger.db
       .query("SELECT * FROM slot_requests WHERE state IN ('waiting', 'granted', 'parked') ORDER BY id")
       .all() as SlotRequestRow[]).filter((r) => !repoForStages || r.repo === repoForStages),
-    // parallel-mode landing queue: the CLI/dashboard must see a turn that is
-    // waiting, rebasing or re-verifying — otherwise a queued lap is invisible.
-    // Bound the read (the table is append-only; the dashboard keeps the full
-    // history, status only needs the recent turns + every open one).
+    // parallel-mode landing queue: every open turn, plus the recent window for
+    // context. The table is append-only; the dashboard keeps the full history,
+    // status must never hide a turn that is still waiting to land.
     merge_queue: (
       slug
         ? repoForStages
-          ? (ledger.db.query("SELECT * FROM merge_queue WHERE repo = ? ORDER BY id DESC LIMIT 100").all(repoForStages) as MergeQueueRow[])
+          ? (ledger.db
+              .query(
+                "SELECT * FROM merge_queue WHERE repo = ? AND (state NOT IN ('merged','bounced') OR id IN (SELECT id FROM merge_queue WHERE repo = ? ORDER BY id DESC LIMIT 100)) ORDER BY id"
+              )
+              .all(repoForStages, repoForStages) as MergeQueueRow[])
           : []
-        : (ledger.db.query("SELECT * FROM merge_queue ORDER BY id DESC LIMIT 100").all() as MergeQueueRow[])
-    ).reverse(),
+        : (ledger.db
+            .query(
+              "SELECT * FROM merge_queue WHERE state NOT IN ('merged','bounced') OR id IN (SELECT id FROM merge_queue ORDER BY id DESC LIMIT 100) ORDER BY id"
+            )
+            .all() as MergeQueueRow[])
+    ),
   };
 }
 

@@ -588,6 +588,10 @@ describe("opsScenarioTest (host mode — the verifier's own test bench)", () => 
   }, 60000);
 
   test("takes the repo lock — a live tick refuses the bench (no port/worktree collision)", async () => {
+    // the test process itself counts as a factory holder: its cwd contains
+    // pi-dark-factory, which is the liveness witness in src/lock.ts
+    // (docs/development.md warns that review worktrees outside that path fail
+    // the lock-identification tests for exactly this reason)
     const { acquireRepoLock, releaseRepoLock } = await import("../src/lock");
     expect(acquireRepoLock(st, "demo")).toBe(true);
     try {

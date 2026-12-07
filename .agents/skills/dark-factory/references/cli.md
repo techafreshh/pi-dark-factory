@@ -7,7 +7,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `setup URL KEY` / `where` | store / show the connection |
 | `health` / `doctor [--format json]` | open liveness / auth + readiness sweep. `health` is raw JSON: scheduler mode (`scheduler_minutes`), machine-slot `pools`, base aliases, web-tools and docker-cloud readiness. `doctor` prints the scheduler mode, slot usage and any open merge-queue turns |
 | `models [--format json]` | live provider roster |
-| `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth. The human view also shows per-repo readiness, the open merge queue and slot usage; `--format json` additionally carries the full `merge_queue` history, `acceptance`, `secrets`, `pools` and open `slots` |
+| `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth. The human view also shows per-repo readiness, the open merge queue and slot usage; `--format json` additionally carries the recent 100 `merge_queue` turns plus every open one, `acceptance`, `secrets`, `pools` and open `slots` |
 | `logs [--repo SLUG] [--tail N] [--format json]` | receipts (default 200 lines) |
 | `session SLUG [--follow] [--think] [--issue N]` | rendered agent session; follow reconnects every 5 s, server caps a stream at 4 h |
 | `onboard OWNER/NAME` | **writes** config + scenario templates + ports; `env.mode` lands as `host` |
@@ -43,7 +43,7 @@ CLI quirks (v0.1.5):
   wait or run them after the tick settles.
 - **`status` JSON is the deep view.** The human view shows the open merge
   queue, slot usage and per-repo readiness; `status --format json` adds the
-  full `merge_queue` history and every open slot request (or use
+  recent 100 turns plus every open one and every open slot request (or use
   `acceptance SLUG --status` / `secrets SLUG`).
 - **One bake at a time.** `base bake` serializes per platform and `bake` per
   repo (pidfile); a second answers 409 / `a bake is already live` — `base

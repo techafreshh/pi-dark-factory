@@ -268,7 +268,6 @@ export function startFactoryd(opts: FactorydOpts) {
             return respond({ started: r.started, reason: r.reason, status: r.status }, r.started ? 202 : 409);
           } catch (e: any) {
             const msg = e.message ?? String(e);
-            if (e instanceof RepoBusyError) return fail(409, msg);
             return fail(/not onboarded/i.test(msg) ? 404 : 400, msg);
           }
         }

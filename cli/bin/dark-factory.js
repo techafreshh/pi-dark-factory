@@ -230,7 +230,7 @@ export function formatDoctor(health, status, P = NO_PAINT) {
   L.push(
     sched
       ? `${P.green("✔")} scheduler: daemon, every ${sched} min`
-      : `${P.green("✔")} scheduler: systemd timer (pi-factory.timer)`
+      : `${P.yellow("⚠")} scheduler: daemon scheduler off — expects the systemd timer (pi-factory.timer); not verifiable from here`
   );
   const pools = health.pools ?? [];
   if (pools.length) {
@@ -532,7 +532,7 @@ async function cmdScenario(a, ctx) {
     if (a.branch) body.branch = a.branch;
     const resp = (await ctx.api("POST", `/repos/${enc}/scenario/test`, body, { timeout: TIMEOUT_SLOW })).body;
     const r = resp.result ?? {};
-    const where = resp.machine ? `machine ${resp.machine}` : `${resp.mode ?? "host"} VPS worktree`;
+    const where = resp.machine ? `machine ${resp.machine}` : resp.mode ? `${resp.mode} VPS worktree` : "VPS worktree";
     ctx.out(`scenario ${kind} TEST vs ${resp.branch} (${where})`);
     if (!resp.machine && ["boxd", "daytona", "e2b", "instavm", "docker-cloud"].includes(resp.mode))
       ctx.out(`  note: ${resp.mode} has no machine-backed bench — the product ran on the factory host's VPS worktree`);
