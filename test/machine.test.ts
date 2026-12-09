@@ -315,6 +315,8 @@ describe("buildMachineEnvFile (token resolution)", () => {
     slug: "toy",
     default_branch: "main",
     pi: { binary: "pi", tools: [], plan_tools: [], extra_args: [] },
+    secrets: ["STRIPE_KEY"],
+    secrets_stages: ["implement", "acceptance"],
     env: { mode: "instabox", instabox: { api_base: "", api_key_env: "X", repo_dir: "/data/repo" }, pass_env: ["GITHUB_TOKEN"] },
   } as unknown as RepoConfig;
 
@@ -406,6 +408,16 @@ describe("buildMachineEnvFile (token resolution)", () => {
       expect(other).not.toContain("STRIPE_KEY");
       // without a stateDir the channel is inert (older call sites, tests)
       expect(buildMachineEnvFile(miniCfg, { gates: true, branch: "factory/issue-1", base: "main" }, null)).not.toContain("STRIPE_KEY");
+      // an undeclared line is status-visible but never injected
+      writeFileSync(join(state, "repos", "toy", "secrets.env"), "STRIPE_KEY='sk_live x'\nUNDECLARED='nope'\n");
+      const strict = buildMachineEnvFile(miniCfg, { gates: true, branch: "factory/issue-1", base: "main" }, null, state);
+      expect(strict).toContain("STRIPE_KEY");
+      expect(strict).not.toContain("UNDECLARED");
+      // plan/review are read-only and get no product secrets by default
+      expect(buildMachineEnvFile(miniCfg, { gates: false, restore: true, stageName: "plan", branch: "b", base: "main" }, null, state)).not.toContain("STRIPE_KEY");
+      expect(buildMachineEnvFile(miniCfg, { gates: false, restore: true, stageName: "review", branch: "b", base: "main" }, null, state)).not.toContain("STRIPE_KEY");
+      expect(buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "b", base: "main" }, null, state)).toContain("STRIPE_KEY");
+      expect(buildMachineEnvFile(miniCfg, { gates: false, stageName: "acceptance", branch: "b", base: "main" }, null, state)).toContain("STRIPE_KEY");
     } finally {
       rmSync(state, { recursive: true, force: true });
     }

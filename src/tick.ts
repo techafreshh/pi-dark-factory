@@ -29,7 +29,7 @@ import { fileDiscoveries } from "./ops";
 import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
 import { syncHostSkills } from "./skills";
-import { missingSecrets, readRepoSecrets } from "./secrets";
+import { missingSecrets, readAgentSecrets, readDeclaredRepoSecrets, scanSessionDirForSecrets } from "./secrets";
 import { reapOrphanMachines } from "./ops";
 import { acquireRepoLock, acquireTickLock, releaseRepoLock, releaseTickLock } from "./lock";
 import { isMachineMode, type IssueLite, type ModelSpec, type RepoConfig, type StageModels, type StageName } from "./types";
@@ -98,8 +98,12 @@ export function makeCallStage(cfg: RepoConfig, stateDir: string): CallStageFn {
     // path: machine modes run plan, implement and review in the lap's box and
     // take the machine channel instead (PDF_PI_SKILLS_B64)
     syncHostSkills();
+    // product secrets are scoped to the stages the repo allows (default
+    // implement + acceptance); plan/review get none, and only DECLARED names
+    // are ever injected
+    const stageSecrets = readAgentSecrets(stateDir, cfg, stage);
     // container mode: pi runs inside the product's worker environment
-    const envBuild = buildStageCmd(cfg, a.cwd, stateDir, a.name);
+    const envBuild = buildStageCmd(cfg, a.cwd, stateDir, a.name, { secrets: stageSecrets });
     const base = {
       binary: cfg.pi.binary,
       cwd: a.cwd,
@@ -110,10 +114,9 @@ export function makeCallStage(cfg: RepoConfig, stateDir: string): CallStageFn {
       timeoutMs: a.timeoutMs ?? stageMinutes(cfg, stage) * 60_000,
       quietMs: QUIET_KILL_MS,
       passEnv: cfg.env.pass_env,
-      // the repo's own product credentials (state/repos/<slug>/secrets.env):
-      // read per stage spawn so they ride the same allowlist as pass_env and
-      // never leak to another repo's process or a golden snapshot
-      secrets: readRepoSecrets(stateDir, cfg.slug),
+      // the repo's own product credentials, already stage-scoped and filtered
+      // to declared names — read per spawn, never from the service env
+      secrets: stageSecrets,
     };
     // "where am I" brief: prepended to the prompt (zero tool calls to see
     // it) and — where the working tree is local — written to disk beside it.
@@ -345,6 +348,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
   mkdirSync(issueDir(stateDir, cfg.slug, n), { recursive: true });
   mkdirSync(sessionDirOf(stateDir, cfg.slug, n), { recursive: true });
   const sessDir = sessionDirOf(stateDir, cfg.slug, n);
+  const lapStartMs = Date.now();
 
   // a reclaimed (interrupted) lap reuses its persisted plan instead of re-planning
   let plan: string | null = null;
@@ -1045,6 +1049,21 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       }
     }
   } finally {
+    // a stage that printed a secret (env dump, a failing command echoing its
+    // arguments, a prompt-injected exfiltration) leaves it in the session
+    // transcript. Receipt the NAMES so the operator can rotate; only a value
+    // committed into the branch fails the lap (verify's secret-leak gate).
+    try {
+      const leaked = scanSessionDirForSecrets(sessDir, readDeclaredRepoSecrets(stateDir, cfg), { sinceMs: lapStartMs });
+      if (leaked.length > 0)
+        repoReceipt(
+          cfg.slug,
+          stateDir,
+          `secret-leak-suspected: stage sessions for #${n} contain ${leaked.join(", ")} — rotate the credential(s); values may already be in the model provider's logs`
+        );
+    } catch {
+      // a scan failure must never mask the lap's outcome
+    }
     // every lap that ends in this process destroys its machine — one that
     // threw included: a reclaimed lap boots a fresh -g<lapId> machine, so a
     // parked box was never reused, only leaked (and boxd had no janitor to
@@ -1237,6 +1256,31 @@ export function fleetCeilingReached(ledger: Ledger): string | null {
   const used = ledger.countStagesAll("implement", new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
   return used >= cap
     ? `fleet daily attempt ceiling reached: ${used}/${cap} implement attempts today (UTC) across every repo; work resumes after 00:00 UTC (PDF_FLEET_DAILY_ATTEMPTS lifts it)`
+    : null;
+}
+
+const utcDayStart = () => new Date().toISOString().slice(0, 10) + "T00:00:00.000Z";
+
+/** Per-repo daily spend ceiling (limits.daily_cost_usd, 0 = off), summed
+ *  from the ledger's recorded stage cost. Checked before every new lap in a
+ *  chain, so a revive/unblock cannot reset it; one lap can overshoot the cap
+ *  (the stage budget bounds that) and the NEXT lap is refused until 00:00 UTC. */
+export function repoCostCeilingReached(cfg: RepoConfig, ledger: Ledger): string | null {
+  const cap = cfg.limits?.daily_cost_usd ?? 0;
+  if (!Number.isFinite(cap) || cap <= 0) return null;
+  const used = ledger.sumCost(cfg.repo, utcDayStart());
+  return used >= cap
+    ? `daily cost ceiling reached for ${cfg.slug}: $${used.toFixed(2)}/$${cap.toFixed(2)} recorded today (UTC) — no new lap starts; the chain resumes after 00:00 UTC (limits.daily_cost_usd lifts it)`
+    : null;
+}
+
+/** Fleet-wide daily spend ceiling (PDF_FLEET_DAILY_COST_USD, 0 = off). */
+export function fleetCostCeilingReached(ledger: Ledger): string | null {
+  const cap = Number(process.env.PDF_FLEET_DAILY_COST_USD ?? 0);
+  if (!Number.isFinite(cap) || cap <= 0) return null;
+  const used = ledger.sumCostAll(utcDayStart());
+  return used >= cap
+    ? `fleet daily cost ceiling reached: $${used.toFixed(2)}/$${cap.toFixed(2)} today (UTC) across every repo; work resumes after 00:00 UTC (PDF_FLEET_DAILY_COST_USD lifts it)`
     : null;
 }
 
@@ -1605,6 +1649,18 @@ export async function runChain(cfg: RepoConfig, stateDir: string, deps: TickDeps
     const fleet = fleetCeilingReached(deps.ledger);
     if (fleet) {
       repoReceipt(cfg.slug, stateDir, `${fleet} — stopping ${cfg.slug} before #${issue.number}`);
+      endedQuietly = true;
+      break;
+    }
+    const cost = repoCostCeilingReached(cfg, deps.ledger);
+    if (cost) {
+      repoReceipt(cfg.slug, stateDir, `${cost} — stopping ${cfg.slug} before #${issue.number}`);
+      endedQuietly = true;
+      break;
+    }
+    const fleetCost = fleetCostCeilingReached(deps.ledger);
+    if (fleetCost) {
+      repoReceipt(cfg.slug, stateDir, `${fleetCost} — stopping ${cfg.slug} before #${issue.number}`);
       endedQuietly = true;
       break;
     }

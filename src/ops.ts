@@ -9,7 +9,7 @@ import { fileFactoryIssues } from "./fileissues";
 import { poolStatus, type PoolStatus, type SlotRequestRow } from "./allocator";
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync as mvSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadRepoConfig, parseModelString, parseRepoConfig, resolveModels } from "./config";
 import { buildStageCmd } from "./env";
@@ -38,8 +38,13 @@ import { resolveRepoBakeNames } from "./basebake";
 import { runSecurityScan } from "./security";
 import { runPrdAcceptance } from "./stages/acceptance";
 import { agentEnv } from "./agentenv";
-import { readRepoSecrets, secretsStatus, writeRepoSecrets } from "./secrets";
+import { patchRepoSecrets, readDeclaredRepoSecrets, secretsStatus, writeRepoSecrets, type SecretsPatch } from "./secrets";
+import { modelsJsonPath } from "./models-admin";
 import { isMachineMode, type RepoConfig } from "./types";
+
+// the model-admin write verbs live in models-admin.ts; re-exported here so the
+// daemon and CLI keep one import surface for ops
+export { ModelAdminError, modelsOverview as opsModels, opsModelDelete, opsModelSmoke, opsModelUpsert } from "./models-admin";
 
 const repoCfgDir = (stateDir: string, slug: string) => join(stateDir, "repos", slug);
 const wtRoot = (stateDir: string, slug: string) => join(stateDir, "worktrees", slug);
@@ -1253,7 +1258,7 @@ export async function opsProveGates(
         defaultProbeMs: cfg.timeouts.probe_ms,
         preClean: `pdf-${slug}-`,
         passEnv: cfg.env.pass_env,
-        secrets: readRepoSecrets(stateDir, cfg.slug),
+        secrets: readDeclaredRepoSecrets(stateDir, cfg),
       });
       const expects = new Map(spec.probes.map((p) => [p.id, p.expect]));
       let sPlanted = 0;
@@ -1364,7 +1369,7 @@ async function scenarioTestUnlocked(
           defaultProbeMs: cfg.timeouts.probe_ms,
           key: `${slug}-scen-test`,
           reservedPorts: cfg.scenario.ports,
-          secrets: readRepoSecrets(stateDir, cfg.slug),
+          secrets: readDeclaredRepoSecrets(stateDir, cfg),
         }
       );
     } finally {
@@ -1402,7 +1407,7 @@ async function scenarioTestUnlocked(
       worktree: wt,
       preClean: `pdf-${slug}-`,
       passEnv: cfg.env.pass_env,
-      secrets: readRepoSecrets(stateDir, cfg.slug),
+      secrets: readDeclaredRepoSecrets(stateDir, cfg),
       wrap: envBuild
         ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
         : undefined,
@@ -1492,9 +1497,9 @@ const SLICER_TIMEOUT_MS = 900_000;
  */
 async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<ReturnType<typeof parseSlicerOutput>> {
   const models = resolveModels(cfg, "plan");
-  const providers = JSON.parse(
-    readFileSync(join(process.env.HOME ?? "", ".pi", "agent", "models.json"), "utf8")
-  ) as { providers: Record<string, { baseUrl: string; apiKey: string }> };
+  const providers = JSON.parse(readFileSync(modelsJsonPath(), "utf8")) as {
+    providers: Record<string, { baseUrl: string; apiKey: string }>;
+  };
   const provider = providers.providers[models.base.provider];
   if (!provider?.baseUrl) throw new Error(`slicer: provider ${models.base.provider} has no baseUrl in ~/.pi/agent/models.json`);
   // Two cliffs live below, both proven the hard way:
@@ -1565,7 +1570,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
 }
 
 const CONFIG_PATCH_ALLOW = [
-  "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "secrets", "pi", "discoveries", "limits",
+  "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "secrets", "secrets_stages", "pi", "discoveries", "limits",
   "scheduling", "acceptance", "ui",
 ];
 
@@ -1574,49 +1579,6 @@ function deepMerge(base: any, patch: any): any {
   const out: any = { ...(typeof base === "object" && base !== null ? base : {}) };
   for (const [k, v] of Object.entries(patch)) out[k] = deepMerge(out[k], v);
   return out;
-}
-
-/** models.json location: the factory user's ~/.pi/agent/models.json — the
- * same file machine.ts ships into every lap. HOME-resolved (not the cached
- * os.homedir(), which bun pins at process start) so the roster path follows
- * the environment everywhere. */
-function modelsJsonPath(): string {
-  return join(process.env.HOME ?? homedir(), ".pi", "agent", "models.json");
-}
-
-/** The factory's live provider catalog — the same models.json the machine
- * lane ships into every lap, so it cannot drift
- * from what pi actually routes through. Model discovery for remote agents:
- * never hardcode a roster in the skill, read it here. Keys never leave the
- * VPS: apiKey fields are stripped before this shape exists. */
-export function opsModels() {
-  const path = modelsJsonPath();
-  if (!existsSync(path))
-    return { providers: [], note: "no ~/.pi/agent/models.json — no providers provisioned on this factory" };
-  const raw = JSON.parse(readFileSync(path, "utf8"));
-  const providers = Object.entries(raw.providers ?? {}).map(([name, p]: [string, any]) => ({
-    name,
-    api: p.api,
-    baseUrl: p.baseUrl,
-    models: (p.models ?? []).map((m: any) => {
-      const map = m.thinkingLevelMap as Record<string, unknown> | undefined;
-      return {
-        id: m.id,
-        reasoning: m.reasoning === true,
-        contextWindow: m.contextWindow,
-        maxTokens: m.maxTokens,
-        ...(map
-          ? {
-              thinking: {
-                supported: Object.entries(map).filter(([, v]) => v !== null).map(([k]) => k),
-                unsupported: Object.entries(map).filter(([, v]) => v === null).map(([k]) => k),
-              },
-            }
-          : {}),
-      };
-    }),
-  }));
-  return { providers };
 }
 
 /** Roster validation for a models patch: definitive failures reject (an
@@ -1924,6 +1886,31 @@ export function opsSecretsSet(stateDir: string, slug: string, content: string) {
     slug
   );
   return { ok: true, path: written.path, vars: written.names.length, set: s.set, missing: s.missing };
+}
+
+/** Partial secrets update used by the dashboard form: set/replace and/or
+ *  delete names without ever reading a value back. Preserves the file's
+ *  comments and ordering; receipts carry names/counts only. */
+export function opsSecretsPatch(stateDir: string, slug: string, patch: SecretsPatch) {
+  const dir = repoCfgDir(stateDir, slug);
+  if (!existsSync(join(dir, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
+  const written = patchRepoSecrets(stateDir, slug, patch);
+  const cfg = loadRepoConfig(join(dir, "config.json"));
+  const s = secretsStatus(cfg, stateDir);
+  receipt(
+    stateDir,
+    `secrets.env updated for ${slug} (${written.changed.length} set, ${written.deleted.length} deleted${s.missing.length ? `; declared but still missing: ${s.missing.join(", ")}` : "; all declared names set"})`,
+    slug
+  );
+  return {
+    ok: true,
+    path: written.path,
+    vars: written.names.length,
+    changed: written.changed,
+    deleted: written.deleted,
+    set: s.set,
+    missing: s.missing,
+  };
 }
 
 export async function opsUnblock(stateDir: string, slug: string, issue: number, prune: boolean, force = false) {

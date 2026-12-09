@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeVerifyEvidence } from "../src/stages/verify";
+import { writeVerifyEvidence, runVerify } from "../src/stages/verify";
+import { parseRepoConfig } from "../src/config";
 
 let dir: string | null = null;
 afterEach(() => {
@@ -42,4 +44,43 @@ describe("writeVerifyEvidence (provenance sidecars, archon-steal #6)", () => {
     expect(new Set([p1, p2, p3]).size).toBe(3);
     expect(existsSync(p1) && existsSync(p2) && existsSync(p3)).toBe(true);
   });
+});
+
+describe("runVerify secret-leak gate", () => {
+  test("a committed declared secret fails the lap and the error carries the NAME only", async () => {
+    dir = mkdtempSync(join(tmpdir(), "pdfleak-"));
+    const origin = join(dir, "origin.git");
+    const wt = join(dir, "wt");
+    const state = join(dir, "state");
+    execSync(`git init --bare ${origin}`);
+    mkdirSync(wt, { recursive: true });
+    execSync("git init -b main", { cwd: wt });
+    execSync("git config user.email t@t.io && git config user.name T", { cwd: wt });
+    writeFileSync(join(wt, "app.txt"), "base\n");
+    execSync("git add -A && git commit -m base", { cwd: wt });
+    execSync(`git remote add origin ${origin}`, { cwd: wt });
+    execSync("git push -u origin main", { cwd: wt });
+    mkdirSync(join(state, "repos", "toy"), { recursive: true });
+    writeFileSync(join(state, "repos", "toy", "secrets.env"), "STRIPE_KEY=sk_live_LEAK_1234\n");
+    const cfg = parseRepoConfig(
+      { repo: "acme/toy", models: { default: { provider: "x", model: "y" } }, scenario: { ports: [] }, env: { mode: "host" }, secrets: ["STRIPE_KEY"] },
+      "test"
+    );
+    const gh = { prHeadSha: async () => null } as any;
+
+    execSync("git checkout -b factory/issue-1", { cwd: wt });
+    writeFileSync(join(wt, "leak.js"), "const key = 'sk_live_LEAK_1234';\n");
+    execSync("git add -A && git commit -m leak", { cwd: wt });
+    const dirty = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
+    const leak = dirty.failures.find((f) => f.gate === "secret-leak");
+    expect(leak).toBeDefined();
+    expect(leak!.detail).toContain("STRIPE_KEY");
+    expect(JSON.stringify(dirty)).not.toContain("sk_live_LEAK_1234");
+
+    execSync("git checkout main && git checkout -b factory/issue-2", { cwd: wt });
+    writeFileSync(join(wt, "clean.txt"), "ok\n");
+    execSync("git add -A && git commit -m clean", { cwd: wt });
+    const clean = await runVerify(cfg, gh, { stateDir: state, issue: 2, worktree: wt, pr: null });
+    expect(clean.failures.some((f) => f.gate === "secret-leak")).toBe(false);
+  }, 30000);
 });

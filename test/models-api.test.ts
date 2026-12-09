@@ -1,0 +1,267 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { startFactoryd } from "../src/factoryd";
+
+const realModelsEnv = process.env.PDF_MODELS_JSON;
+const realBinary = process.env.PDF_PI_BINARY;
+const home = mkdtempSync(join(tmpdir(), "pdfmodelsapi-"));
+const state = mkdtempSync(join(tmpdir(), "pdfmodelsapi-state-"));
+const modelsPath = join(home, ".pi", "agent", "models.json");
+let srv: ReturnType<typeof startFactoryd>;
+let base = "";
+
+const H = { "x-api-key": "test-key", "content-type": "application/json" };
+
+beforeAll(() => {
+  mkdirSync(dirname(modelsPath), { recursive: true });
+  writeFileSync(
+    modelsPath,
+    JSON.stringify({
+      providers: {
+        river: {
+          name: "River",
+          baseUrl: "https://api.river.ai/v1",
+          api: "openai-completions",
+          apiKey: "SECRET-RIVER",
+          models: [{ id: "glm-flash", contextWindow: 131072, maxTokens: 65536 }],
+        },
+        meta: {
+          name: "Meta",
+          baseUrl: "https://api.meta.ai/v1",
+          api: "openai-responses",
+          apiKey: "$META_KEY",
+          models: [{ id: "muse-1" }],
+        },
+      },
+    })
+  );
+  process.env.PDF_MODELS_JSON = modelsPath;
+  // a fake pi: the smoke runner must spawn a real binary and parse its stream
+  const fakePi = join(home, "fake-pi");
+  writeFileSync(
+    fakePi,
+    [
+      "#!/usr/bin/env python3",
+      "import sys, json",
+      "sys.stdin.read()",
+      "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'OK'}], 'usage': {'input': 1, 'output': 1, 'cost': 0.0001}}}), flush=True)",
+    ].join("\n")
+  );
+  chmodSync(fakePi, 0o755);
+  process.env.PDF_PI_BINARY = fakePi;
+  srv = startFactoryd({ stateDir: state, port: 0, key: "test-key" });
+  base = `http://127.0.0.1:${srv.port}/`;
+});
+
+afterAll(() => {
+  srv.stop(true);
+  if (realModelsEnv === undefined) delete process.env.PDF_MODELS_JSON;
+  else process.env.PDF_MODELS_JSON = realModelsEnv;
+  if (realBinary === undefined) delete process.env.PDF_PI_BINARY;
+  else process.env.PDF_PI_BINARY = realBinary;
+  rmSync(home, { recursive: true, force: true });
+  rmSync(state, { recursive: true, force: true });
+});
+
+describe("factoryd model-admin routes", () => {
+  test("GET /models requires the key and stays key-free", async () => {
+    expect((await fetch(base + "models")).status).toBe(401);
+    const r = await fetch(base + "models", { headers: H });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    const s = JSON.stringify(body);
+    expect(s).not.toContain("SECRET-RIVER");
+    expect(s).not.toContain("apiKey");
+    expect(body.providers.find((p: any) => p.name === "river").keySource).toBe("inline");
+    expect(body.providers.find((p: any) => p.name === "meta").keySource).toBe("env");
+  });
+
+  test("POST /models/providers writes with smoke:false and never echoes the key", async () => {
+    const r = await fetch(base + "models/providers", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({
+        id: "newp",
+        name: "New Provider",
+        baseUrl: "https://api.newp.ai/v1",
+        api: "openai-completions",
+        apiKey: "NEW-SECRET",
+        models: [{ id: "m1", contextWindow: 1000, maxTokens: 500 }],
+        smoke: false,
+      }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.ok).toBe(true);
+    expect(body.provider.keySet).toBe(true);
+    expect(JSON.stringify(body)).not.toContain("NEW-SECRET");
+  });
+
+  test("POST /models/providers smokes by default through a real pi subprocess", async () => {
+    const r = await fetch(base + "models/providers", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({
+        id: "smoked",
+        baseUrl: "https://api.smoked.ai/v1",
+        api: "openai-completions",
+        apiKey: "SMOKE-SECRET",
+        models: [{ id: "m1", thinkingLevelMap: { medium: "medium" } }],
+      }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.smoke.length).toBe(1);
+    expect(body.smoke[0]).toMatchObject({ ok: true, provider: "smoked", model: "m1", thinking: "medium" });
+    expect(JSON.stringify(body)).not.toContain("SMOKE-SECRET");
+  });
+
+  test("POST /models/smoke tests one live roster entry", async () => {
+    const r = await fetch(base + "models/smoke", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ provider: "river", model: "glm-flash" }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body).toMatchObject({ ok: true, provider: "river", model: "glm-flash" });
+    expect(JSON.stringify(body)).not.toContain("SECRET-RIVER");
+  });
+
+  test("bad model-admin input is a 422; an unknown provider is a 404", async () => {
+    const bad = await fetch(base + "models/providers", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ id: "bad id", baseUrl: "https://api.x.ai/v1", api: "openai-completions", models: [{ id: "m" }], smoke: false }),
+    });
+    expect(bad.status).toBe(422);
+    expect(((await bad.json()) as any).error).toMatch(/provider id/);
+
+    const missing = await fetch(base + "models/smoke", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ provider: "nope", model: "x" }),
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  test("DELETE /models/providers removes an unreferenced provider and refuses an unknown one", async () => {
+    const d = await fetch(base + "models/providers/newp", { method: "DELETE", headers: H });
+    expect(d.status).toBe(200);
+    expect(((await d.json()) as any).removed).toBe("newp");
+
+    const unknown = await fetch(base + "models/providers/nope", { method: "DELETE", headers: H });
+    expect(unknown.status).toBe(404);
+  });
+
+  test("DELETE refuses a provider a repo config still references", async () => {
+    const repoDir = join(state, "repos", "demo");
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(
+      join(repoDir, "config.json"),
+      JSON.stringify({ models: { default: { provider: "river", model: "glm-flash" } } })
+    );
+    const r = await fetch(base + "models/providers/river", { method: "DELETE", headers: H });
+    expect(r.status).toBe(422);
+    const body = (await r.json()) as any;
+    expect(body.error).toMatch(/still in use/);
+    expect(body.detail.references[0]).toMatchObject({ slug: "demo", where: "models.default" });
+  });
+});
+
+describe("factoryd dashboard key scope", () => {
+  test("the dashboard key may reach models, secrets, config, repo actions and scenarios, not fleet status", async () => {
+    const dash = startFactoryd({ stateDir: state, port: 0, key: "primary-key", dashboardKey: "dash-key" });
+    const b = `http://127.0.0.1:${dash.port}/`;
+    try {
+      const models = await fetch(b + "models", { headers: { "x-api-key": "dash-key" } });
+      expect(models.status).toBe(200);
+      const status = await fetch(b + "status", { headers: { "x-api-key": "dash-key" } });
+      expect(status.status).toBe(403);
+      const primary = await fetch(b + "status", { headers: { "x-api-key": "primary-key" } });
+      expect(primary.status).toBe(200);
+      expect((await fetch(b + "models", { headers: { "x-api-key": "wrong" } })).status).toBe(401);
+
+      // the same scoped key may read/write per-repo secrets (names only)
+      const secDir = join(state, "repos", "dashsec");
+      mkdirSync(secDir, { recursive: true });
+      writeFileSync(
+        join(secDir, "config.json"),
+        JSON.stringify({
+          repo: "acme/dashsec",
+          models: { default: { provider: "river", model: "glm-flash" } },
+          scenario: { ports: [] },
+          env: { mode: "host" },
+          secrets: ["DASH_TEST"],
+          origin_url: "https://x:secret-token@github.com/acme/dashsec.git",
+        })
+      );
+      const secRead = await fetch(b + "repos/dashsec/secrets", { headers: { "x-api-key": "dash-key" } });
+      expect(secRead.status).toBe(200);
+      expect(((await secRead.json()) as any).missing).toEqual(["DASH_TEST"]);
+      const secWrite = await fetch(b + "repos/dashsec/secrets", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ set: { DASH_TEST: "dash-value" } }),
+      });
+      expect(secWrite.status).toBe(200);
+      expect(JSON.stringify(await secWrite.json())).not.toContain("dash-value");
+      // repo actions are in scope too (pause is safe to exercise)
+      const pause = await fetch(b + "repos/dashsec/pause", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(pause.status).toBe(200);
+      const unpause = await fetch(b + "repos/dashsec/unpause", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(unpause.status).toBe(200);
+      // config READ is redacted for the dashboard key (origin_url may carry a token),
+      // and a full validated config write is in scope
+      const cfgRead = await fetch(b + "repos/dashsec/config", { headers: { "x-api-key": "dash-key" } });
+      expect(cfgRead.status).toBe(200);
+      const cfgBody = (await cfgRead.json()) as any;
+      expect(cfgBody.config.origin_url).toBeUndefined();
+      const primaryCfg = (await (await fetch(b + "repos/dashsec/config", { headers: { "x-api-key": "primary-key" } })).json()) as any;
+      expect(primaryCfg.config.origin_url).toContain("secret-token");
+      const cfgWrite = await fetch(b + "repos/dashsec/config", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ attempts: 4 }),
+      });
+      expect(cfgWrite.status).toBe(200);
+      // the scenario editor reads and writes through the daemon
+      const scenario = JSON.stringify({
+        name: "runtime",
+        port: 8100,
+        start: "python3 -m http.server $PORT --bind 127.0.0.1",
+        probes: [{ id: "p", description: "x", command: "echo 200", expect: "status:200" }],
+      });
+      writeFileSync(join(secDir, "runtime.json"), scenario);
+      const scRead = await fetch(b + "repos/dashsec/scenario?kind=runtime", { headers: { "x-api-key": "dash-key" } });
+      expect(scRead.status).toBe(200);
+      const scWrite = await fetch(b + "repos/dashsec/scenario", {
+        method: "PUT",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "runtime", content: scenario }),
+      });
+      expect(scWrite.status).toBe(200);
+      // a models-only patch is also in scope
+      const assign = await fetch(b + "repos/dashsec/models", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ models: { default: { provider: "river", model: "glm-flash" } } }),
+      });
+      expect(assign.status).toBe(200);
+      // but not fleet status
+      expect((await fetch(b + "status", { headers: { "x-api-key": "dash-key" } })).status).toBe(403);
+    } finally {
+      dash.stop(true);
+    }
+  });
+});

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readRepoSecrets } from "./secrets";
+import { readDeclaredRepoSecrets } from "./secrets";
 import type { RepoConfig } from "./types";
 
 /**
@@ -43,7 +43,15 @@ export function buildStageCmd(
   worktree: string,
   stateDir: string,
   uniqueName: string,
-  opts: { passEnv?: string[]; extraEnv?: Record<string, string>; publishPorts?: boolean; machine?: string } = {}
+  opts: {
+    passEnv?: string[];
+    extraEnv?: Record<string, string>;
+    publishPorts?: boolean;
+    machine?: string;
+    /** the exact secret record this spawn may receive (agent stages pass the
+     *  stage-scoped view; scenario callers default to all declared names) */
+    secrets?: Record<string, string>;
+  } = {}
 ): StageEnv {
   if (cfg.env.mode === "instabox") {
     // No agent stage reaches buildStageCmd in machine mode: plan, implement
@@ -89,7 +97,7 @@ export function buildStageCmd(
     // docker CLIENT's env, which callPi/runScenario now carry from
     // state/repos/<slug>/secrets.env (agentEnv overlay) — never from the
     // factory's service env
-    ...Object.entries(readRepoSecrets(stateDir, cfg.slug))
+    ...Object.entries(opts.secrets ?? readDeclaredRepoSecrets(stateDir, cfg))
       .filter(([, v]) => v !== "")
       .flatMap(([k]) => ["-e", k]),
     // compose twin of buildMachineEnvFile's force-pass: an explicit pass_env

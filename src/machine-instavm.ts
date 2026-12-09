@@ -379,7 +379,7 @@ export class InstavmLapMachine implements LapMachineLike {
   ): Promise<MachineStageResult & { stage: typeof stage }> {
     const shape = stageShape(stage); // see machine.ts — acceptance: no gates/restore/bootstrap
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, stageName: stage, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     await this.ensure();
     const res = await callInstavmStage(this.client, this.sessionId(), {
       models: o.models,

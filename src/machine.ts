@@ -30,7 +30,7 @@ import { parseEventStream } from "./pievents";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { dirname } from "node:path";
 import { InstaBox, machineNameFor, type InstaMachine, type InstaSshToken } from "./instabox";
-import { readRepoSecrets } from "./secrets";
+import { readAgentSecrets, readDeclaredRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
@@ -194,7 +194,15 @@ export const STAGE_DRIVER = [
  *  changes to the clone. */
 export function buildMachineEnvFile(
   cfg: RepoConfig,
-  stage: { gates: boolean; branch: string; base: string; restore?: boolean },
+  stage: {
+    gates: boolean;
+    branch: string;
+    base: string;
+    restore?: boolean;
+    /** the agent stage this env is for; omitted for scripts/bootstrap, which
+     *  get the declared secrets but never the plan/review exclusion */
+    stageName?: StageName;
+  },
   identity: { name: string; email: string } | null = readGitIdentity(),
   /** factory state dir: when present, the repo's own product secrets
    *  (state/repos/<slug>/secrets.env) ride the same channel as pass_env —
@@ -214,9 +222,14 @@ export function buildMachineEnvFile(
     if (v !== undefined && v !== "") lines.push(`export ${key}=${escapeSh(v)}`);
   }
   // the repo's own product credentials: the same channel as pass_env, read
-  // from the 600-mode file at spawn time — a snapshot never carries them
+  // from the 600-mode file at spawn time — a snapshot never carries them.
+  // Agent stages get the stage-scoped view (plan/review usually none); a
+  // script/bootstrap without a stage name gets all declared names.
   if (stateDir) {
-    for (const [k, v] of Object.entries(readRepoSecrets(stateDir, cfg.slug))) {
+    const values = stage.stageName
+      ? readAgentSecrets(stateDir, cfg, stage.stageName)
+      : readDeclaredRepoSecrets(stateDir, cfg);
+    for (const [k, v] of Object.entries(values)) {
       if (v !== "") lines.push(`export ${k}=${escapeSh(v)}`);
     }
   }
@@ -773,7 +786,7 @@ export class LapMachine implements LapMachineLike {
     const conn = await this.ssh();
     const shape = stageShape(stage);
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, stageName: stage, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     const res = await callMachineStage(conn, {
       models: o.models,
       gates: shape.gates,

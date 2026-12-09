@@ -66,9 +66,10 @@ perfect reproducibility instead of shared caches:
 - **Env**: `INSTABOX_API_KEY` (or your `api_key_env`) in the service unit; model keys ride
   into each stage via `pass_env`; `GITHUB_TOKEN` and `TINYFISH_API_KEY` always do, and the
   factory's pi `auth.json`/`models.json` ship with every stage. A repo's own product secrets
-  (`state/repos/<slug>/secrets.env`) ride the same env channel into every stage, and — an
-  in-box capability every machine lane gained with the per-repo secrets feature — into every
-  scenario command too (setup, start, probes, teardown). Concurrency is capped by your
+  (`state/repos/<slug>/secrets.env`) ride the same env channel into the stages its
+  `secrets_stages` allows (default implement + acceptance; plan/review get none), and into
+  every scenario command (setup, start, probes, teardown). Only names declared in the repo's
+  `secrets` list are injected. Concurrency is capped by your
   account (5 machines on the entry tier ≈ 5 concurrent laps). Docker is **not** needed
   on the VPS for machine-mode repos. The ClinePass router is a host-local service —
   machines cannot reach it, so machine-mode stages point their provider directly.

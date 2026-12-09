@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   isReservedSecretName,
+  findSecretValues,
   missingSecrets,
   parseSecretsFile,
+  patchRepoSecrets,
+  readAgentSecrets,
+  readDeclaredRepoSecrets,
   readRepoSecrets,
+  scanSessionDirForSecrets,
   renderSecretExports,
   secretsPath,
   secretsStatus,
@@ -230,5 +235,99 @@ describe("renderSecretExports", () => {
   test("empty values are skipped — every channel treats empty as unset (review round 3)", () => {
     expect(renderSecretExports({ A: "1", EMPTY: "" }, (s) => `'${s}'`)).toBe("export A='1'");
     expect(renderSecretExports({ EMPTY: "" }, (s) => `'${s}'`)).toBe("");
+  });
+});
+
+describe("patchRepoSecrets (control-plane per-name updates)", () => {
+  test("sets, replaces and deletes while preserving comments, order and mode 600", () => {
+    const state = stateWithRepo();
+    writeRepoSecrets(state, "app", "# keep this\nSTRIPE_KEY=old\n\nRESEND_KEY=r1\n");
+    const r = patchRepoSecrets(state, "app", { set: { STRIPE_KEY: "new", NEW_KEY: "n1" }, delete: ["RESEND_KEY"] });
+    expect(r.changed.sort()).toEqual(["NEW_KEY", "STRIPE_KEY"]);
+    expect(r.deleted).toEqual(["RESEND_KEY"]);
+    expect(r.names.sort()).toEqual(["NEW_KEY", "STRIPE_KEY"]);
+    expect(JSON.stringify(r)).not.toContain("new");
+    const path = secretsPath(state, "app");
+    expect(readFileSync(path, "utf8")).toBe("# keep this\nSTRIPE_KEY=new\n\nNEW_KEY=n1\n");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readRepoSecrets(state, "app")).toEqual({ STRIPE_KEY: "new", NEW_KEY: "n1" });
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  test("a deletion-only patch keeps the rest of the file byte-for-byte", () => {
+    const state = stateWithRepo();
+    writeRepoSecrets(state, "app", "# c\nA=1\nB=2\nC=3\n");
+    const r = patchRepoSecrets(state, "app", { delete: ["B"] });
+    expect(r.deleted).toEqual(["B"]);
+    expect(r.changed).toEqual([]);
+    expect(readFileSync(secretsPath(state, "app"), "utf8")).toBe("# c\nA=1\nC=3\n");
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  test("refuses unsafe or ambiguous patches before writing", () => {
+    const state = stateWithRepo();
+    writeRepoSecrets(state, "app", "A=1\n");
+    const before = readFileSync(secretsPath(state, "app"), "utf8");
+    expect(() => patchRepoSecrets(state, "app", { set: { PATH: "x" } })).toThrow(/runtime plumbing/);
+    expect(() => patchRepoSecrets(state, "app", { set: { GITHUB_TOKEN: "x" } })).toThrow(/delivered by the factory/);
+    expect(() => patchRepoSecrets(state, "app", { set: { BAD: "a\nb" } })).toThrow(/one line/);
+    expect(() => patchRepoSecrets(state, "app", { set: { BAD: " x" } })).toThrow(/leading\/trailing whitespace/);
+    expect(() => patchRepoSecrets(state, "app", { set: { BAD: '"x"' } })).toThrow(/quotes/);
+    expect(() => patchRepoSecrets(state, "app", { set: { A: "2" }, delete: ["A"] })).toThrow(/both set and deleted/);
+    expect(() => patchRepoSecrets(state, "app", {})).toThrow(/changes nothing/);
+    expect(readFileSync(secretsPath(state, "app"), "utf8")).toBe(before);
+
+    writeFileSync(secretsPath(state, "app"), "A=1\nA=2\n");
+    expect(() => patchRepoSecrets(state, "app", { set: { B: "2" } })).toThrow(/duplicate name/);
+    writeFileSync(secretsPath(state, "app"), "A=1\nNOT A LINE\n");
+    expect(() => patchRepoSecrets(state, "app", { set: { B: "2" } })).toThrow(/line 2/);
+    rmSync(state, { recursive: true, force: true });
+  });
+});
+
+describe("declared/stage-scoped injection and leak detection", () => {
+  test("only declared names are injected; plan/review are excluded by default", () => {
+    const state = stateWithRepo();
+    writeRepoSecrets(state, "app", "STRIPE_KEY=sk_live_123\nUNDECLARED=nope\n");
+    const c = cfg(["STRIPE_KEY"]);
+    expect(readDeclaredRepoSecrets(state, c)).toEqual({ STRIPE_KEY: "sk_live_123" });
+    expect(readAgentSecrets(state, c, "implement")).toEqual({ STRIPE_KEY: "sk_live_123" });
+    expect(readAgentSecrets(state, c, "acceptance")).toEqual({ STRIPE_KEY: "sk_live_123" });
+    expect(readAgentSecrets(state, c, "plan")).toEqual({});
+    expect(readAgentSecrets(state, c, "review")).toEqual({});
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  test("secrets_stages opts a stage in and a repo declaring nothing injects nothing", () => {
+    const state = stateWithRepo();
+    writeRepoSecrets(state, "app", "STRIPE_KEY=sk_live_123\n");
+    const c = { ...cfg(["STRIPE_KEY"]), secrets_stages: ["plan"] as const };
+    expect(readAgentSecrets(state, c as any, "plan")).toEqual({ STRIPE_KEY: "sk_live_123" });
+    expect(readAgentSecrets(state, c as any, "implement")).toEqual({});
+    expect(readAgentSecrets(state, cfg([]), "implement")).toEqual({});
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  test("findSecretValues reports names only, ignoring short values", () => {
+    const values = { LONG: "sk_live_123456", SHORT: "abc" };
+    expect(findSecretValues("token sk_live_123456 here abc", values)).toEqual(["LONG"]);
+    expect(findSecretValues("nothing", values)).toEqual([]);
+  });
+
+  test("scanSessionDirForSecrets reads only recent session files and never returns a value", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfscan-"));
+    const old = join(dir, "old.jsonl");
+    const now = join(dir, "now.jsonl");
+    writeFileSync(old, "STRIPE_KEY=sk_live_123456\n");
+    writeFileSync(now, "clean\n");
+    const nowMs = Date.now();
+    // make the old file older than the scan window
+    const past = new Date(nowMs - 60_000);
+    utimesSync(old, past, past);
+    const hits = scanSessionDirForSecrets(dir, { STRIPE_KEY: "sk_live_123456" }, { sinceMs: nowMs - 1000 });
+    expect(hits).toEqual([]);
+    writeFileSync(now, "STRIPE_KEY=sk_live_123456\n");
+    expect(scanSessionDirForSecrets(dir, { STRIPE_KEY: "sk_live_123456" }, { sinceMs: nowMs - 1000 })).toEqual(["STRIPE_KEY"]);
+    rmSync(dir, { recursive: true, force: true });
   });
 });

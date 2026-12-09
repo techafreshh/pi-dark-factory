@@ -106,11 +106,13 @@ describe("buildStageCmd (container execution environment)", () => {
     writeFileSync(join(st, "repos", "app", "secrets.env"), "STRIPE_KEY=sk_live\nEMPTY=\n");
     try {
       const wt = mkdtempSync(join(tmpdir(), "pdfenv-"));
-      const args = buildStageCmd(cfg({ mode: "compose", image: "ubuntu:24.04" }), wt, st, "n").argvPrefix.join(" ");
+      // config is the contract: only declared names are injected
+      const base = { ...cfg({ mode: "compose", image: "ubuntu:24.04" }), secrets: ["STRIPE_KEY", "EMPTY"] } as RepoConfig;
+      const args = buildStageCmd(base, wt, st, "n").argvPrefix.join(" ");
       expect(args).toContain("-e STRIPE_KEY"); // bare form: the value comes from the client env
       expect(args).not.toContain("EMPTY"); // an empty value exports nothing
       // another repo's slug sees none of it
-      const other = buildStageCmd({ ...cfg({ mode: "compose", image: "ubuntu:24.04" }), slug: "other" }, wt, st, "n2").argvPrefix.join(" ");
+      const other = buildStageCmd({ ...base, slug: "other" }, wt, st, "n2").argvPrefix.join(" ");
       expect(other).not.toContain("STRIPE_KEY");
     } finally {
       rmSync(st, { recursive: true, force: true });

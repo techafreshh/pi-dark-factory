@@ -5,10 +5,10 @@ import { waitChecks } from "../gh";
 import { buildStageCmd } from "../env";
 import { sh } from "../sh";
 import { branchName } from "./intake";
-import { changedPaths, changedPathsFromRef, issueDir, lockfileOnly, sourceDir, withSourceLock } from "../gitws";
+import { changedPaths, changedPathsFromRef, changedText, changedTextFromRef, issueDir, lockfileOnly, sourceDir, withSourceLock } from "../gitws";
 import { loadScenario, resolveScenarioPort, runScenario, runScenarioInMachine, type ScenarioResult } from "../scenario";
 import { repoDirFor, escapeSh } from "../machine";
-import { readRepoSecrets, renderSecretExports } from "../secrets";
+import { findSecretValues, readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { e2eSuiteExists } from "../acceptance-state";
 import { runSuiteInLane, shipSuiteInBox, BOX_SUITE_DIR, type E2eSummary, type SuiteRunResult } from "./acceptance";
 import { runSecurityScan, mayFileSecurityFindings, type SecurityScanResult } from "../security";
@@ -157,6 +157,32 @@ export async function runVerify(
     });
   }
 
+  // 1b. secret-leak gate: a committed credential must never reach the PR or
+  // main. The diff is exactly what the PR would add/remove; names only in the
+  // failure text (the value must not be copied into a receipt).
+  const secretValues = readDeclaredRepoSecrets(opts.stateDir, cfg);
+  if (Object.keys(secretValues).length > 0) {
+    try {
+      const diff = opts.machine
+        ? await withSourceLock(cfg.slug, () =>
+            changedTextFromRef(sourceDir(opts.stateDir, cfg.slug), cfg.default_branch, branchName(opts.issue))
+          )
+        : await changedText(opts.worktree!, cfg.default_branch);
+      const leaked = findSecretValues(diff, secretValues);
+      if (leaked.length > 0)
+        failures.push({
+          gate: "secret-leak",
+          detail: `the committed change contains ${leaked.join(", ")} — rotate the credential(s) before merging`,
+          repair: `The branch diff contains the value of ${leaked.join(", ")}. Remove it from every commit (rebase), rotate the credential, and re-run the product with the new value. Never print or commit a secret.`,
+        });
+    } catch (e: any) {
+      failures.push({
+        gate: "secret-leak",
+        detail: `could not read the branch diff for the secret scan: ${String(e?.message ?? e).slice(0, 200)}`,
+      });
+    }
+  }
+
   // 2. CI gate
   if (opts.pr !== null) {
     const ci = await waitChecks(gh, opts.pr, cfg.merge.required_checks, cfg.timeouts.checks_minutes * 60_000, {
@@ -192,7 +218,7 @@ export async function runVerify(
         timeoutMs: (cfg.acceptance?.e2e_minutes ?? 10) * 60_000,
         env: ctx.env,
         machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
-        secretsExports: opts.machine ? renderSecretExports(readRepoSecrets(opts.stateDir, cfg.slug), escapeSh) : undefined,
+        secretsExports: opts.machine ? renderSecretExports(readDeclaredRepoSecrets(opts.stateDir, cfg), escapeSh) : undefined,
       });
     } catch (e) {
       e2eHolder.infra = `transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
@@ -236,7 +262,7 @@ export async function runVerify(
         key: `${cfg.slug}-${opts.issue}-${key}`,
         reservedPorts: cfg.scenario.ports,
         // the product's own keys, exported into every in-box scenario command
-        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
+        secrets: readDeclaredRepoSecrets(opts.stateDir, cfg),
         afterProbes: key === "runtime" && gateApplies ? (ctx) => runE2eAfterProbes(ctx) : undefined,
       });
     } else {
@@ -253,7 +279,7 @@ export async function runVerify(
         worktree: opts.worktree,
         preClean: `pdf-${cfg.slug}-`,
         passEnv: cfg.env.pass_env,
-        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
+        secrets: readDeclaredRepoSecrets(opts.stateDir, cfg),
         wrap: envBuild
           ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
           : undefined,
@@ -433,7 +459,7 @@ export async function runPostMergeRegression(
         worktree: wt,
         preClean: `pdf-${cfg.slug}-`,
         passEnv: cfg.env.pass_env,
-        secrets: readRepoSecrets(opts.stateDir, cfg.slug),
+        secrets: readDeclaredRepoSecrets(opts.stateDir, cfg),
         wrap: envBuild
           ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
           : undefined,

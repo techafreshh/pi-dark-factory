@@ -318,6 +318,53 @@ describe("factoryd per-repo secrets routes", () => {
     expect(JSON.stringify(readBody)).not.toContain("sk_live_secret"); // the read path never carries values
   });
 
+  test("POST {set, delete} patches names without dropping the rest or echoing values", async () => {
+    const r = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ set: { RESEND_KEY: "re_secret" } }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.changed).toEqual(["RESEND_KEY"]);
+    expect(body.missing).toEqual([]);
+    expect(JSON.stringify(body)).not.toContain("re_secret");
+
+    const replace = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ set: { STRIPE_KEY: "sk_live_new" } }),
+    });
+    expect(replace.status).toBe(200);
+    // the untouched RESEND_KEY line survives the patch
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(join(repoDir, "secrets.env"), "utf8")).toBe('STRIPE_KEY=sk_live_new\nRESEND_KEY=re_secret\n');
+
+    const del = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ delete: ["STRIPE_KEY"] }),
+    });
+    expect(del.status).toBe(200);
+    expect(((await del.json()) as any).deleted).toEqual(["STRIPE_KEY"]);
+    expect(readFileSync(join(repoDir, "secrets.env"), "utf8")).toBe("RESEND_KEY=re_secret\n");
+  });
+
+  test("POST {set} rejects reserved names and malformed values as 422", async () => {
+    const reserved = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ set: { GITHUB_TOKEN: "x" } }),
+    });
+    expect(reserved.status).toBe(422);
+    const newline = await fetch(base + "repos/sec/secrets", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ set: { BAD: "a\nb" } }),
+    });
+    expect(newline.status).toBe(422);
+  });
+
   test("an unknown slug is a 404, not a 500", async () => {
     const r = await fetch(base + "repos/ghost/secrets", { headers: h });
     expect(r.status).toBe(404);

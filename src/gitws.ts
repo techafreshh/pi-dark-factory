@@ -164,6 +164,16 @@ export async function changedPathsFromRef(dir: string, baseBranch: string, ref: 
   return out.split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
+/** The patch text of the branch — the secret-leak gate scans exactly what
+ *  the PR would add/remove (zero context keeps it to changed lines). */
+export async function changedText(worktree: string, baseBranch: string): Promise<string> {
+  return gitIn(worktree, ["diff", "--unified=0", `origin/${baseBranch}...HEAD`]);
+}
+
+export async function changedTextFromRef(dir: string, baseBranch: string, ref: string): Promise<string> {
+  return gitIn(dir, ["diff", "--unified=0", `origin/${baseBranch}...origin/${ref}`]);
+}
+
 /**
  * Per-repo git mutex (in-process): parallel lanes share one source checkout,
  * and git is not fond of concurrent `worktree add` / `fetch && reset` / ref

@@ -177,6 +177,20 @@ describe("loadRepoConfig limits", () => {
       expect(() => loadRepoConfig(path)).toThrow(/limits.daily_attempts must be a whole number/);
     }
   });
+
+  test("daily_cost_usd defaults to 0 (off) and rejects negatives/non-numbers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfcfg-"));
+    const path = join(dir, "config.json");
+    const base = { repo: "acme/app", models: { default: { provider: "zai", model: "glm" } } };
+    writeFileSync(path, JSON.stringify(base));
+    expect(loadRepoConfig(path).limits!.daily_cost_usd).toBe(0);
+    writeFileSync(path, JSON.stringify({ ...base, limits: { daily_cost_usd: 12.5 } }));
+    expect(loadRepoConfig(path).limits!.daily_cost_usd).toBe(12.5);
+    for (const bad of [-1, "10", null, Infinity]) {
+      writeFileSync(path, JSON.stringify({ ...base, limits: { daily_cost_usd: bad } }));
+      expect(() => loadRepoConfig(path)).toThrow(/limits.daily_cost_usd must be a non-negative number/);
+    }
+  });
 });
 
 describe("loadRepoConfig scheduling", () => {
@@ -249,6 +263,15 @@ describe("parseRepoConfig secrets (product credential NAMES only)", () => {
     expect(() => parseRepoConfig(raw([42]), "t")).toThrow(/config secrets must be an array/);
     expect(() => parseRepoConfig(raw(["BAD NAME"]), "t")).toThrow(/config secrets must be an array/);
     expect(() => parseRepoConfig(raw(["sk_live_secret=1"]), "t")).toThrow(/config secrets must be an array/);
+  });
+
+  test("secrets_stages defaults to implement + acceptance and validates", () => {
+    const base = { repo: "acme/app", models: { default: { provider: "zai", model: "glm-5.3" } } };
+    expect(parseRepoConfig(base, "t").secrets_stages).toEqual(["implement", "acceptance"]);
+    expect(parseRepoConfig({ ...base, secrets_stages: ["plan", "implement"] }, "t").secrets_stages).toEqual(["plan", "implement"]);
+    expect(parseRepoConfig({ ...base, secrets_stages: ["plan", "plan"] }, "t").secrets_stages).toEqual(["plan"]);
+    expect(() => parseRepoConfig({ ...base, secrets_stages: "plan" }, "t")).toThrow(/secrets_stages/);
+    expect(() => parseRepoConfig({ ...base, secrets_stages: ["deploy"] }, "t")).toThrow(/secrets_stages/);
   });
 
   test("rejects names the factory delivers itself", () => {

@@ -20,7 +20,7 @@ import { rankByCriticalPath } from "./critpath";
 import type { Ledger, MergeQueueState } from "./ledger";
 import { repoReceipt } from "./receipts";
 import { DISCOVERY_LABEL, describeIntakeSkips, listClaimableDetailed, MINOR_LABEL } from "./stages/intake";
-import { acquireLaneSlot, fleetCeilingReached, runLap, type LaneCtx, type TickDeps } from "./tick";
+import { acquireLaneSlot, fleetCeilingReached, fleetCostCeilingReached, repoCostCeilingReached, runLap, type LaneCtx, type TickDeps } from "./tick";
 import type { IssueLite, RepoConfig } from "./types";
 
 const isDiscovery = (i: IssueLite) => (i.labels ?? []).includes(DISCOVERY_LABEL);
@@ -142,6 +142,16 @@ export async function runParallel(cfg: RepoConfig, stateDir: string, deps: TickD
     const fleet = fleetCeilingReached(deps.ledger);
     if (fleet) {
       stopWith(`${fleet} — no new lap starts on ${cfg.slug}`);
+      return stop;
+    }
+    const cost = repoCostCeilingReached(cfg, deps.ledger);
+    if (cost) {
+      stopWith(`${cost} — no new lap starts on ${cfg.slug}`);
+      return stop;
+    }
+    const fleetCost = fleetCostCeilingReached(deps.ledger);
+    if (fleetCost) {
+      stopWith(`${fleetCost} — no new lap starts on ${cfg.slug}`);
       return stop;
     }
     if (Date.now() - t0 >= budgetMs) {

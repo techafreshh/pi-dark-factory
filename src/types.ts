@@ -198,12 +198,20 @@ export interface RepoConfig {
    * Environment-variable NAMES (never values) of the product credentials
    * this repo expects — a product's own third-party keys, not the factory's.
    * Values live in state/repos/<slug>/secrets.env (600, outside this file,
-   * never in backups, never in a snapshot) and are injected into every agent
-   * stage and scenario run through the same channels model keys use
-   * (src/secrets.ts). A declared name that is unset makes ticks skip the repo
+   * never in backups, never in a snapshot) and are injected into the stages
+   * named by `secrets_stages` and every scenario run through the same
+   * channels model keys use (src/secrets.ts). Only declared names are
+   * injected — an undeclared line in the file is status-visible but never
+   * reaches a stage. A declared name that is unset makes ticks skip the repo
    * with a receipt instead of burning attempts on a product that cannot boot.
    */
   secrets?: string[];
+  /**
+   * Agent stages that may receive the declared product secrets (default
+   * `["implement", "acceptance"]`). Scenarios always get them; plan and
+   * review are read-only and excluded unless a repo explicitly opts in.
+   */
+  secrets_stages?: ("plan" | "implement" | "review" | "acceptance")[];
   pi: {
     binary: string;
     tools: string[];
@@ -231,8 +239,11 @@ export interface RepoConfig {
   ui?: { enabled?: boolean };
   /** spend ceiling: daily_attempts caps implement attempts per repo per UTC
    *  day (default 60; 0 = no ceiling). It counts the ledger's implement
-   *  stage runs, so revives, unblocks and infra deferrals cannot reset it. */
-  limits?: { daily_attempts?: number };
+   *  stage runs, so revives, unblocks and infra deferrals cannot reset it.
+   *  daily_cost_usd is the same ceiling in dollars, summed from pi's
+   *  recorded `stage_runs.cost` (default 0 = off). One lap can overshoot the
+   *  cap; the next lap is refused until 00:00 UTC. */
+  limits?: { daily_attempts?: number; daily_cost_usd?: number };
   /** machine-slot scheduling (docs/parallel-mode.md). priority orders this
    *  repo's slot requests fleet-wide (aging raises a waiting request one level
    *  per PDF_AGING_MINUTES); spill_over lets a lap run on the other machine

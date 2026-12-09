@@ -514,6 +514,7 @@ export class DockerCloudLapMachine implements LapMachineLike {
     const envFile = buildMachineEnvFile(this.cfg, {
       gates: shape.gates,
       restore: shape.restore,
+      stageName: stage,
       branch: branchName(this.issue),
       base: this.cfg.default_branch,
     }, undefined, this.stateDir);

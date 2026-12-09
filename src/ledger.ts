@@ -261,6 +261,25 @@ export class Ledger {
     return row?.c ?? 0;
   }
 
+  /** dollars recorded for one repo since `sinceIso` — the per-repo daily
+   *  cost ceiling (limits.daily_cost_usd). pi's computed cost per stage is
+   *  summed from 00:00 UTC; rows without a cost contribute 0. */
+  sumCost(repo: string, sinceIso: string): number {
+    const row = this.db
+      .query("SELECT COALESCE(SUM(cost), 0) AS c FROM stage_runs WHERE repo = ? AND started_at >= ?")
+      .get(repo, sinceIso) as { c: number } | null;
+    return row?.c ?? 0;
+  }
+
+  /** dollars recorded across every repo since `sinceIso` — the fleet-wide
+   *  cost ceiling (PDF_FLEET_DAILY_COST_USD). */
+  sumCostAll(sinceIso: string): number {
+    const row = this.db
+      .query("SELECT COALESCE(SUM(cost), 0) AS c FROM stage_runs WHERE started_at >= ?")
+      .get(sinceIso) as { c: number } | null;
+    return row?.c ?? 0;
+  }
+
   /** a lap entered its repo's merge queue (parallel mode); returns the row id */
   mergeQueueEnter(repo: string, n: number, lapId: number): number {
     const t = now();
