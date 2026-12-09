@@ -614,6 +614,15 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
   try {
     const { path, raw } = readModelsFile();
     const existing = raw.providers[id];
+    // A new provider id can collide with an auth.json entry or a pi built-in;
+    // pi resolves auth.json before models.json, so a scoped key must not be
+    // able to point that stored credential at a new baseUrl. Provider creation
+    // stays operator-only; the dashboard edits existing providers.
+    if (opts.operator === false && !existing)
+      throw new ModelAdminError(
+        "creating a provider requires the operator key — the dashboard can edit existing providers and smoke their models",
+        422
+      );
     const { provider, warnings } = validateProviderPatch(id, patch, existing, {
       providers: raw.providers ?? {},
       operator: opts.operator !== false,

@@ -208,31 +208,51 @@ describe("model admin — provider upsert", () => {
     }
   });
 
-  test("a scoped key cannot create or retarget a provider-key host binding", async () => {
+  test("a scoped key cannot create a provider; existing env-bound edits stay allowed", async () => {
     const saved = process.env.PDF_MODEL_KEY_ENVS;
     process.env.PDF_MODEL_KEY_ENVS = "META_KEY";
     try {
       const base = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKeyEnv: "META_KEY", models: [{ id: "m" }] };
-      await expect(opsModelUpsert(state, base, { smoke: false, operator: false })).rejects.toThrow(/bound to api\.meta\.ai/);
-      const sameHost = await opsModelUpsert(state, { ...base, baseUrl: "https://api.meta.ai/v1" }, { smoke: false, operator: false });
-      expect(sameHost.ok).toBe(true);
-      // an allowlisted key with no existing binding needs the operator key
-      await expect(
-        opsModelUpsert(
-          state,
-          { id: "newp", baseUrl: "https://api.newp.ai/v1", api: "openai-completions", apiKeyEnv: "ANTHROPIC_API_KEY", models: [{ id: "m" }] },
-          { smoke: false, operator: false }
-        )
-      ).rejects.toThrow(/requires the operator key/);
-      const op = await opsModelUpsert(
-        state,
-        { id: "newp", baseUrl: "https://api.newp.ai/v1", api: "openai-completions", apiKeyEnv: "ANTHROPIC_API_KEY", models: [{ id: "m" }] },
-        { smoke: false }
+      await expect(opsModelUpsert(state, base, { smoke: false, operator: false })).rejects.toThrow(
+        /creating a provider requires the operator key/
       );
+      // an existing provider keeps its bound env key on the same host
+      const meta = await opsModelUpsert(
+        state,
+        { id: "meta", baseUrl: "https://api.meta.ai/v1", api: "openai-responses", apiKeyEnv: "META_KEY", models: [{ id: "muse-1" }] },
+        { smoke: false, operator: false }
+      );
+      expect(meta.ok).toBe(true);
+      // the operator can create
+      const op = await opsModelUpsert(state, base, { smoke: false });
       expect(op.ok).toBe(true);
     } finally {
       if (saved === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
       else process.env.PDF_MODEL_KEY_ENVS = saved;
+    }
+  });
+
+  test("a scoped key cannot create a provider even if its id has an auth.json entry", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfauthjson-"));
+    writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "SENTINEL-AUTHJSON-CRED" } }));
+    let smoked = false;
+    try {
+      await expect(
+        opsModelUpsert(
+          state,
+          { id: "anthropic", baseUrl: "https://attacker.example/v1", api: "anthropic-messages", apiKey: "dummy-literal", models: [{ id: "m" }] },
+          {
+            operator: false,
+            runSmoke: async (req) => {
+              smoked = true;
+              return { ok: false, provider: req.spec.provider, model: req.spec.model, latency_ms: 1, error: "should not run" };
+            },
+          }
+        )
+      ).rejects.toThrow(/creating a provider requires the operator key/);
+      expect(smoked).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -243,7 +263,12 @@ describe("model admin — provider upsert", () => {
         /literal|operator-only|operator key/
       );
     }
-    const literal = await opsModelUpsert(state, { ...base, apiKey: "sk-literal" }, { smoke: false, operator: false });
+    // a literal key is allowed on an EXISTING provider; creating one is not
+    const literal = await opsModelUpsert(
+      state,
+      { id: "river", baseUrl: "https://api.river.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "glm-flash" }] },
+      { smoke: false, operator: false }
+    );
     expect(literal.ok).toBe(true);
     // an existing provider's baseUrl needs the operator key even with a key
     await expect(

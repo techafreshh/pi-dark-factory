@@ -306,19 +306,21 @@ describe("factoryd dashboard key scope", () => {
           }),
         });
         expect(evil.status).toBe(422);
-        const sameHost = await fetch(b + "models/providers", {
+        expect(((await evil.json()) as any).error).toMatch(/creating a provider requires the operator key/);
+        // an existing provider can still be edited with its bound env key
+        const metaEdit = await fetch(b + "models/providers", {
           method: "POST",
           headers: { "x-api-key": "dash-key", "content-type": "application/json" },
           body: JSON.stringify({
-            id: "good",
+            id: "meta",
             baseUrl: "https://api.meta.ai/v1",
-            api: "openai-completions",
+            api: "openai-responses",
             apiKeyEnv: "META_KEY",
-            models: [{ id: "m" }],
+            models: [{ id: "muse-1" }],
             smoke: false,
           }),
         });
-        expect(sameHost.status).toBe(200);
+        expect(metaEdit.status).toBe(200);
       } finally {
         if (savedEnvs === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
         else process.env.PDF_MODEL_KEY_ENVS = savedEnvs;
