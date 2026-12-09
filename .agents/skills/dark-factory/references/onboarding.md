@@ -88,6 +88,7 @@ default.
 |---|---|---|---|
 | 1 | Model per stage (plan / implement / review, fallbacks)? | `models.*` | strong implement + review, cheaper plan; ids from `dark-factory models` |
 | 2 | Where do laps run? | `env.mode` | a machine mode when a platform key exists; `host` only for a single-tenant repo |
+| 2b | Will the implement agent need Docker/services (a database, cache, queue) while it develops? | `env.mode` | **yes → `instabox` (default) or `docker-cloud`**; no → `e2b`/`boxd`/`daytona` are fine for an embedded DB or no services |
 | 3 | Which CI checks gate a merge? | `merge.required_checks` | `["*"]` (every reported check; fail-closed when workflows exist); `[]` disables |
 | 4 | How many attempts before an issue blocks? | `attempts` | `3` |
 | 5 | Daily implement-attempt ceiling? | `limits.daily_attempts` | `60`; docker-cloud `10`; `0` = none |
@@ -116,33 +117,55 @@ one patch, then read the effective config back.
   - A model's provider decides which credit pool it bills: `402
     insufficient_credits` with an untouched quota means the ids are on the
     wrong pool, so ask the operator.
+- **Docker and services (question 2b) — ask this before `env.mode`.** A
+  product whose dev loop needs a real database, cache, queue or browser farm
+  needs a lane with Docker. Only `instabox` (the `agent-browser` template) and
+  `docker-cloud` (the `shell` kit) give the agent a working Docker daemon
+  inside the disposable machine. `e2b`, `boxd`, `daytona` and `instavm` shared
+  bases carry **no Docker**: use an embedded database (SQLite/PGlite), bake
+  the service into a per-repo snapshot, or move the repo to a Docker lane.
+  Never assume nested Docker works on those platforms without the gating
+  smoke. `compose` gives the agent the product's own compose services through
+  the compose network but no general Docker daemon; `host` has no isolation
+  and its containers outlive the lap. An embedded database needs no Docker at
+  all.
 - **`env.mode`.** The decision table and policy are in
   [SKILL.md](../SKILL.md). Mechanics and caveats:
   - `instabox` (use `"snapshot": "shared-base"`; the per-platform dev base
-    already carries node/python/go/gh/pi/e2e).
-  - `boxd` (use `"snapshot": "shared-base"`. A repo still on the old literal
-    `factory-base-boxd-r1` gets bun, git, gh and python3 but no node or Chrome).
+    already carries node/python/go/gh/pi/e2e, and the template has **Docker
+    inside** — the default lane for service-heavy repos).
+  - `boxd` (use `"snapshot": "shared-base"`. **No Docker in the base** — pair
+    it with an embedded DB or bake the service. A repo still on the old
+    literal `factory-base-boxd-r1` gets bun, git, gh and python3 but no node
+    or Chrome).
   - `daytona` (needs `DAYTONA_API_KEY`; use `"snapshot": "shared-base"` — the
-    per-platform dev base. Without it, `foreman bake` builds a baseline from
-    `node:22-bookworm`, which has node and git but not the rest).
-  - `e2b` (needs `E2B_API_KEY`; use `"snapshot": "shared-base"`. Hobby caps
+    per-platform dev base. **No Docker in the base.** Without it, `foreman
+    bake` builds a baseline from `node:22-bookworm`, which has node and git
+    but not the rest).
+  - `e2b` (needs `E2B_API_KEY`; use `"snapshot": "shared-base"`. **No Docker
+    in the base** — fine for single-process or embedded-DB apps. Hobby caps
     sandboxes at 1 h continuous and 10 concurrent, so keep
     `timeouts.stage_minutes` under ~50).
   - `instavm` (needs `INSTAVM_API_KEY` **and a card on file even on Free**;
-    no shared dev base — its snapshot build disk is capped at 3 GiB, so keep
-    it lean and per-repo; run the gating smoke before trusting it with laps —
-    operator-run, `docs/execution-modes.md`).
+    **no Docker**; no shared dev base — its snapshot build disk is capped at
+    3 GiB, so keep it lean and per-repo; run the gating smoke before trusting
+    it with laps — operator-run, `docs/execution-modes.md`).
   - `docker-cloud` (needs `DOCKER_ID` + `DOCKER_PAT` with the `sandbox:use`
-    permission; use `"snapshot": "shared-base"`. No host KVM and it works in
-    the Compose stack too. Because each lap is a metered sandbox-hour, leave
-    `limits.daily_attempts` at the mode's default 10 (or lower) and use the
-    `ttl_minutes` delete-on-timeout bound (default 120, max 1440); the account
-    network policy is separate from local policy).
+    permission; use `"snapshot": "shared-base"`. **Docker inside** the shell
+    kit. No host KVM and it works in the Compose stack too. Because each lap
+    is a metered sandbox-hour, leave `limits.daily_attempts` at the mode's
+    default 10 (or lower) and use the `ttl_minutes` delete-on-timeout bound
+    (default 120, max 1440); the account network policy is separate from
+    local policy).
   - `compose` (stages run as root in the repo's own `docker-compose.yml`
     worker; until one exists, `env.image` must carry the toolchain, e.g.
-    `node:22`). Ask for the compose file path, the service name and the
-    fallback image; write `env.compose_file`, `env.service` and `env.image`.
-  - `host` (no isolation; avoid for repos with outside contributors).
+    `node:22`). The agent can reach the compose network's services but
+    **cannot create new containers** — there is no docker socket. Ask for the
+    compose file path, the service name and the fallback image; write
+    `env.compose_file`, `env.service` and `env.image`.
+  - `host` (no isolation; Docker only if the VPS has it, and its containers
+    outlive the lap; avoid for service-heavy repos or repos with outside
+    contributors).
   Switching to a machine mode prints a warning when `shared-base` has no
   snapshot for it; `base ensure --platform <p> --yes --wait` bakes it
   (operator, spends cloud time).
@@ -297,6 +320,47 @@ dark-factory prove-gates SLUG                                     # every probe 
 - `$PORT` is set in every command's environment. Never hardcode a port.
 - Never single-quote `$PORT`, and percent-encode `(`/`)` in URLs. Lint
   rejects both.
+
+**Products with services (databases, caches, queues).**
+
+- **Start services in `setup`.** The scenario is the verifier's own run —
+  never rely on a container the implement agent happened to leave running. On
+  a machine lane `setup` runs in the repo clone, so `docker compose up -d db`
+  works. On `host`/`compose`, `setup` runs in an empty scratch dir with
+  `$WORKTREE` exported: `cd "$WORKTREE"` first.
+- **Set the connection string in `start`.** `setup` and `start` are separate
+  shells; an `export` in `setup` does not reach `start`. Put
+  `DATABASE_URL=...` inline in `start`, or write a `.env` in `setup`. For a
+  managed database, declare `DATABASE_URL` in `secrets` and let the operator
+  upload it; for a disposable machine a throwaway local password is fine.
+- **Probe the dependency, not just liveness.** A 200 from `/api/health` can
+  hide a dead database (Marginalia's health returns 200 with `"db": "down"`).
+  Add a probe on the real signal — `json:db=up`, or a read/write endpoint.
+- **Stop services in `teardown`** (`docker compose down -v`). A machine lap
+  deletes the VM anyway, but teardown matters for `scenario --test`.
+- **Keep DB ports out of `scenario.ports`.** Those two ports are the app's
+  reserved pair. Inside a machine, 5432/6379 are isolated; on `host`/`compose`
+  use the compose network or a non-reserved port.
+- **Tell the implement agent how.** Put the service recipe in the repo's
+  `AGENTS.md`/`README` (`docker compose up -d db`, migrate, run tests). The
+  factory does not infer it; a laptop agent has the README and shell history.
+
+Docker-lane sketch (adjust the compose service name and health field to the
+repo; this runs inside `instabox`/`docker-cloud`, never on `host`):
+
+```jsonc
+"setup":    "POSTGRES_PASSWORD=dev docker compose up -d db && until docker compose exec -T db pg_isready -U postgres; do sleep 2; done && npm ci && npx prisma migrate deploy && npm run build",
+"start":    "DATABASE_URL=postgresql://postgres:dev@127.0.0.1:5432/app npm run dev -- --port $PORT",
+"teardown": "docker compose down -v || true",
+"probes": [
+  { "id": "db-up", "command": "curl -s http://127.0.0.1:$PORT/api/health", "expect": "json:status=ok json:db=up" }
+]
+```
+
+`scenario --test` for a non-instabox machine mode runs in a VPS worktree, not
+in the platform sandbox (see below); a Docker-based setup there uses the
+VPS's own daemon. Only do that on a host that runs Docker and clean up after
+it — or test on the instabox lane.
 
 **Expect tokens** are space-separated, and a value can't contain a space.
 

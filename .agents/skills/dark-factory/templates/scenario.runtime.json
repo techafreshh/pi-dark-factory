@@ -1,4 +1,5 @@
 {
+  "_readme": "Products with a database/cache/queue: start the service in `setup`, set its connection string in `start` (setup and start are separate shells), stop it in `teardown`, and probe the dependency itself (e.g. json:db=up) — a 200 from /health can hide a dead database. Lanes with Docker inside: instabox, docker-cloud. e2b/boxd/daytona/instavm shared bases have none: use an embedded DB (SQLite/PGlite) or a per-repo bake.",
   "name": "runtime",
   "port": "first",
   "start": "node server.js",

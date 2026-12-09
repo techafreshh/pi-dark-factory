@@ -148,6 +148,13 @@ Ask in one batch. The defaults hold on "just set it up".
      inherits the account policy; it cannot widen an account deny).
    - `compose` needs docker on the host.
    - `host` needs nothing.
+   - **Docker/services:** if the user's projects need their implement agents to
+     spin up services while developing (a database, cache, queue, browser
+     farm), wire `instabox` or `docker-cloud` — those are the lanes whose
+     sandbox carries Docker. `boxd`, `daytona`, `e2b` and `instavm` shared
+     bases do **not** ship Docker; an embedded database (SQLite/PGlite) or a
+     per-repo bake is the fallback there. `compose` exposes only the product's
+     own compose services, not a general Docker daemon.
 6. **TinyFish web grounding** (default on): needs `TINYFISH_API_KEY`.
    Without it, stages simply run without web tools.
 7. **ClinePass key router** (default off): only if they have ClinePass keys.
