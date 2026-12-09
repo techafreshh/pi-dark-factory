@@ -236,6 +236,60 @@ describe("model admin — provider upsert", () => {
     }
   });
 
+  test("a scoped key may only write literal inline keys and cannot retarget an existing baseUrl", async () => {
+    const base = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", models: [{ id: "m" }] };
+    for (const apiKey of ["!touch /tmp/pi-rce-proof; echo k", "$FACTORY_API_KEY", "${FACTORY_API_KEY}", "abc$FACTORY_API_KEY"]) {
+      await expect(opsModelUpsert(state, { ...base, apiKey }, { smoke: false, operator: false })).rejects.toThrow(
+        /literal|operator-only|operator key/
+      );
+    }
+    const literal = await opsModelUpsert(state, { ...base, apiKey: "sk-literal" }, { smoke: false, operator: false });
+    expect(literal.ok).toBe(true);
+    // an existing provider's baseUrl needs the operator key even with a key
+    await expect(
+      opsModelUpsert(
+        state,
+        { id: "river", baseUrl: "https://api.river.ai/v2", api: "openai-completions", apiKey: "dummy", models: [{ id: "glm-flash" }] },
+        { smoke: false, operator: false }
+      )
+    ).rejects.toThrow(/requires the operator key/);
+    const op = await opsModelUpsert(
+      state,
+      { id: "river", baseUrl: "https://api.river.ai/v2", api: "openai-completions", apiKey: "NEW-SECRET", models: [{ id: "glm-flash" }] },
+      { smoke: false }
+    );
+    expect(op.ok).toBe(true);
+  });
+
+  test("a scoped edit cannot preserve an operator's !command or interpolated key", async () => {
+    await opsModelUpsert(
+      state,
+      { id: "cmd", baseUrl: "https://api.cmd.ai/v1", api: "openai-completions", apiKey: "!op read op://x", models: [{ id: "m" }] },
+      { smoke: false }
+    );
+    await expect(
+      opsModelUpsert(state, { id: "cmd", baseUrl: "https://api.cmd.ai/v1", api: "openai-completions", models: [{ id: "m" }] }, { smoke: false, operator: false })
+    ).rejects.toThrow(/!command/);
+
+    await opsModelUpsert(
+      state,
+      { id: "interp", baseUrl: "https://api.interp.ai/v1", api: "openai-completions", apiKey: "abc$FACTORY_API_KEY", models: [{ id: "m" }] },
+      { smoke: false }
+    );
+    await expect(
+      opsModelUpsert(state, { id: "interp", baseUrl: "https://api.interp.ai/v1", api: "openai-completions", models: [{ id: "m" }] }, { smoke: false, operator: false })
+    ).rejects.toThrow(/\$interpolation/);
+
+    await opsModelUpsert(
+      state,
+      { id: "factoryref", baseUrl: "https://api.factory.ai/v1", api: "openai-completions", apiKey: "$FACTORY_API_KEY", models: [{ id: "m" }] },
+      { smoke: false }
+    );
+    await expect(
+      opsModelUpsert(state, { id: "factoryref", baseUrl: "https://api.factory.ai/v1", api: "openai-completions", models: [{ id: "m" }] }, { smoke: false, operator: false })
+    ).rejects.toThrow(/not an allowed provider-key name/);
+  });
+
   test("the smoke child sees only the allowlist and the referenced provider key", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pdfsmoke-env-"));
     const fake = join(dir, "fake-pi");
@@ -257,7 +311,7 @@ describe("model admin — provider upsert", () => {
           probe: {
             baseUrl: "https://api.probe.ai/v1",
             api: "openai-completions",
-            apiKey: "$MY_PROVIDER_KEY",
+            apiKey: "$ANTHROPIC_API_KEY",
             models: [{ id: "m1" }],
           },
         },
@@ -265,22 +319,42 @@ describe("model admin — provider upsert", () => {
     );
     const saved = {
       PDF_PI_BINARY: process.env.PDF_PI_BINARY,
-      MY_PROVIDER_KEY: process.env.MY_PROVIDER_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
       FACTORY_API_KEY: process.env.FACTORY_API_KEY,
       TINYFISH_API_KEY: process.env.TINYFISH_API_KEY,
     };
     process.env.PDF_PI_BINARY = fake;
-    process.env.MY_PROVIDER_KEY = "provider-secret-value";
+    process.env.ANTHROPIC_API_KEY = "provider-secret-value";
     process.env.FACTORY_API_KEY = "fleet-secret-value";
     process.env.TINYFISH_API_KEY = "tf-secret-value";
     try {
       const r = await runModelSmoke({ spec: { provider: "probe", model: "m1" }, modelsPath, authDir: dir, timeoutMs: 5000 });
       expect(r.ok).toBe(true);
       const out = r.output ?? "";
-      expect(out).toContain("MY_PROVIDER_KEY");
+      expect(out).toContain("ANTHROPIC_API_KEY");
       expect(out).not.toContain("FACTORY_API_KEY");
       expect(out).not.toContain("TINYFISH_API_KEY");
       expect(out).not.toContain("fleet-secret-value");
+
+      // a factory credential named in an operator-written models.json must not
+      // be forwarded to the smoke child
+      const fleetModels = join(dir, "models-fleet.json");
+      writeFileSync(
+        fleetModels,
+        JSON.stringify({
+          providers: {
+            probe2: {
+              baseUrl: "https://api.probe.ai/v1",
+              api: "openai-completions",
+              apiKey: "$FACTORY_API_KEY",
+              models: [{ id: "m2" }],
+            },
+          },
+        })
+      );
+      const r2 = await runModelSmoke({ spec: { provider: "probe2", model: "m2" }, modelsPath: fleetModels, authDir: dir, timeoutMs: 5000 });
+      expect(r2.ok).toBe(true);
+      expect(r2.output ?? "").not.toContain("FACTORY_API_KEY");
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];

@@ -400,11 +400,48 @@ function validateProviderPatch(
   // A baseUrl change must never carry the old key to a new host. OAuth-only
   // providers are therefore pinned until an explicit key is supplied.
   const baseUrlChanged = !!existing && typeof existing.baseUrl === "string" && existing.baseUrl !== baseUrl;
+  if (!context.operator && existing && baseUrlChanged)
+    throw new ModelAdminError(
+      "changing an existing provider's baseUrl requires the operator key — a stored auth.json credential could follow it to the new host",
+      422
+    );
   if (baseUrlChanged && !keyInput && !envInput)
     throw new ModelAdminError(
       "changing baseUrl requires re-entering apiKey or apiKeyEnv — the existing key is never sent to a new host",
       422
     );
+  if (!context.operator) {
+    // pi resolves an inline apiKey as a value: a leading "!" runs it as a
+    // shell command and "$VAR"/"${VAR}" interpolate the environment. A scoped
+    // key may only write a literal inline value; env references go through
+    // apiKeyEnv (allowlisted + host-bound).
+    if (keyInput && (keyInput.startsWith("!") || keyInput.includes("$")))
+      throw new ModelAdminError(
+        "inline apiKey for the scoped key must be a literal — !commands and $interpolation are operator-only; use apiKeyEnv for environment keys",
+        422
+      );
+    const preserved = !keyInput && !envInput ? existing?.apiKey : undefined;
+    if (typeof preserved === "string") {
+      if (preserved.startsWith("!"))
+        throw new ModelAdminError(
+          "this provider's stored inline apiKey uses a !command — editing it requires the operator key",
+          422
+        );
+      const ref = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(preserved);
+      if (ref) {
+        if (!allowedModelKeyEnvs().has(ref[1]))
+          throw new ModelAdminError(
+            `this provider's stored key references $${ref[1]}, which is not an allowed provider-key name — editing it requires the operator key`,
+            422
+          );
+      } else if (preserved.includes("$")) {
+        throw new ModelAdminError(
+          "this provider's stored inline apiKey uses $interpolation — editing it requires the operator key",
+          422
+        );
+      }
+    }
+  }
   let apiKey = existing?.apiKey;
   if (envInput) apiKey = `$${envInput}`;
   else if (keyInput) apiKey = keyInput;
@@ -446,7 +483,12 @@ function providerKeyRef(modelsPath: string, provider: string): string | undefine
   try {
     const raw = JSON.parse(readFileSync(modelsPath, "utf8"));
     const key = raw?.providers?.[provider]?.apiKey;
-    return typeof key === "string" ? key : undefined;
+    if (typeof key !== "string") return undefined;
+    // only an exact, allowlisted env reference may pass a variable into the
+    // smoke child; inline values stay in models.json
+    const ref = /^\$([A-Za-z_][A-Za-z0-9_]*)$/.exec(key);
+    if (ref) return allowedModelKeyEnvs().has(ref[1]) ? key : undefined;
+    return key;
   } catch {
     return undefined;
   }
