@@ -97,7 +97,7 @@ export function ConfigPage({ slug }: { slug: string }) {
         <CardHeader
           title="Config"
           icon={<FileJson className="size-3.5" />}
-          description={`Effective config JSON. Saves a deep diff: a key you delete is sent as null (the daemon deep-merges, so omission would keep it). Writable from the dashboard: ${SETTINGS_KEYS.join(", ")}. Everything else is read-only here (models use Assignments; env/pi/trusted_authors/secrets are operator-only).`}
+          description={`Effective config JSON. Saves a deep diff: a key you delete is sent as null (the daemon deep-merges, so omission would keep it). Keys that require a value (e.g. limits.daily_attempts) reject null — type the default value instead. Writable from the dashboard: ${SETTINGS_KEYS.join(", ")}. Everything else is read-only here (models use Assignments; env/pi/trusted_authors/secrets are operator-only).`}
         />
         <div className="p-4">
           <textarea

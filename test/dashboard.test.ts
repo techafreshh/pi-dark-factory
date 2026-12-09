@@ -51,6 +51,7 @@ afterAll(() => fakeFactoryd.stop(true));
 const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet, route } = await import("../bin/dashboard");
 const { actionError } = await import("../dashboard-ui/src/lib/action-error");
 const { settingsDiff } = await import("../dashboard-ui/src/lib/settings-diff");
+const { assignmentPatch } = await import("../dashboard-ui/src/lib/assignment-patch");
 
 const R1 = "techafreshh/alpha";
 const R2 = "techafreshh/beta";
@@ -601,6 +602,41 @@ describe("dashboard model-admin proxy (writes stay in the daemon)", () => {
     expect(settingsDiff(original, original, ["limits", "attempts", "ui"])).toEqual({});
     // keys outside the allowlist never enter the patch
     expect(settingsDiff({}, { env: { mode: "host" } }, ["limits"])).toEqual({});
+  });
+
+  test("assignmentPatch writes only changed fields so inheritance survives", () => {
+    const base = [
+      { stage: "default", override: true, unset: false, provider: "a", model: "m", thinking: "high", fallback: "x/y" },
+      { stage: "implement", override: true, unset: false, provider: "a", model: "m", thinking: "high", fallback: "x/y" },
+    ];
+    const current = {
+      models: {
+        default: { provider: "a", model: "m", thinking: "high", fallback: ["x/y"] },
+        implement: { provider: "a", model: "m" },
+      },
+    };
+    // an untouched override writes nothing, so it keeps inheriting
+    // thinking/fallback from models.default
+    expect(assignmentPatch(base.map((r) => ({ ...r })), base, current.models)).toEqual({});
+    // a clear sends only the explicit null / []
+    const cleared = base.map((r) => ({ ...r }));
+    cleared[1].thinking = "";
+    expect(assignmentPatch(cleared, base, current.models)).toEqual({ implement: { thinking: null } });
+    const noFb = base.map((r) => ({ ...r }));
+    noFb[1].fallback = "";
+    expect(assignmentPatch(noFb, base, current.models)).toEqual({ implement: { fallback: [] } });
+    // a newly created override writes provider/model, not inherited fields
+    const wasInherit = base.map((r, i) => (i === 1 ? { ...r, override: false } : { ...r }));
+    expect(assignmentPatch(base.map((r) => ({ ...r })), wasInherit, { default: { provider: "a", model: "m" } })).toEqual({
+      implement: { provider: "a", model: "m" },
+    });
+    // an unset default row is not silently filled with roster[0]
+    const unset = [{ stage: "default", override: true, unset: true, provider: "", model: "", thinking: "", fallback: "" }];
+    expect(assignmentPatch(unset, unset, { default: {} })).toEqual({});
+    // changing only the default thinking sends only that key
+    const dRows = base.map((r) => ({ ...r }));
+    dRows[0].thinking = "low";
+    expect(assignmentPatch(dRows, base, current.models)).toEqual({ default: { thinking: "low" } });
   });
 
   test("GET /api/config and POST /api/models/assign proxy the assignment path", async () => {

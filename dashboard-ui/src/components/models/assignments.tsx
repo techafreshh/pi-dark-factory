@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { Badge, Button, Card, CardHeader, Empty, Input, Select } from "@/components/ui";
-import { useApi, type ConfigResponse, type ModelAssignment, type ModelProvider, type Project, type RepoConfigView } from "@/lib/api";
+import { assignmentPatch } from "@/lib/assignment-patch";
+import { useApi, type ConfigResponse, type ModelProvider, type Project, type RepoConfigView } from "@/lib/api";
 
 const STAGES = ["default", "plan", "implement", "review", "acceptance"] as const;
 type Stage = (typeof STAGES)[number];
@@ -10,6 +11,9 @@ const THINKING = ["minimal", "low", "medium", "high", "xhigh", "max"];
 interface Row {
   stage: Stage;
   override: boolean;
+  /** the onboarding default left models.default as {} — the default row
+   *  starts empty and must be picked before saving */
+  unset: boolean;
   provider: string;
   model: string;
   thinking: string;
@@ -24,9 +28,10 @@ function modelEntry(roster: ModelProvider[], provider: string, model: string): M
 }
 
 function rowsFor(roster: ModelProvider[], cfg: RepoConfigView): Row[] {
-  const fallbackProvider = roster[0]?.name ?? "";
-  const fallbackModel = firstModel(roster, fallbackProvider);
   const def = cfg.models?.default ?? null;
+  const defaultSet = !!(def?.provider && def?.model);
+  const fallbackProvider = defaultSet ? def!.provider! : roster[0]?.name ?? "";
+  const fallbackModel = firstModel(roster, fallbackProvider);
   return STAGES.map((stage) => {
     const raw = stage === "default" ? def : cfg.models?.[stage];
     const override = stage === "default" || (raw !== undefined && raw !== null);
@@ -34,11 +39,13 @@ function rowsFor(roster: ModelProvider[], cfg: RepoConfigView): Row[] {
     // not set from models.default (resolveModels spreads default under the
     // stage), so a blank field here must not hide an inherited value
     const entry = override && stage !== "default" ? { ...def, ...raw } : def;
-    const provider = entry?.provider || fallbackProvider;
-    const model = entry?.model || firstModel(roster, provider) || fallbackModel;
+    const unset = stage === "default" && !defaultSet;
+    const provider = unset ? "" : entry?.provider || fallbackProvider;
+    const model = unset ? "" : entry?.model || firstModel(roster, provider) || fallbackModel;
     return {
       stage,
       override,
+      unset,
       provider,
       model,
       thinking: entry?.thinking ?? "",
@@ -87,27 +94,14 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
     setBusy(true);
     setMsg(null);
     try {
-      const models: Record<string, ModelAssignment | null> = {};
-      for (const row of draft) {
-        if (row.stage !== "default" && !row.override) {
-          // clear a stale override if the config had one; otherwise inherit
-          if (config && config.slug === slug && config.config.models?.[row.stage] !== undefined) models[row.stage] = null;
-          continue;
-        }
-        if (!row.provider || !row.model) throw new Error(`${row.stage}: pick a provider and model`);
-        // explicit null/[]: opsSetConfig deep-merges objects, so an omitted
-        // thinking/fallback key would keep the stored value and a "clear"
-        // would silently save nothing
-        const entry: ModelAssignment = {
-          provider: row.provider,
-          model: row.model,
-          thinking: row.thinking || null,
-          fallback: row.fallback
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-        };
-        models[row.stage] = entry;
+      const current = config && config.slug === slug ? config.config : {};
+      // diff against what was LOADED, not against an empty object: writing
+      // every field of every override would pin inherited provider/thinking/
+      // fallback values and stop a later models.default change from flowing
+      const models = assignmentPatch(draft, rowsFor(roster, current), current.models);
+      if (Object.keys(models).length === 0) {
+        setMsg({ tone: "ok", text: "no changes to save" });
+        return;
       }
       const r = await fetch("api/models/assign", {
         method: "POST",
@@ -133,7 +127,7 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
       <CardHeader
         title="Assignments"
         icon={<SlidersHorizontal className="size-3.5" />}
-        description="Which provider/model each stage uses. A stage without an override inherits models.default; fields on an override show the effective value and are saved explicitly (clearing thinking writes null, an empty fallback writes []). The fallback chain is 'provider/model[:thinking]' strings tried on provider errors."
+        description="Which provider/model each stage uses. A stage without an override inherits models.default; an override shows its effective value and saves only the fields you change (clearing thinking writes null, an empty fallback writes []), so untouched fields keep inheriting models.default. The fallback chain is 'provider/model[:thinking]' strings tried on provider errors."
         action={
           <Select value={slug} onChange={(e) => setSlug(e.target.value)}>
             {rows.map((r) => (
@@ -156,6 +150,7 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
                 <div key={row.stage} className="grid gap-2 px-4 py-3 md:grid-cols-[7rem_minmax(0,1fr)_minmax(0,1.2fr)_8rem_minmax(0,1.4fr)_auto] md:items-end">
                   <div className="flex flex-col gap-1">
                     <span className="text-xs font-medium capitalize">{row.stage}</span>
+                    {row.stage === "default" && row.unset && <Badge tone="warn">unset</Badge>}
                     {row.stage !== "default" && (
                       <Badge tone={row.override ? "info" : "neutral"}>{row.override ? "override" : "inherits default"}</Badge>
                     )}
@@ -170,6 +165,7 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
                         setRow(row.stage, { provider, model: firstModel(roster, provider), thinking: "" });
                       }}
                     >
+                      {!row.provider && <option value="">pick a provider</option>}
                       {roster.map((p) => (
                         <option key={p.name} value={p.name}>{p.displayName ?? p.name}</option>
                       ))}
@@ -186,6 +182,7 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
                         setRow(row.stage, { model: e.target.value, thinking });
                       }}
                     >
+                      {!row.model && <option value="">pick a model</option>}
                       {providerModels.map((m) => (
                         <option key={m.id} value={m.id}>{m.id}</option>
                       ))}
