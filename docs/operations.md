@@ -201,7 +201,12 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   The provider is validated, **every model is smoked** through a candidate roster (one tiny
   `pi --no-tools` call) and only then is `models.json` backed up and swapped atomically (600).
   `{smoke:false}` is an explicit, receipted opt-out. `apiKeyEnv` stores `"$NAME"`, never the
-  value; an omitted `apiKey` keeps the existing one.
+  value; an omitted `apiKey` keeps the existing one **only when `baseUrl` is unchanged** —
+  changing the host requires re-entering the key, so a stored credential is never sent to a
+  new endpoint. Allowed env names are the provider-key defaults
+  (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`, `DEEPSEEK_API_KEY`) plus an
+  explicit `PDF_MODEL_KEY_ENVS` list in `factoryd.env`; factory-delivered/plumbing names are
+  refused.
 - `DELETE /models/providers/<id>` — refused while any repo config still routes to the provider,
   and when it is the last provider.
 - `POST /models/smoke` — `{provider, model, thinking?}` tests one live roster entry and returns
@@ -211,7 +216,9 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   roster/thinking validation. `GET /repos/<slug>/config` gives the current assignment.
 
 Provider reads report `keySet` / `keySource` (`inline|env|missing`) / `keyEnv` only — a key value
-is never returned by any route or receipt.
+is never returned by any route or receipt. `baseUrl` must be HTTPS; plain HTTP is accepted only
+for loopback, private LAN hosts and the key router's `host.docker.internal`, and in that case the
+key crosses that LAN in clear text.
 
 ## Deploying changes to the factory
 
@@ -304,19 +311,24 @@ per-model smoke test, plus per-repo **Assignments**), and **Secrets** (per-repo 
 credentials: set/replace individual declared names, remove names, or replace the whole file —
 values are write-only). A project page also carries the human control actions (pause/resume,
 tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
-page edits the validated repo config plus the stored runtime/holdout scenarios (lint + save). Needs-you flags a lane waiting over an hour
-for a slot. Routes are hash routes (`#/laps/123`) because
+page edits the **safe settings subset** of the repo config (limits, secrets_stages, scheduling,
+acceptance, timeouts, merge, attempts, skip_labels, discoveries, ui) and **lints** the stored
+runtime/holdout scenarios; full config and scenario writes stay operator-only. Needs-you flags
+a lane waiting over an hour for a slot. Routes are hash routes (`#/laps/123`) because
 Caddy strips the `/dashboard` prefix.
 
 The Models, Secrets and Settings pages and the project actions are the dashboard mutation
 paths, and they never write a file: they proxy `POST/DELETE /api/models/*`, `/api/secrets`,
-config/scenario writes and the action routes to factoryd, which validates, smokes, receipts,
-and atomically writes `models.json`, `config.json` or the repo's `secrets.env`. They use a **scoped** key: `DASHBOARD_API_KEY` in `dashboard.env` (600) must
-match `DASHBOARD_API_KEY` in `factoryd.env`; the daemon accepts that key only for `/models`,
-`/repos/<slug>/secrets`, `GET/POST /repos/<slug>/config`, `POST /repos/<slug>/models`,
-`GET/PUT /repos/<slug>/scenario`,
+`POST /api/settings`, `POST /api/scenario/lint` and the action routes to factoryd, which
+validates, smokes, receipts, and atomically writes `models.json`, `config.json` (safe keys) or
+the repo's `secrets.env`. They use a **scoped** key: `DASHBOARD_API_KEY` in `dashboard.env`
+(600) must match `DASHBOARD_API_KEY` in `factoryd.env`; the daemon accepts that key only for
+`/models`, `/repos/<slug>/secrets`, `GET /repos/<slug>/config`, `POST /repos/<slug>/settings`,
+`POST /repos/<slug>/models`, `GET /repos/<slug>/scenario`, `POST /repos/<slug>/scenario/lint`,
 `/repos/<slug>/{tick,pause,unpause,unblock,acceptance/run,security/scan}` and `/cleanup`, so the
-UI process never holds the fleet-config key or reads a secret value. The config read redacts
+UI process never holds the fleet-config key or reads a secret value. Full config and scenario
+writes stay operator-only: both can reach host code execution (`pi.binary`, `pass_env`, a
+scenario start command). The config read redacts
 `origin_url` (it may embed a private-clone token). If it is unset the control-plane pages answer 503. Same-origin writes are checked in
 the dashboard (CSRF guard) before the daemon is called.
 

@@ -5,24 +5,19 @@ import { Badge, Button, Card, CardHeader, Empty, ErrorNote, type Tone } from "@/
 import { useApi, type ConfigResponse, type ScenarioLintResponse, type ScenarioResponse } from "@/lib/api";
 import { href } from "@/lib/router";
 
-/** Mirrors CONFIG_PATCH_ALLOW in src/ops.ts — repo identity and origin_url
- *  are not patchable; everything here is validated server-side before write. */
-const CONFIG_KEYS = [
-  "models",
-  "env",
-  "timeouts",
-  "merge",
-  "default_branch",
-  "attempts",
-  "skip_labels",
-  "trusted_authors",
-  "secrets",
-  "secrets_stages",
-  "pi",
-  "discoveries",
+/** The safe config subset the scoped dashboard key may write (mirrors
+ *  SETTINGS_PATCH_ALLOW in src/factoryd.ts). env/pi/trusted_authors/secrets and
+ *  full model assignments stay operator-only or use their narrow routes. */
+const SETTINGS_KEYS = [
   "limits",
+  "secrets_stages",
   "scheduling",
   "acceptance",
+  "timeouts",
+  "merge",
+  "attempts",
+  "skip_labels",
+  "discoveries",
   "ui",
 ];
 
@@ -56,13 +51,13 @@ export function ConfigPage({ slug }: { slug: string }) {
     try {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config must be a JSON object");
-      const patch = Object.fromEntries(Object.entries(parsed).filter(([k]) => CONFIG_KEYS.includes(k)));
-      const dropped = Object.keys(parsed).filter((k) => !CONFIG_KEYS.includes(k));
-      if (Object.keys(patch).length === 0) throw new Error(`nothing to save — allowed keys: ${CONFIG_KEYS.join(", ")}`);
-      const r = await request<{ config: unknown; warnings?: string[] }>("api/config", "POST", { slug, patch });
+      const patch = Object.fromEntries(Object.entries(parsed).filter(([k]) => SETTINGS_KEYS.includes(k)));
+      const dropped = Object.keys(parsed).filter((k) => !SETTINGS_KEYS.includes(k));
+      if (Object.keys(patch).length === 0) throw new Error(`nothing to save — allowed keys: ${SETTINGS_KEYS.join(", ")}`);
+      const r = await request<{ config: unknown; warnings?: string[] }>("api/settings", "POST", { slug, patch });
       setMsg({
         tone: r.warnings?.length ? "warn" : "ok",
-        text: `config saved${dropped.length ? ` (dropped non-patchable: ${dropped.join(", ")})` : ""}${r.warnings?.length ? ` — ${r.warnings[0]}` : ""}`,
+        text: `settings saved${dropped.length ? ` (read-only, not sent: ${dropped.join(", ")})` : ""}${r.warnings?.length ? ` — ${r.warnings[0]}` : ""}`,
       });
       if (r.config) setText(JSON.stringify(r.config, null, 2));
       reload();
@@ -84,7 +79,7 @@ export function ConfigPage({ slug }: { slug: string }) {
           { label: "Settings" },
         ]}
         title={`Settings · ${slug}`}
-        description="Advanced repo config and the stored acceptance scenarios. The daemon validates every write; the scenario files live outside the product repo and are never shown to the implementing agent."
+        description="Advanced repo settings and the stored acceptance scenarios. The full config is shown for reference; only the safe settings subset is writable here. Scenarios can be linted but saving them is operator-only. The files live outside the product repo and are never shown to the implementing agent."
         actions={
           <a
             href={href(`/projects/${slug}`)}
@@ -99,7 +94,7 @@ export function ConfigPage({ slug }: { slug: string }) {
         <CardHeader
           title="Config"
           icon={<FileJson className="size-3.5" />}
-          description={`Effective config JSON. The patch deep-merges; set a key to null to clear it. Only ${CONFIG_KEYS.join(", ")} are writable.`}
+          description={`Effective config JSON. The patch deep-merges; set a key to null to clear it. Writable from the dashboard: ${SETTINGS_KEYS.join(", ")}. Everything else is read-only here (models use Assignments; env/pi/trusted_authors/secrets are operator-only).`}
         />
         <div className="p-4">
           <textarea
@@ -127,7 +122,7 @@ export function ConfigPage({ slug }: { slug: string }) {
 
 function ScenarioEditor({ slug }: { slug: string }) {
   const [kind, setKind] = useState<"runtime" | "holdout">("runtime");
-  const { data, error, reload } = useApi<ScenarioResponse>(
+  const { data, error } = useApi<ScenarioResponse>(
     `api/scenario?slug=${encodeURIComponent(slug)}&kind=${kind}`
   );
   const [text, setText] = useState("");
@@ -148,22 +143,8 @@ function ScenarioEditor({ slug }: { slug: string }) {
     setBusy(true);
     setMsg(null);
     try {
-      const r = await request<ScenarioLintResponse>("api/scenario", "PUT", { slug, kind, content: text, lint: true });
+      const r = await request<ScenarioLintResponse>("api/scenario/lint", "POST", { slug, kind, content: text });
       setMsg({ tone: r.warnings.length ? "warn" : "ok", text: `lint ok${r.warnings.length ? ` — ${r.warnings.join("; ")}` : ""}` });
-    } catch (e: any) {
-      setMsg({ tone: "bad", text: String(e?.message ?? e) });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const save = async () => {
-    setBusy(true);
-    setMsg(null);
-    try {
-      await request<{ ok: boolean }>("api/scenario", "PUT", { slug, kind, content: text });
-      setMsg({ tone: "ok", text: `${kind}.json saved` });
-      reload();
     } catch (e: any) {
       setMsg({ tone: "bad", text: String(e?.message ?? e) });
     } finally {
@@ -207,9 +188,7 @@ function ScenarioEditor({ slug }: { slug: string }) {
             </span>
             <div className="flex gap-2">
               <Button variant="ghost" disabled={busy || !text} onClick={lint}>Lint</Button>
-              <Button variant="subtle" disabled={busy || !text} onClick={save}>
-                <Save className="size-3.5" /> {busy ? "saving…" : "Save scenario"}
-              </Button>
+              <span className="self-center text-[11px] text-muted-foreground">Saving requires the operator key/CLI.</span>
             </div>
           </div>
         </div>

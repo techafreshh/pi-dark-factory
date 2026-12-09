@@ -27,10 +27,10 @@
  *   DELETE /api/models/providers/:id   remove an unreferenced provider
  *   POST /api/models/smoke        test one roster model
  *   GET /api/config?slug=         effective repo config (origin_url redacted)
- *   POST /api/config              validated config patch {slug, patch}
+ *   POST /api/settings            safe config subset patch {slug, patch}
  *   POST /api/models/assign       models-only config patch
  *   GET /api/scenario?slug=&kind= stored runtime/holdout scenario
- *   PUT /api/scenario             lint or save a scenario {slug, kind, content, lint?}
+ *   POST /api/scenario/lint       parse/lint an edited scenario (never saves)
  *   GET /api/secrets?slug=        declared/set/missing names (never values)
  *   POST /api/secrets             write-only {slug, set?, delete?} or {slug, content}
  *   POST /api/actions/tick|pause|unblock|acceptance|security   human control actions
@@ -1203,13 +1203,14 @@ async function assignmentMutation(req: Request): Promise<Response> {
   });
 }
 
-/** The config editor: a deep-merged patch into an onboarded repo's config.
- *  The daemon validates the merged result before writing (unknown keys,
- *  invalid model rosters and unsafe shapes are 422s). */
-async function configMutation(req: Request): Promise<Response> {
-  if (!sameOrigin(req)) return Response.json({ error: "cross-origin config write refused" }, { status: 403 });
+/** The settings editor: a strict safe subset of config (limits,
+ *  secrets_stages, scheduling, acceptance, timeouts, merge, attempts,
+ *  skip_labels, discoveries, ui). Full config writes — pi.binary, pass_env,
+ *  trusted_authors — are operator-only because they reach host code. */
+async function settingsMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin settings write refused" }, { status: 403 });
   const body = await req.text();
-  if (body.length > 500_000) return Response.json({ error: "config body too large" }, { status: 413 });
+  if (body.length > 200_000) return Response.json({ error: "settings body too large" }, { status: 413 });
   let parsed: any;
   try {
     parsed = JSON.parse(body);
@@ -1218,23 +1219,24 @@ async function configMutation(req: Request): Promise<Response> {
   }
   if (!parsed || typeof parsed.slug !== "string" || !parsed.slug || !parsed.patch || typeof parsed.patch !== "object" || Array.isArray(parsed.patch))
     return Response.json({ error: "body must be {slug, patch: {...}}" }, { status: 400 });
-  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/config`, {
+  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/settings`, {
     method: "POST",
     body: JSON.stringify(parsed.patch),
   });
 }
 
-/** Scenario editor: lint (PUT with lint:true) or save (PUT) the stored
- *  runtime/holdout scenario. The files stay outside the product repo. */
-async function scenarioMutation(req: Request): Promise<Response> {
-  if (!sameOrigin(req)) return Response.json({ error: "cross-origin scenario write refused" }, { status: 403 });
+/** Scenario editor: LINT ONLY. A scenario's start command runs on the host,
+ *  so saving one stays with the operator key/CLI; the dashboard can parse and
+ *  lint an edit before the operator applies it. */
+async function scenarioLintMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin scenario lint refused" }, { status: 403 });
   const body = await req.text();
   if (body.length > 2_000_000) return Response.json({ error: "scenario body too large" }, { status: 413 });
   let parsed: any;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return Response.json({ error: "body must be JSON {slug, kind, content, lint?}" }, { status: 400 });
+    return Response.json({ error: "body must be JSON {slug, kind, content}" }, { status: 400 });
   }
   if (
     !parsed ||
@@ -1244,10 +1246,10 @@ async function scenarioMutation(req: Request): Promise<Response> {
     typeof parsed.content !== "string" ||
     !parsed.content.trim()
   )
-    return Response.json({ error: "body must be {slug, kind: 'runtime'|'holdout', content, lint?}" }, { status: 400 });
-  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/scenario`, {
-    method: "PUT",
-    body: JSON.stringify({ kind: parsed.kind, content: parsed.content, ...(parsed.lint === true ? { lint: true } : {}) }),
+    return Response.json({ error: "body must be {slug, kind: 'runtime'|'holdout', content}" }, { status: 400 });
+  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/scenario/lint`, {
+    method: "POST",
+    body: JSON.stringify({ kind: parsed.kind, content: parsed.content }),
   });
 }
 
@@ -1346,14 +1348,14 @@ export async function route(url: URL, req?: Request): Promise<Response | null> {
     if (!slug) return Response.json({ error: "usage: GET /api/config?slug=<slug>" }, { status: 400 });
     return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/config`);
   }
-  if (req && req.method === "POST" && p === "/api/config") return configMutation(req);
+  if (req && req.method === "POST" && p === "/api/settings") return settingsMutation(req);
   if (p === "/api/scenario" && (!req || req.method === "GET")) {
     const slug = sp.get("slug");
     const kind = sp.get("kind") === "holdout" ? "holdout" : "runtime";
     if (!slug) return Response.json({ error: "usage: GET /api/scenario?slug=<slug>&kind=runtime|holdout" }, { status: 400 });
     return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/scenario?kind=${kind}`);
   }
-  if (req && req.method === "PUT" && p === "/api/scenario") return scenarioMutation(req);
+  if (req && req.method === "POST" && p === "/api/scenario/lint") return scenarioLintMutation(req);
   // the Secrets page: names/status reads and write-only patches both go to
   // the daemon (which owns the 600-mode file); the dashboard never sees a value
   if (p === "/api/secrets" && (!req || req.method === "GET")) {

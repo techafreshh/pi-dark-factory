@@ -30,15 +30,12 @@ const fakeFactoryd = Bun.serve({
     }
     if (/^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(u.pathname))
       return Response.json({ ok: true, path: u.pathname });
-    if (/^\/repos\/[^/]+\/config$/.test(u.pathname)) {
-      if (req.method === "GET") return Response.json({ slug: "demo", config: { models: {} } });
-      return Response.json({ config: { attempts: 4 }, warnings: [] });
-    }
+    if (/^\/repos\/[^/]+\/config$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} } });
     if (/^\/repos\/[^/]+\/models$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} }, warnings: [] });
-    if (/^\/repos\/[^/]+\/scenario$/.test(u.pathname)) {
-      if (req.method === "GET") return Response.json({ slug: "demo", kind: "runtime", scenario: { name: "runtime" } });
-      return Response.json({ ok: true });
-    }
+    if (/^\/repos\/[^/]+\/settings$/.test(u.pathname)) return Response.json({ config: { attempts: 4 }, warnings: [] });
+    if (/^\/repos\/[^/]+\/scenario$/.test(u.pathname))
+      return Response.json({ slug: "demo", kind: "runtime", scenario: { name: "runtime" } });
+    if (/^\/repos\/[^/]+\/scenario\/lint$/.test(u.pathname)) return Response.json({ ok: true, warnings: [] });
     if (u.pathname === "/cleanup") return Response.json({ log: ["clean"] });
     return Response.json({ error: "not found" }, { status: 404 });
   },
@@ -569,35 +566,35 @@ describe("dashboard model-admin proxy (writes stay in the daemon)", () => {
     });
   });
 
-  test("config and scenario editor routes proxy through the daemon", async () => {
+  test("settings and scenario lint proxy through the daemon", async () => {
     fakeCalls.length = 0;
     const cfg = await route(
-      url("/api/config"),
-      req("/api/config", {
+      url("/api/settings"),
+      req("/api/settings", {
         method: "POST",
         headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
         body: JSON.stringify({ slug: "demo", patch: { attempts: 4 } }),
       })
     );
     expect(cfg!.status).toBe(200);
-    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/config", body: "{\"attempts\":4}", key: "scoped-test" });
+    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/settings", body: "{\"attempts\":4}", key: "scoped-test" });
 
     const read = await route(url("/api/scenario?slug=demo&kind=holdout"), req("/api/scenario?slug=demo&kind=holdout"));
     expect(read!.status).toBe(200);
     expect(fakeCalls[1]).toMatchObject({ method: "GET", path: "/repos/demo/scenario", key: "scoped-test" });
 
-    const write = await route(
-      url("/api/scenario"),
-      req("/api/scenario", {
-        method: "PUT",
+    const lint = await route(
+      url("/api/scenario/lint"),
+      req("/api/scenario/lint", {
+        method: "POST",
         headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
         body: JSON.stringify({ slug: "demo", kind: "runtime", content: '{"name":"runtime"}' }),
       })
     );
-    expect(write!.status).toBe(200);
+    expect(lint!.status).toBe(200);
     expect(fakeCalls[2]).toMatchObject({
-      method: "PUT",
-      path: "/repos/demo/scenario",
+      method: "POST",
+      path: "/repos/demo/scenario/lint",
       key: "scoped-test",
       body: JSON.stringify({ kind: "runtime", content: '{"name":"runtime"}' }),
     });
