@@ -362,6 +362,11 @@ is `{"providers": {"<id>": {"name", "baseUrl", "apiKey", "api", "models":
 - **Key router.** If the router was chosen, merge the `providers` object from
   `templates/pi-models.clinepass-router.json` into this file, keeping what is
   already there.
+- **Adding one later.** Prefer the daemon's operator route
+  `POST /models/providers` (validates, smokes every model, backs up and
+  atomically rewrites `models.json`). The dashboard's Models page can edit an
+  existing provider and add model rows, but a new provider id is operator-only.
+  See `docs/operations.md` ("Models").
 
 **4d. Packages and extensions.**
 `sudo -u factory -H bash -lc 'pi install npm:<pkg>@<ver>'`, then `pi list`.

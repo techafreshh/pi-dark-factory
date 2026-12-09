@@ -219,6 +219,23 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   patch (`{models: {default, plan, implement, review, acceptance}}`) that still runs the full
   roster/thinking validation. `GET /repos/<slug>/config` gives the current assignment.
 
+Add a provider from the factory host with the operator key (`smoke:true` is the default; a
+failed smoke writes nothing):
+
+```bash
+KEY=$(sudo grep '^FACTORY_API_KEY=' /home/factory/factoryd.env | cut -d= -f2-)
+curl -sS -X POST http://127.0.0.1:8077/models/providers \
+  -H "x-api-key: $KEY" -H 'content-type: application/json' \
+  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"openai-completions",
+       "apiKeyEnv":"MY_PROVIDER_KEY",
+       "models":[{"id":"model-id","contextWindow":131072,"maxTokens":65536}],"smoke":true}'
+```
+
+For an env-referenced key, set `MY_PROVIDER_KEY` in `factoryd.env`, add it to
+`PDF_MODEL_KEY_ENVS` unless it is one of the four defaults above, and add it to each
+machine-lane repo's `env.pass_env`. The dashboard's Models page can then edit the provider,
+add model rows, smoke it, and assign it to stages.
+
 Provider reads report `keySet` / `keySource` (`inline|env|missing`) / `keyEnv` only — a key value
 is never returned by any route or receipt. `baseUrl` must be HTTPS; plain HTTP is accepted only
 for loopback, private LAN hosts and the key router's `host.docker.internal`, and in that case the
