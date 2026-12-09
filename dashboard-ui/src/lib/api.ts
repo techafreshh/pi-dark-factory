@@ -106,7 +106,10 @@ export interface ModelEntry {
   contextWindow?: number;
   maxTokens?: number;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  /** supported/unsupported view derived from the raw map (display only) */
   thinking?: { supported: string[]; unsupported: string[] };
+  /** the raw thinkingLevelMap, preserved verbatim on an edit */
+  thinkingLevelMap?: Record<string, string | null>;
 }
 export interface ModelProvider {
   name: string;
@@ -133,7 +136,8 @@ export interface ModelSmokeResult {
 export interface ModelAssignment {
   provider: string;
   model: string;
-  thinking?: string;
+  /** null clears a stored level (the patch deep-merges, so omission keeps it) */
+  thinking?: string | null;
   fallback?: string[];
 }
 export interface RepoConfigView {

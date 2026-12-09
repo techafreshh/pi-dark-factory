@@ -204,6 +204,24 @@ describe("opsModels + roster validation (live model discovery — no hardcoded r
       expect(good.warnings).toEqual([]);
     }));
 
+  test("a models patch can CLEAR thinking and fallback through the real deep merge", () =>
+    withRoster(async () => {
+      seedConfig();
+      await opsSetConfig(state, "demo", {
+        models: { default: { provider: "meta", model: "muse-1", thinking: "high", fallback: ["river/glm-flash"] } },
+      });
+      // the Assignments form sends explicit null/[] when a field is cleared —
+      // omission would deep-merge the stored value back in
+      const cleared = await opsSetConfig(state, "demo", {
+        models: { default: { provider: "meta", model: "muse-1", thinking: null, fallback: [] } },
+      });
+      expect(cleared.config.models.default.thinking).toBeNull();
+      expect(cleared.config.models.default.fallback).toEqual([]);
+      const reread = opsGetConfig(state, "demo").config.models.default;
+      expect(reread.thinking).toBeNull();
+      expect(reread.fallback).toEqual([]);
+    }));
+
   test("a config patch flips the ui router (an onboarding decision) and rejects a non-boolean", async () => {
     seedConfig();
     const r = await opsSetConfig(state, "demo", { ui: { enabled: false } });

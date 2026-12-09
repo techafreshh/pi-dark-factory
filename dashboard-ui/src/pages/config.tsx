@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/shell";
 import { Badge, Button, Card, CardHeader, Empty, ErrorNote, type Tone } from "@/components/ui";
 import { useApi, type ConfigResponse, type ScenarioLintResponse, type ScenarioResponse } from "@/lib/api";
 import { href } from "@/lib/router";
+import { settingsDiff } from "@/lib/settings-diff";
 
 /** The safe config subset the scoped dashboard key may write (mirrors
  *  SETTINGS_PATCH_ALLOW in src/factoryd.ts). env/pi/trusted_authors/secrets and
@@ -50,9 +51,12 @@ export function ConfigPage({ slug }: { slug: string }) {
     try {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("config must be a JSON object");
-      const patch = Object.fromEntries(Object.entries(parsed).filter(([k]) => SETTINGS_KEYS.includes(k)));
+      const current = data && data.slug === slug ? (data.config as Record<string, unknown>) : {};
+      // a deep diff, not the whole subtree: the daemon deep-merges objects,
+      // so a key deleted in the textarea must arrive as an explicit null
+      const patch = settingsDiff(current, parsed, SETTINGS_KEYS);
       const dropped = Object.keys(parsed).filter((k) => !SETTINGS_KEYS.includes(k));
-      if (Object.keys(patch).length === 0) throw new Error(`nothing to save — allowed keys: ${SETTINGS_KEYS.join(", ")}`);
+      if (Object.keys(patch).length === 0) throw new Error("no changes to save");
       const r = await request<{ config: unknown; warnings?: string[] }>("api/settings", "POST", { slug, patch });
       setMsg({
         tone: r.warnings?.length ? "warn" : "ok",
@@ -93,7 +97,7 @@ export function ConfigPage({ slug }: { slug: string }) {
         <CardHeader
           title="Config"
           icon={<FileJson className="size-3.5" />}
-          description={`Effective config JSON. The patch deep-merges; set a key to null to clear it. Writable from the dashboard: ${SETTINGS_KEYS.join(", ")}. Everything else is read-only here (models use Assignments; env/pi/trusted_authors/secrets are operator-only).`}
+          description={`Effective config JSON. Saves a deep diff: a key you delete is sent as null (the daemon deep-merges, so omission would keep it). Writable from the dashboard: ${SETTINGS_KEYS.join(", ")}. Everything else is read-only here (models use Assignments; env/pi/trusted_authors/secrets are operator-only).`}
         />
         <div className="p-4">
           <textarea

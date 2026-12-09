@@ -15,6 +15,9 @@ interface DraftModel {
   maxTokens: string;
   reasoning: boolean;
   thinking: ThinkingPreset;
+  /** true once the preset select changes — an untouched custom
+   *  thinkingLevelMap must round-trip verbatim from `extra` */
+  thinkingDirty: boolean;
   /** fields the form doesn't edit (cost, input, display name, future knobs) —
    *  kept so an edit never silently drops them */
   extra: Record<string, unknown>;
@@ -41,7 +44,7 @@ const THINKING_MAP: Record<Exclude<ThinkingPreset, "none">, Record<string, strin
   all: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
 };
 
-const emptyModel = (): DraftModel => ({ id: "", contextWindow: "", maxTokens: "", reasoning: false, thinking: "standard", extra: {} });
+const emptyModel = (): DraftModel => ({ id: "", contextWindow: "", maxTokens: "", reasoning: false, thinking: "standard", thinkingDirty: true, extra: {} });
 const emptyDraft = (): Draft => ({
   editing: false,
   id: "",
@@ -74,13 +77,15 @@ function draftFor(p: ModelProvider): Draft {
     apiKeyEnv: p.keyEnv ?? "",
     models: p.models.map((m) => {
       const extra: Record<string, unknown> = { ...m };
-      for (const k of ["id", "contextWindow", "maxTokens", "reasoning", "thinkingLevelMap", "thinking"]) delete extra[k];
+      // thinkingLevelMap stays in extra so an untouched custom map survives
+      for (const k of ["id", "contextWindow", "maxTokens", "reasoning", "thinking"]) delete extra[k];
       return {
         id: m.id,
         contextWindow: m.contextWindow !== undefined ? String(m.contextWindow) : "",
         maxTokens: m.maxTokens !== undefined ? String(m.maxTokens) : "",
         reasoning: m.reasoning,
         thinking: presetFor({ ...p, models: [m] }),
+        thinkingDirty: false,
         extra,
       };
     }),
@@ -128,7 +133,13 @@ export function ModelsPage() {
           if (m.contextWindow) out.contextWindow = Number(m.contextWindow);
           if (m.maxTokens) out.maxTokens = Number(m.maxTokens);
           if (m.reasoning) out.reasoning = true;
-          if (m.thinking !== "none") out.thinkingLevelMap = THINKING_MAP[m.thinking];
+          // rewrite the map ONLY when the preset select changed: the roster's
+          // raw map may be custom (e.g. { high: "xhigh" }) and the three
+          // presets cannot express it
+          if (m.thinkingDirty) {
+            if (m.thinking === "none") delete out.thinkingLevelMap;
+            else out.thinkingLevelMap = THINKING_MAP[m.thinking];
+          }
           return out;
         });
       const body: Record<string, unknown> = {
@@ -308,7 +319,7 @@ export function ModelsPage() {
                     reasoning
                   </label>
                   <Select value={m.thinking} onChange={(e) => {
-                    const models = [...draft.models]; models[i] = { ...m, thinking: e.target.value as ThinkingPreset }; setDraft({ ...draft, models });
+                    const models = [...draft.models]; models[i] = { ...m, thinking: e.target.value as ThinkingPreset, thinkingDirty: true }; setDraft({ ...draft, models });
                   }}>
                     <option value="none">no thinking map</option>
                     <option value="standard">low / medium / high</option>

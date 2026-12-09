@@ -28,6 +28,11 @@ const fakeFactoryd = Bun.serve({
         return Response.json({ slug: "demo", path: "/x/secrets.env", expected: ["A"], set: [], missing: ["A"] });
       return Response.json({ ok: true, vars: 1, changed: ["A"], deleted: [], set: ["A"], missing: [] });
     }
+    if (/^\/repos\/[^/]+\/unblock$/.test(u.pathname) && body.includes('"issue":13'))
+      return Response.json(
+        { dropped: false, refused: true, note: "a lap may be LIVE for #13 — re-run with force after it finishes" },
+        { status: 409 }
+      );
     if (/^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(u.pathname))
       return Response.json({ ok: true, path: u.pathname });
     if (/^\/repos\/[^/]+\/config$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} } });
@@ -44,6 +49,8 @@ process.env.DASHBOARD_FACTORYD_URL = `http://127.0.0.1:${fakeFactoryd.port}`;
 afterAll(() => fakeFactoryd.stop(true));
 
 const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet, route } = await import("../bin/dashboard");
+const { actionError } = await import("../dashboard-ui/src/lib/action-error");
+const { settingsDiff } = await import("../dashboard-ui/src/lib/settings-diff");
 
 const R1 = "techafreshh/alpha";
 const R2 = "techafreshh/beta";
@@ -541,6 +548,59 @@ describe("dashboard model-admin proxy (writes stay in the daemon)", () => {
     );
     expect(cross!.status).toBe(403);
     expect(fakeCalls.length).toBe(4);
+  });
+
+  test("a refused unblock keeps its 409 note and the UI surfaces it, not 'HTTP 409'", async () => {
+    fakeCalls.length = 0;
+    const res = await route(
+      url("/api/actions/unblock"),
+      req("/api/actions/unblock", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", issue: 13 }),
+      })
+    );
+    expect(res!.status).toBe(409);
+    const body = (await res!.json()) as any;
+    expect(body.note).toContain("may be LIVE");
+    expect(body.error).toBeUndefined();
+    expect(actionError(body, 409)).toContain("may be LIVE");
+    // an error body still wins, and a bodiless failure keeps the status text
+    expect(actionError({ error: "nope" }, 422)).toBe("nope");
+    expect(actionError({}, 500)).toBe("HTTP 500");
+  });
+
+  test("unblock rejects a non-positive or fractional issue at the proxy", async () => {
+    for (const issue of [null, true, 0, -1, 1.5, "7"]) {
+      const res = await route(
+        url("/api/actions/unblock"),
+        req("/api/actions/unblock", {
+          method: "POST",
+          headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+          body: JSON.stringify({ slug: "demo", issue }),
+        })
+      );
+      expect(res!.status).toBe(422);
+    }
+  });
+
+  test("settingsDiff clears a deleted key with null and omits unchanged subtrees", () => {
+    const original = {
+      limits: { daily_cost_usd: 3, daily_attempts: 60 },
+      attempts: 4,
+      ui: { enabled: true },
+      skip_labels: ["wontfix"],
+    };
+    const next = { limits: { daily_cost_usd: 5 }, attempts: 4, ui: { enabled: true }, skip_labels: [] };
+    expect(settingsDiff(original, next, ["limits", "attempts", "ui", "skip_labels"])).toEqual({
+      limits: { daily_cost_usd: 5, daily_attempts: null },
+      skip_labels: [],
+    });
+    // a deleted top-level key, and a no-op edit that sends nothing
+    expect(settingsDiff(original, {}, ["limits", "attempts"])).toEqual({ limits: null, attempts: null });
+    expect(settingsDiff(original, original, ["limits", "attempts", "ui"])).toEqual({});
+    // keys outside the allowlist never enter the patch
+    expect(settingsDiff({}, { env: { mode: "host" } }, ["limits"])).toEqual({});
   });
 
   test("GET /api/config and POST /api/models/assign proxy the assignment path", async () => {

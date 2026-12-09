@@ -89,6 +89,24 @@ describe("model admin — roster reads", () => {
       supported: ["low", "medium", "high"],
       unsupported: ["off"],
     });
+    // the raw map rides along so an edit can preserve a custom mapping the
+    // UI's three presets cannot express
+    expect(meta.models[0].thinkingLevelMap).toEqual({ off: null, low: "low", medium: "medium", high: "high" });
+  });
+
+  test("a custom thinkingLevelMap round-trips verbatim through the roster", async () => {
+    await opsModelUpsert(
+      state,
+      {
+        id: "river",
+        baseUrl: "https://api.river.ai/v1",
+        api: "openai-completions",
+        models: [{ id: "glm-flash", thinkingLevelMap: { low: "low", medium: "medium", high: "xhigh" } }],
+      },
+      { smoke: false }
+    );
+    const river = modelsOverview().providers.find((p) => p.name === "river")!;
+    expect(river.models[0].thinkingLevelMap).toEqual({ low: "low", medium: "medium", high: "xhigh" });
   });
 });
 

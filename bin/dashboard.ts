@@ -1296,8 +1296,11 @@ async function actionMutation(req: Request, url: URL): Promise<Response> {
   if (p === "/api/actions/pause")
     return proxyFactoryd(`/repos/${slug}/${parsed.paused === false ? "unpause" : "pause"}`, { method: "POST", body: "{}" });
   if (p === "/api/actions/unblock") {
-    const issue = Number(parsed.issue);
-    if (!Number.isFinite(issue)) return Response.json({ error: "unblock needs {issue: <number>}" }, { status: 422 });
+    const issue = parsed.issue;
+    // Number(null) is 0 and Number(true) is 1 — require the JSON number the
+    // daemon's ledger lookup expects, not a coerced truthy
+    if (typeof issue !== "number" || !Number.isInteger(issue) || issue <= 0)
+      return Response.json({ error: "unblock needs {issue: <positive integer>}" }, { status: 422 });
     return proxyFactoryd(`/repos/${slug}/unblock`, {
       method: "POST",
       body: JSON.stringify({ issue, prune: parsed.prune === true, force: parsed.force === true }),
@@ -1342,7 +1345,10 @@ export async function route(url: URL, req?: Request): Promise<Response | null> {
   // never holds the roster file or a provider key
   if (p === "/api/models" && (!req || req.method === "GET")) return proxyFactoryd("/models");
   if (req && req.method === "POST" && p === "/api/models/assign") return assignmentMutation(req);
-  if (req && req.method !== "GET" && p.startsWith("/api/models/")) return modelMutation(req, url);
+  // only the two verbs the model admin implements: HEAD/OPTIONS/PUT must not
+  // reach a handler that reads a body
+  if (req && (req.method === "POST" || req.method === "DELETE") && p.startsWith("/api/models/"))
+    return modelMutation(req, url);
   if (p === "/api/config" && (!req || req.method === "GET")) {
     const slug = sp.get("slug");
     if (!slug) return Response.json({ error: "usage: GET /api/config?slug=<slug>" }, { status: 400 });

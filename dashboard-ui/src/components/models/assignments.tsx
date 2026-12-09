@@ -30,7 +30,10 @@ function rowsFor(roster: ModelProvider[], cfg: RepoConfigView): Row[] {
   return STAGES.map((stage) => {
     const raw = stage === "default" ? def : cfg.models?.[stage];
     const override = stage === "default" || (raw !== undefined && raw !== null);
-    const entry = raw ?? def;
+    // show the EFFECTIVE entry: a stage override inherits any field it does
+    // not set from models.default (resolveModels spreads default under the
+    // stage), so a blank field here must not hide an inherited value
+    const entry = override && stage !== "default" ? { ...def, ...raw } : def;
     const provider = entry?.provider || fallbackProvider;
     const model = entry?.model || firstModel(roster, provider) || fallbackModel;
     return {
@@ -92,13 +95,18 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
           continue;
         }
         if (!row.provider || !row.model) throw new Error(`${row.stage}: pick a provider and model`);
-        const entry: ModelAssignment = { provider: row.provider, model: row.model };
-        if (row.thinking) entry.thinking = row.thinking;
-        const fallback = row.fallback
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        if (fallback.length > 0) entry.fallback = fallback;
+        // explicit null/[]: opsSetConfig deep-merges objects, so an omitted
+        // thinking/fallback key would keep the stored value and a "clear"
+        // would silently save nothing
+        const entry: ModelAssignment = {
+          provider: row.provider,
+          model: row.model,
+          thinking: row.thinking || null,
+          fallback: row.fallback
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        };
         models[row.stage] = entry;
       }
       const r = await fetch("api/models/assign", {
@@ -125,7 +133,7 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
       <CardHeader
         title="Assignments"
         icon={<SlidersHorizontal className="size-3.5" />}
-        description="Which provider/model each stage uses. A stage without an override inherits models.default; the fallback chain is 'provider/model[:thinking]' strings tried on provider errors."
+        description="Which provider/model each stage uses. A stage without an override inherits models.default; fields on an override show the effective value and are saved explicitly (clearing thinking writes null, an empty fallback writes []). The fallback chain is 'provider/model[:thinking]' strings tried on provider errors."
         action={
           <Select value={slug} onChange={(e) => setSlug(e.target.value)}>
             {rows.map((r) => (
@@ -186,8 +194,13 @@ export function Assignments({ roster }: { roster: ModelProvider[] }) {
                   </label>
                   <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
                     Thinking
-                    <Select value={row.thinking} disabled={disabled} onChange={(e) => setRow(row.stage, { thinking: e.target.value })}>
-                      <option value="">provider default</option>
+                    <Select
+                      value={row.thinking}
+                      disabled={disabled}
+                      title="No explicit thinking level: the provider default applies. Clear a whole stage override to inherit models.default."
+                      onChange={(e) => setRow(row.stage, { thinking: e.target.value })}
+                    >
+                      <option value="">none (provider default)</option>
                       {(thinkingSupported ?? THINKING).map((level) => (
                         <option key={level} value={level}>{level}</option>
                       ))}

@@ -4,6 +4,7 @@ import { PageHeader } from "@/components/shell";
 import { LapsTable } from "@/components/laps-table";
 import { Badge, Button, Card, CardHeader, Empty, ErrorNote, Input, Kpi, Link, Meter, Table, Td, Th, Tr, type Tone } from "@/components/ui";
 import { useApi, type Project } from "@/lib/api";
+import { actionError } from "@/lib/action-error";
 import { href, setQuery, type Route } from "@/lib/router";
 import { ago, num, pct, usd } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -190,7 +191,7 @@ function ProjectActions({ p, reload }: { p: Project; reload: () => void }) {
         body: JSON.stringify(kind === "cleanup" ? {} : { slug: p.slug, ...body }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.error ?? `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(actionError(j, r.status));
       setMsg({ tone: "ok", text: summarize(kind, j) });
       reload();
     } catch (e: any) {
