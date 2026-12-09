@@ -145,25 +145,39 @@ recommendation**: always write the config with the chosen mode
 
 | mode | choose it when | needs | watch out |
 |---|---|---|---|
-| `host` | single-tenant repo; deps already on the host; quickest | nothing | plain processes on the factory host (inside the container on the Docker install); no isolation from that host; avoid with outside contributors |
-| `compose` | the repo already owns a compose file and the product needs its db/cache | Docker on the host; the compose file publishes the scenario ports on `127.0.0.1` | root-equivalent docker group; unavailable on the Docker install path |
-| `instabox` | the default machine lane: isolation, open egress, Docker inside | `INSTABOX_API_KEY`; `"snapshot": "shared-base"` | entry tier ≈ 5 concurrent machines |
-| `boxd` | you need more concurrency than instabox, or already run boxd | `BOXD_API_KEY`; `shared-base` | a repo still on the literal `factory-base-boxd-r1` lacks node and Chrome |
-| `daytona` | already paying for Daytona | `DAYTONA_API_KEY` with sandbox+snapshot write/delete scopes; `shared-base` | Tier 1/2 egress allowlist; ≈ 5 two-vCPU sandboxes |
-| `e2b` | already paying for E2B | `E2B_API_KEY`; `shared-base` | Hobby caps continuous runtime at 1 h and 10 concurrent; keep stage timeouts under ~50 min |
-| `instavm` | spill-over or last resort | `INSTAVM_API_KEY` **and a card on file even on Free**; per-repo bake (no shared base) | young platform; 3 GiB snapshot build disk; egress unverified |
-| `docker-cloud` | the Docker install (no host KVM), or no local images; per-lap isolation | `DOCKER_ID` + `DOCKER_PAT` with `sandbox:use`; `shared-base` | metered (~$0.14/h); default 10 attempts/day; the janitor is account-scoped |
+| `host` | single-tenant repo; deps already on the host; quickest | nothing | plain processes on the factory host (inside the container on the Docker install); no isolation from that host; Docker is only whatever the VPS has, and its containers outlive the lap; avoid with outside contributors |
+| `compose` | the repo already owns a compose file and the product needs its db/cache | Docker on the host; the compose file publishes the scenario ports on `127.0.0.1` | stages run inside the product's own compose service — the agent can reach those services but **cannot create new containers** (no docker socket); root-equivalent docker group; unavailable on the Docker install path |
+| `instabox` | **the default machine lane; Docker inside** — choose it when the implement agent must start services (db/cache/queue/browser) | `INSTABOX_API_KEY`; `"snapshot": "shared-base"` | entry tier ≈ 5 concurrent machines |
+| `boxd` | you need more concurrency than instabox, or already run boxd; **no Docker in the base** | `BOXD_API_KEY`; `shared-base` | use an embedded DB (SQLite/PGlite) or bake the service; verify any nested-Docker claim; a repo still on the literal `factory-base-boxd-r1` lacks node and Chrome |
+| `daytona` | already paying for Daytona; **no Docker in the base** | `DAYTONA_API_KEY` with sandbox+snapshot write/delete scopes; `shared-base` | Tier 1/2 egress allowlist; ≈ 5 two-vCPU sandboxes |
+| `e2b` | already paying for E2B; single-process or embedded-DB apps; **no Docker in the base** | `E2B_API_KEY`; `shared-base` | Hobby caps continuous runtime at 1 h and 10 concurrent; keep stage timeouts under ~50 min |
+| `instavm` | spill-over or last resort; **no Docker** | `INSTAVM_API_KEY` **and a card on file even on Free**; per-repo bake (no shared base) | young platform; 3 GiB snapshot build disk; egress unverified |
+| `docker-cloud` | **Docker inside**; the Docker install (no host KVM), or no local images; per-lap isolation | `DOCKER_ID` + `DOCKER_PAT` with `sandbox:use`; `shared-base` | metered (~$0.14/h); default 10 attempts/day; the janitor is account-scoped |
 
-**Policy.** If a machine-platform key is available, prefer a machine mode:
-`instabox` is the default lane, `boxd` when you need more concurrency,
-`docker-cloud` on the Docker install, `daytona`/`e2b` when already paying,
-`instavm` only after the gating smoke (operator-run:
-`bin/smoke-machine-platforms.ts --platform instavm`; `docs/execution-modes.md`).
-Use `host` only for a single-tenant repo with no outside contributors and its
-deps already on the host. Use `compose` only when the repo already owns a
-compose file (or will) and the host runs Docker. A repo on `shared-base` needs
-**no per-repo bake**; never point a repo at a snapshot name that does not
-exist.
+**Docker and services — ask before choosing the mode.** Will the implement
+agent need to start services (Postgres/MySQL, Redis, a queue, a browser farm)
+while it develops? If yes, choose a lane with a working Docker daemon:
+**`instabox`** (the default) or **`docker-cloud`**. Those are the lanes where
+the agent can `docker run` / `docker compose up` exactly like a laptop agent.
+`e2b`, `boxd`, `daytona` and `instavm` do **not** ship Docker in the dev base —
+use an embedded database (SQLite/PGlite), bake the service into the snapshot,
+or move the repo to a Docker lane; verify any nested-Docker claim with the
+gating smoke before relying on it. `compose` only exposes the product's own
+compose services; it does not give the agent a general Docker daemon. `host`
+has no isolation and its containers outlive the lap, so it is not a Docker
+lane for development. A product that only needs an embedded database does not
+need Docker at all — `e2b`/`boxd`/`daytona` are fine for it.
+
+**Policy.** First apply the Docker rule above. Then, if a machine-platform key
+is available, prefer a machine mode: `instabox` is the default lane, `boxd`
+when you need more concurrency, `docker-cloud` on the Docker install,
+`daytona`/`e2b` when already paying, `instavm` only after the gating smoke
+(operator-run: `bin/smoke-machine-platforms.ts --platform instavm`;
+`docs/execution-modes.md`). Use `host` only for a single-tenant repo with no
+outside contributors and its deps already on the host. Use `compose` only when
+the repo already owns a compose file (or will) and the host runs Docker. A repo
+on `shared-base` needs **no per-repo bake**; never point a repo at a snapshot
+name that does not exist.
 
 `doctor` shows which platforms have a baked `shared-base`. A platform missing
 there has no key or no base yet, so ask the operator rather than guessing.
