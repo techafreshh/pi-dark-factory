@@ -219,7 +219,10 @@ The roster itself is administered through the daemon (the dashboard's Models pag
 Provider reads report `keySet` / `keySource` (`inline|env|missing`) / `keyEnv` only — a key value
 is never returned by any route or receipt. `baseUrl` must be HTTPS; plain HTTP is accepted only
 for loopback, private LAN hosts and the key router's `host.docker.internal`, and in that case the
-key crosses that LAN in clear text.
+key crosses that LAN in clear text. A scoped dashboard key may write only a **literal** inline
+`apiKey`; pi's `!command` and `$VAR`/`${VAR}` value resolution and changes to an existing
+provider's `baseUrl` are operator-only (a stored `auth.json` credential could follow it). The
+operator key keeps the re-key-on-baseUrl-change rule.
 
 ## Deploying changes to the factory
 

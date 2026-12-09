@@ -256,6 +256,9 @@ export function ModelsPage() {
                   placeholder={draft.id && data.providers.some((p) => p.name === draft.id) ? "unchanged" : "sk-…"}
                   onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
                 />
+                <span className="text-[11px] text-muted-foreground/70">
+                  Literal value only from the dashboard; use the env-reference mode for $NAME. `!` commands and `$` interpolation are operator-only.
+                </span>
               </label>
             ) : (
               <label className="flex flex-col gap-1 text-xs text-muted-foreground">
