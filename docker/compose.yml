@@ -16,6 +16,8 @@ services:
     environment:
       # compose stops here with this message instead of starting a daemon that refuses to run
       FACTORY_API_KEY: ${FACTORY_API_KEY:?set FACTORY_API_KEY in docker/.env (openssl rand -hex 32)}
+      # scoped key the dashboard uses for its control-plane pages; only those routes
+      DASHBOARD_API_KEY: ${DASHBOARD_API_KEY:-}
       PDF_SCHEDULER_MINUTES: ${PDF_SCHEDULER_MINUTES:-15}
       # one tick shortly after start, so a laptop that slept through the quarter hours catches up
       PDF_TICK_ON_START: ${PDF_TICK_ON_START:-1}
@@ -49,6 +51,9 @@ services:
       DASHBOARD_PORT: "8787"
       DASHBOARD_STATE_DIR: /home/factory/state
       DASHBOARD_FACTORYD_HEALTH: http://factoryd:8077/health
+      DASHBOARD_FACTORYD_URL: http://factoryd:8077
+      # the control-plane pages proxy writes through factoryd with this scoped key
+      DASHBOARD_API_KEY: ${DASHBOARD_API_KEY:-}
       INSTABOX_API_KEY: ${INSTABOX_API_KEY:-}
       BOXD_API_KEY: ${BOXD_API_KEY:-}
       DAYTONA_API_KEY: ${DAYTONA_API_KEY:-}

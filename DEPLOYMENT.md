@@ -238,7 +238,8 @@ first issue is the end-to-end walking skeleton.
   - issue and PR comments;
   - the session files under `~/state/repos/<slug>/issues/<n>/`.
 
-  The read-only dashboard and hourly state backups are covered in `docs/operations.md`.
+  The telemetry dashboard (with the Models/Secrets pages), its scoped `DASHBOARD_API_KEY`, and hourly
+  state backups are covered in `docs/operations.md`.
 - **Updating the factory.**
   - Run `git pull --ff-only` in `~/pi-dark-factory`, plus `bun install` when `package.json`
     changed.

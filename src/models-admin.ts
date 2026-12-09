@@ -113,6 +113,9 @@ export interface PublicModel {
   maxTokens?: number;
   cost?: ModelFileEntry["cost"];
   thinking?: { supported: string[]; unsupported: string[] };
+  /** the raw map, so an edit can preserve a custom mapping the 3-preset UI
+   *  form cannot express (e.g. { high: "xhigh" }) */
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface PublicProvider {
@@ -186,6 +189,10 @@ export function publicProvider(id: string, p: any): PublicProvider {
               supported: Object.entries(map).filter(([, v]) => v !== null).map(([k]) => k),
               unsupported: Object.entries(map).filter(([, v]) => v === null).map(([k]) => k),
             },
+            // raw map for round-tripping an edit; the UI presets are lossy
+            ...(Object.values(map).every((v) => v === null || typeof v === "string")
+              ? { thinkingLevelMap: { ...(map as Record<string, string | null>) } }
+              : {}),
           }
         : {}),
     };

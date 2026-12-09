@@ -1,14 +1,57 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ledger } from "../src/ledger";
 import { parseSecretsFile } from "../src/secrets";
 
-// the dashboard module reads STATE_DIR at import — point it at a tmp dir
+// the dashboard module reads STATE_DIR/FACTORYD_URL at import — point them at
+// temp fixtures before the dynamic import
 const dir = mkdtempSync(join(tmpdir(), "pdfdash-"));
 process.env.DASHBOARD_STATE_DIR = dir;
-const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet } = await import("../bin/dashboard");
+const keyFile = join(dir, "dashboard.env");
+writeFileSync(keyFile, "DASHBOARD_API_KEY=scoped-test\n");
+process.env.DASHBOARD_ENV_FILE = keyFile;
+const fakeCalls: { method: string; path: string; key: string | null; body: string }[] = [];
+const fakeFactoryd = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const body = req.method === "GET" ? "" : await req.text();
+    fakeCalls.push({ method: req.method, path: u.pathname, key: req.headers.get("x-api-key"), body });
+    if (u.pathname === "/models") return Response.json({ providers: [{ name: "river", models: [] }] });
+    if (u.pathname === "/models/providers") return Response.json({ ok: true, provider: { name: "newp" } });
+    if (u.pathname.startsWith("/models/providers/")) return Response.json({ ok: true, removed: u.pathname.split("/").pop() });
+    if (u.pathname === "/models/smoke") return Response.json({ ok: true, provider: "river", model: "glm", latency_ms: 3 });
+    if (/^\/repos\/[^/]+\/secrets$/.test(u.pathname)) {
+      if (req.method === "GET")
+        return Response.json({ slug: "demo", path: "/x/secrets.env", expected: ["A"], set: [], missing: ["A"] });
+      return Response.json({ ok: true, vars: 1, changed: ["A"], deleted: [], set: ["A"], missing: [] });
+    }
+    if (/^\/repos\/[^/]+\/unblock$/.test(u.pathname) && body.includes('"issue":13'))
+      return Response.json(
+        { dropped: false, refused: true, note: "a lap may be LIVE for #13 — re-run with force after it finishes" },
+        { status: 409 }
+      );
+    if (/^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(u.pathname))
+      return Response.json({ ok: true, path: u.pathname });
+    if (/^\/repos\/[^/]+\/config$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} } });
+    if (/^\/repos\/[^/]+\/models$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} }, warnings: [] });
+    if (/^\/repos\/[^/]+\/settings$/.test(u.pathname)) return Response.json({ config: { attempts: 4 }, warnings: [] });
+    if (/^\/repos\/[^/]+\/scenario$/.test(u.pathname))
+      return Response.json({ slug: "demo", kind: "runtime", scenario: { name: "runtime" } });
+    if (/^\/repos\/[^/]+\/scenario\/lint$/.test(u.pathname)) return Response.json({ ok: true, warnings: [] });
+    if (u.pathname === "/cleanup") return Response.json({ log: ["clean"] });
+    return Response.json({ error: "not found" }, { status: 404 });
+  },
+});
+process.env.DASHBOARD_FACTORYD_URL = `http://127.0.0.1:${fakeFactoryd.port}`;
+afterAll(() => fakeFactoryd.stop(true));
+
+const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet, route } = await import("../bin/dashboard");
+const { actionError } = await import("../dashboard-ui/src/lib/action-error");
+const { settingsDiff } = await import("../dashboard-ui/src/lib/settings-diff");
+const { assignmentPatch } = await import("../dashboard-ui/src/lib/assignment-patch");
 
 const R1 = "techafreshh/alpha";
 const R2 = "techafreshh/beta";
@@ -347,5 +390,317 @@ describe("secret (machine-panel keys: environment first, then the key file)", ()
   });
   test("neither the variable nor a readable file gives null", () => {
     withEnv(undefined, () => expect(secret(NAME, join(dir, "missing.env"))).toBeNull());
+  });
+});
+
+describe("dashboard model-admin proxy (writes stay in the daemon)", () => {
+  const url = (p: string) => new URL(`http://dash${p}`);
+  const req = (p: string, init?: RequestInit) => new Request(`http://dash${p}`, init);
+
+  test("GET /api/models forwards with the scoped dashboard key", async () => {
+    fakeCalls.length = 0;
+    const r = await route(url("/api/models"), req("/api/models"));
+    expect(r!.status).toBe(200);
+    expect(fakeCalls).toEqual([{ method: "GET", path: "/models", key: "scoped-test", body: "" }]);
+  });
+
+  test("POST /api/models/providers refuses cross-origin and proxies same-origin", async () => {
+    fakeCalls.length = 0;
+    const cross = await route(
+      url("/api/models/providers"),
+      req("/api/models/providers", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(cross!.status).toBe(403);
+    expect(fakeCalls.length).toBe(0);
+
+    const ok = await route(
+      url("/api/models/providers"),
+      req("/api/models/providers", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: '{"id":"newp"}',
+      })
+    );
+    expect(ok!.status).toBe(200);
+    expect(fakeCalls).toEqual([{ method: "POST", path: "/models/providers", key: "scoped-test", body: '{"id":"newp"}' }]);
+  });
+
+  test("DELETE and smoke route through the daemon", async () => {
+    fakeCalls.length = 0;
+    const del = await route(
+      url("/api/models/providers/river"),
+      req("/api/models/providers/river", { method: "DELETE", headers: { origin: "http://dash", "x-forwarded-host": "dash" } })
+    );
+    expect(del!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "DELETE", path: "/models/providers/river", key: "scoped-test" });
+
+    const smoke = await route(
+      url("/api/models/smoke"),
+      req("/api/models/smoke", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: '{"provider":"river","model":"glm"}',
+      })
+    );
+    expect(smoke!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({ method: "POST", path: "/models/smoke", body: '{"provider":"river","model":"glm"}' });
+  });
+
+  test("GET/POST /api/secrets proxy names/status and write-only patches", async () => {
+    fakeCalls.length = 0;
+    const read = await route(url("/api/secrets?slug=demo"), req("/api/secrets?slug=demo"));
+    expect(read!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "GET", path: "/repos/demo/secrets", key: "scoped-test" });
+
+    const cross = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", set: { A: "v" } }),
+      })
+    );
+    expect(cross!.status).toBe(403);
+
+    const write = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", set: { A: "v" } }),
+      })
+    );
+    expect(write!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({
+      method: "POST",
+      path: "/repos/demo/secrets",
+      key: "scoped-test",
+      body: '{"set":{"A":"v"}}',
+    });
+
+    const noSlug = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(noSlug!.status).toBe(400);
+  });
+
+  test("POST /api/actions/* proxies control-plane writes with the scoped key", async () => {
+    fakeCalls.length = 0;
+    const tick = await route(
+      url("/api/actions/tick"),
+      req("/api/actions/tick", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo" }),
+      })
+    );
+    expect(tick!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/tick", key: "scoped-test", body: "{}" });
+
+    const pause = await route(
+      url("/api/actions/pause"),
+      req("/api/actions/pause", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", paused: false }),
+      })
+    );
+    expect(pause!.status).toBe(200);
+    expect(fakeCalls[1].path).toBe("/repos/demo/unpause");
+
+    const unblock = await route(
+      url("/api/actions/unblock"),
+      req("/api/actions/unblock", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", issue: 7, prune: true }),
+      })
+    );
+    expect(unblock!.status).toBe(200);
+    expect(fakeCalls[2]).toMatchObject({ path: "/repos/demo/unblock", body: '{"issue":7,"prune":true,"force":false}' });
+
+    const cleanup = await route(
+      url("/api/actions/cleanup"),
+      req("/api/actions/cleanup", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(cleanup!.status).toBe(200);
+    expect(fakeCalls[3]).toMatchObject({ path: "/cleanup", key: "scoped-test" });
+
+    const cross = await route(
+      url("/api/actions/tick"),
+      req("/api/actions/tick", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo" }),
+      })
+    );
+    expect(cross!.status).toBe(403);
+    expect(fakeCalls.length).toBe(4);
+  });
+
+  test("a refused unblock keeps its 409 note and the UI surfaces it, not 'HTTP 409'", async () => {
+    fakeCalls.length = 0;
+    const res = await route(
+      url("/api/actions/unblock"),
+      req("/api/actions/unblock", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", issue: 13 }),
+      })
+    );
+    expect(res!.status).toBe(409);
+    const body = (await res!.json()) as any;
+    expect(body.note).toContain("may be LIVE");
+    expect(body.error).toBeUndefined();
+    expect(actionError(body, 409)).toContain("may be LIVE");
+    // an error body still wins, and a bodiless failure keeps the status text
+    expect(actionError({ error: "nope" }, 422)).toBe("nope");
+    expect(actionError({}, 500)).toBe("HTTP 500");
+  });
+
+  test("unblock rejects a non-positive or fractional issue at the proxy", async () => {
+    for (const issue of [null, true, 0, -1, 1.5, "7"]) {
+      const res = await route(
+        url("/api/actions/unblock"),
+        req("/api/actions/unblock", {
+          method: "POST",
+          headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+          body: JSON.stringify({ slug: "demo", issue }),
+        })
+      );
+      expect(res!.status).toBe(422);
+    }
+  });
+
+  test("settingsDiff clears a deleted key with null and omits unchanged subtrees", () => {
+    const original = {
+      limits: { daily_cost_usd: 3, daily_attempts: 60 },
+      attempts: 4,
+      ui: { enabled: true },
+      skip_labels: ["wontfix"],
+    };
+    const next = { limits: { daily_cost_usd: 5 }, attempts: 4, ui: { enabled: true }, skip_labels: [] };
+    expect(settingsDiff(original, next, ["limits", "attempts", "ui", "skip_labels"])).toEqual({
+      limits: { daily_cost_usd: 5, daily_attempts: null },
+      skip_labels: [],
+    });
+    // a deleted top-level key, and a no-op edit that sends nothing
+    expect(settingsDiff(original, {}, ["limits", "attempts"])).toEqual({ limits: null, attempts: null });
+    expect(settingsDiff(original, original, ["limits", "attempts", "ui"])).toEqual({});
+    // keys outside the allowlist never enter the patch
+    expect(settingsDiff({}, { env: { mode: "host" } }, ["limits"])).toEqual({});
+  });
+
+  test("assignmentPatch writes only changed fields so inheritance survives", () => {
+    const base = [
+      { stage: "default", override: true, unset: false, provider: "a", model: "m", thinking: "high", fallback: "x/y" },
+      { stage: "implement", override: true, unset: false, provider: "a", model: "m", thinking: "high", fallback: "x/y" },
+    ];
+    const current = {
+      models: {
+        default: { provider: "a", model: "m", thinking: "high", fallback: ["x/y"] },
+        implement: { provider: "a", model: "m" },
+      },
+    };
+    // an untouched override writes nothing, so it keeps inheriting
+    // thinking/fallback from models.default
+    expect(assignmentPatch(base.map((r) => ({ ...r })), base, current.models)).toEqual({});
+    // a clear sends only the explicit null / []
+    const cleared = base.map((r) => ({ ...r }));
+    cleared[1].thinking = "";
+    expect(assignmentPatch(cleared, base, current.models)).toEqual({ implement: { thinking: null } });
+    const noFb = base.map((r) => ({ ...r }));
+    noFb[1].fallback = "";
+    expect(assignmentPatch(noFb, base, current.models)).toEqual({ implement: { fallback: [] } });
+    // a newly created override writes provider/model, not inherited fields
+    const wasInherit = base.map((r, i) => (i === 1 ? { ...r, override: false } : { ...r }));
+    expect(assignmentPatch(base.map((r) => ({ ...r })), wasInherit, { default: { provider: "a", model: "m" } })).toEqual({
+      implement: { provider: "a", model: "m" },
+    });
+    // an unset default row is not silently filled with roster[0]
+    const unset = [{ stage: "default", override: true, unset: true, provider: "", model: "", thinking: "", fallback: "" }];
+    expect(assignmentPatch(unset, unset, { default: {} })).toEqual({});
+    // changing only the default thinking sends only that key
+    const dRows = base.map((r) => ({ ...r }));
+    dRows[0].thinking = "low";
+    expect(assignmentPatch(dRows, base, current.models)).toEqual({ default: { thinking: "low" } });
+  });
+
+  test("GET /api/config and POST /api/models/assign proxy the assignment path", async () => {
+    fakeCalls.length = 0;
+    const cfgRead = await route(url("/api/config?slug=demo"), req("/api/config?slug=demo"));
+    expect(cfgRead!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "GET", path: "/repos/demo/config", key: "scoped-test" });
+
+    const assign = await route(
+      url("/api/models/assign"),
+      req("/api/models/assign", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", models: { default: { provider: "river", model: "glm" } } }),
+      })
+    );
+    expect(assign!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({
+      method: "POST",
+      path: "/repos/demo/models",
+      key: "scoped-test",
+      body: '{"models":{"default":{"provider":"river","model":"glm"}}}',
+    });
+  });
+
+  test("settings and scenario lint proxy through the daemon", async () => {
+    fakeCalls.length = 0;
+    const cfg = await route(
+      url("/api/settings"),
+      req("/api/settings", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", patch: { attempts: 4 } }),
+      })
+    );
+    expect(cfg!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/settings", body: "{\"attempts\":4}", key: "scoped-test" });
+
+    const read = await route(url("/api/scenario?slug=demo&kind=holdout"), req("/api/scenario?slug=demo&kind=holdout"));
+    expect(read!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({ method: "GET", path: "/repos/demo/scenario", key: "scoped-test" });
+
+    const lint = await route(
+      url("/api/scenario/lint"),
+      req("/api/scenario/lint", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", kind: "runtime", content: '{"name":"runtime"}' }),
+      })
+    );
+    expect(lint!.status).toBe(200);
+    expect(fakeCalls[2]).toMatchObject({
+      method: "POST",
+      path: "/repos/demo/scenario/lint",
+      key: "scoped-test",
+      body: JSON.stringify({ kind: "runtime", content: '{"name":"runtime"}' }),
+    });
+  });
+
+  test("a missing scoped key is a clear 503, not a silent file write", async () => {
+    writeFileSync(keyFile, "");
+    const r = await route(url("/api/models"), req("/api/models"));
+    expect(r!.status).toBe(503);
+    expect((await r!.json()).error).toMatch(/DASHBOARD_API_KEY/);
+    writeFileSync(keyFile, "DASHBOARD_API_KEY=scoped-test\n");
   });
 });

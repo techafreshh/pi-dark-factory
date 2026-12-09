@@ -1,14 +1,19 @@
 /**
- * Factory telemetry dashboard — a READ-ONLY sidecar.
+ * Factory telemetry dashboard — a READ-ONLY sidecar plus a narrow model/secret
+ * admin proxy for the human control plane.
  *
  * Opens factory.db in SQLite readonly mode (it physically cannot write),
  * tails laps.log, reads paused markers and per-issue session files, and
  * optionally lists the lap machines on all five machine platforms. Serves the built React app
  * plus a small JSON API on its own port. The factory never knows it exists:
  * no imports from src/, no writes, no locks, no ledger schema opinions beyond
- * SELECTs. Default bind 10.0.1.1 (the web_gateway bridge — reachable by the
- * Caddy container at that address, unreachable publicly; auth lives on the
- * Caddyfile block).
+ * SELECTs. Model and per-repo secret administration are the mutation paths:
+ * the dashboard proxies POST/DELETE /api/models/* and /api/secrets to
+ * factoryd with a key scoped to those routes, so validation, smoke tests,
+ * receipts, secret parsing and the atomic writes stay in the engine. The
+ * dashboard never reads a secret value. Default bind 10.0.1.1 (the web_gateway bridge —
+ * reachable by the Caddy container at that address, unreachable publicly;
+ * auth lives on the Caddyfile block).
  *
  *   GET /api/summary              overview: KPIs, needs-you, live laps, charts
  *   GET /api/projects             one row per repo with lap/cost stats
@@ -17,6 +22,19 @@
  *   GET /api/session?slug&issue&file   one session file, parsed into messages
  *   GET /api/activity?slug&q&limit     laps.log tail, filtered
  *   GET /api/scheduling           slot pools, waiting queue, lanes, merge queues, spill-over
+ *   GET /api/models               provider roster (keys stripped)
+ *   POST /api/models/providers    add/update a provider (smoked by default)
+ *   DELETE /api/models/providers/:id   remove an unreferenced provider
+ *   POST /api/models/smoke        test one roster model
+ *   GET /api/config?slug=         effective repo config (origin_url redacted)
+ *   POST /api/settings            safe config subset patch {slug, patch}
+ *   POST /api/models/assign       models-only config patch
+ *   GET /api/scenario?slug=&kind= stored runtime/holdout scenario
+ *   POST /api/scenario/lint       parse/lint an edited scenario (never saves)
+ *   GET /api/secrets?slug=        declared/set/missing names (never values)
+ *   POST /api/secrets             write-only {slug, set?, delete?} or {slug, content}
+ *   POST /api/actions/tick|pause|unblock|acceptance|security   human control actions
+ *   POST /api/cleanup             fleet cleanup
  */
 import { Database } from "bun:sqlite";
 import { existsSync, openSync, readFileSync, readSync, closeSync, readdirSync, statSync } from "node:fs";
@@ -27,6 +45,8 @@ const HOST = process.env.DASHBOARD_HOST ?? "10.0.1.1";
 const PORT = Number(process.env.DASHBOARD_PORT ?? 8787);
 const MACHINES_URL = process.env.DASHBOARD_MACHINES_URL ?? "https://api.instabox.sh/v1/machines";
 const FACTORYD_HEALTH = process.env.DASHBOARD_FACTORYD_HEALTH ?? "http://127.0.0.1:8077/health";
+/** the daemon the Models page writes through (mutations never touch files) */
+const FACTORYD_URL = (process.env.DASHBOARD_FACTORYD_URL ?? "http://127.0.0.1:8077").replace(/\/+$/, "");
 const KEY_FILE = process.env.DASHBOARD_ENV_FILE ?? "/home/factory/dashboard.env";
 
 const DB_PATH = join(STATE_DIR, "factory.db");
@@ -1105,10 +1125,253 @@ function withDb<T>(f: (db: Database) => T): T {
   }
 }
 
-export async function route(url: URL): Promise<Response | null> {
+/** Same-origin guard for model writes: Authelia answers with a cookie, so a
+ *  cross-site form post must never reach the daemon even though the dashboard
+ *  itself sits behind SSO. Browsers send Origin on POST/DELETE; non-browser
+ *  clients (a test, curl) send none and are not cookie-driven CSRF. */
+function sameOrigin(req: Request): boolean {
+  const site = req.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin" && site !== "none") return false;
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  // Caddy terminates TLS and forwards the public host; fall back to Host for
+  // direct loopback use.
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+  try {
+    return !!host && new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+/** Proxy a model-admin call to factoryd. The dashboard holds only the scoped
+ *  DASHBOARD_API_KEY (from its 600-mode env file); it never reads models.json
+ *  or writes a file itself. */
+async function proxyFactoryd(path: string, init: RequestInit = {}): Promise<Response> {
+  const key = secret("DASHBOARD_API_KEY");
+  if (!key)
+    return Response.json(
+      { error: "DASHBOARD_API_KEY is not set in dashboard.env — set the same scoped key in factoryd.env and restart both services" },
+      { status: 503 }
+    );
+  const headers = new Headers(init.headers);
+  headers.set("x-api-key", key);
+  if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
+  let res: Response;
+  try {
+    res = await fetch(FACTORYD_URL + path, { ...init, headers });
+  } catch (e: any) {
+    return Response.json(
+      { error: `factoryd unreachable at ${FACTORYD_URL}: ${String(e?.message ?? e).slice(0, 200)}` },
+      { status: 502 }
+    );
+  }
+  const body = await res.text();
+  return new Response(body, {
+    status: res.status,
+    headers: {
+      "content-type": res.headers.get("content-type") ?? "application/json",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/** Models → Assignments: a models-only config patch. The daemon validates the
+ *  provider roster and thinking levels before writing config.json. */
+async function assignmentMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin assignment refused" }, { status: 403 });
+  const body = await req.text();
+  if (body.length > 100_000) return Response.json({ error: "assignment body too large" }, { status: 413 });
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return Response.json({ error: "body must be JSON {slug, models}" }, { status: 400 });
+  }
+  if (
+    !parsed ||
+    typeof parsed.slug !== "string" ||
+    !parsed.slug ||
+    !parsed.models ||
+    typeof parsed.models !== "object" ||
+    Array.isArray(parsed.models)
+  )
+    return Response.json({ error: "body must be {slug, models: {...}}" }, { status: 400 });
+  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/models`, {
+    method: "POST",
+    body: JSON.stringify({ models: parsed.models }),
+  });
+}
+
+/** The settings editor: a strict safe subset of config (limits,
+ *  secrets_stages, scheduling, acceptance, timeouts, merge, attempts,
+ *  skip_labels, discoveries, ui). Full config writes — pi.binary, pass_env,
+ *  trusted_authors — are operator-only because they reach host code. */
+async function settingsMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin settings write refused" }, { status: 403 });
+  const body = await req.text();
+  if (body.length > 200_000) return Response.json({ error: "settings body too large" }, { status: 413 });
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return Response.json({ error: "body must be JSON {slug, patch}" }, { status: 400 });
+  }
+  if (!parsed || typeof parsed.slug !== "string" || !parsed.slug || !parsed.patch || typeof parsed.patch !== "object" || Array.isArray(parsed.patch))
+    return Response.json({ error: "body must be {slug, patch: {...}}" }, { status: 400 });
+  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/settings`, {
+    method: "POST",
+    body: JSON.stringify(parsed.patch),
+  });
+}
+
+/** Scenario editor: LINT ONLY. A scenario's start command runs on the host,
+ *  so saving one stays with the operator key/CLI; the dashboard can parse and
+ *  lint an edit before the operator applies it. */
+async function scenarioLintMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin scenario lint refused" }, { status: 403 });
+  const body = await req.text();
+  if (body.length > 2_000_000) return Response.json({ error: "scenario body too large" }, { status: 413 });
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return Response.json({ error: "body must be JSON {slug, kind, content}" }, { status: 400 });
+  }
+  if (
+    !parsed ||
+    typeof parsed.slug !== "string" ||
+    !parsed.slug ||
+    (parsed.kind !== "runtime" && parsed.kind !== "holdout") ||
+    typeof parsed.content !== "string" ||
+    !parsed.content.trim()
+  )
+    return Response.json({ error: "body must be {slug, kind: 'runtime'|'holdout', content}" }, { status: 400 });
+  return proxyFactoryd(`/repos/${encodeURIComponent(parsed.slug)}/scenario/lint`, {
+    method: "POST",
+    body: JSON.stringify({ kind: parsed.kind, content: parsed.content }),
+  });
+}
+
+async function secretsMutation(req: Request): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin secret write refused" }, { status: 403 });
+  const body = await req.text();
+  if (body.length > 200_000) return Response.json({ error: "secrets body too large" }, { status: 413 });
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return Response.json({ error: "body must be JSON {slug, set?, delete?} or {slug, content}" }, { status: 400 });
+  }
+  if (!parsed || typeof parsed !== "object" || typeof parsed.slug !== "string" || !parsed.slug)
+    return Response.json({ error: "body must be {slug, set?, delete?} or {slug, content}" }, { status: 400 });
+  const { slug, ...payload } = parsed;
+  return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/secrets`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+/** The human control-plane actions: pause/resume, tick now, unblock,
+ *  acceptance walk, security scan and cleanup. Writes go through factoryd so
+ *  the ledger, receipts and pidfiles stay authoritative. */
+async function actionMutation(req: Request, url: URL): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin action refused" }, { status: 403 });
+  const p = url.pathname.replace(/^\/dashboard(?=\/)/, "");
+  const body = await req.text();
+  if (body.length > 100_000) return Response.json({ error: "action body too large" }, { status: 413 });
+  let parsed: any = {};
+  if (body) {
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return Response.json({ error: "action body must be JSON" }, { status: 400 });
+    }
+  }
+  if (p === "/api/cleanup" || p === "/api/actions/cleanup") return proxyFactoryd("/cleanup", { method: "POST", body: "{}" });
+  if (typeof parsed?.slug !== "string" || !parsed.slug)
+    return Response.json({ error: "action body must include {slug}" }, { status: 400 });
+  const slug = encodeURIComponent(parsed.slug);
+  if (p === "/api/actions/tick") return proxyFactoryd(`/repos/${slug}/tick`, { method: "POST", body: "{}" });
+  if (p === "/api/actions/pause")
+    return proxyFactoryd(`/repos/${slug}/${parsed.paused === false ? "unpause" : "pause"}`, { method: "POST", body: "{}" });
+  if (p === "/api/actions/unblock") {
+    const issue = parsed.issue;
+    // Number(null) is 0 and Number(true) is 1 — require the JSON number the
+    // daemon's ledger lookup expects, not a coerced truthy
+    if (typeof issue !== "number" || !Number.isInteger(issue) || issue <= 0)
+      return Response.json({ error: "unblock needs {issue: <positive integer>}" }, { status: 422 });
+    return proxyFactoryd(`/repos/${slug}/unblock`, {
+      method: "POST",
+      body: JSON.stringify({ issue, prune: parsed.prune === true, force: parsed.force === true }),
+    });
+  }
+  if (p === "/api/actions/acceptance") return proxyFactoryd(`/repos/${slug}/acceptance/run`, { method: "POST", body: "{}" });
+  if (p === "/api/actions/security") return proxyFactoryd(`/repos/${slug}/security/scan`, { method: "POST", body: "{}" });
+  return Response.json({ error: "not found" }, { status: 404 });
+}
+
+async function modelMutation(req: Request, url: URL): Promise<Response> {
+  if (!sameOrigin(req)) return Response.json({ error: "cross-origin model write refused" }, { status: 403 });
+  const p = url.pathname.replace(/^\/dashboard(?=\/)/, "");
+  if (p === "/api/models/providers") {
+    const body = await req.text();
+    if (body.length > 1_000_000) return Response.json({ error: "model patch too large" }, { status: 413 });
+    return proxyFactoryd("/models/providers", { method: "POST", body });
+  }
+  const del = /^\/api\/models\/providers\/([^/]+)$/.exec(p);
+  if (del) {
+    let id: string;
+    try {
+      id = decodeURIComponent(del[1]);
+    } catch {
+      return Response.json({ error: "bad provider id: malformed percent-encoding" }, { status: 400 });
+    }
+    return proxyFactoryd(`/models/providers/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+  if (p === "/api/models/smoke") {
+    const body = await req.text();
+    if (body.length > 100_000) return Response.json({ error: "smoke body too large" }, { status: 413 });
+    return proxyFactoryd("/models/smoke", { method: "POST", body });
+  }
+  return Response.json({ error: "not found" }, { status: 404 });
+}
+
+export async function route(url: URL, req?: Request): Promise<Response | null> {
   const p = url.pathname.replace(/^\/dashboard(?=\/)/, "");
   const sp = url.searchParams;
   if (p === "/health") return Response.json({ ok: true });
+  // the Models page: reads and writes both go to the daemon, so the dashboard
+  // never holds the roster file or a provider key
+  if (p === "/api/models" && (!req || req.method === "GET")) return proxyFactoryd("/models");
+  if (req && req.method === "POST" && p === "/api/models/assign") return assignmentMutation(req);
+  // only the two verbs the model admin implements: HEAD/OPTIONS/PUT must not
+  // reach a handler that reads a body
+  if (req && (req.method === "POST" || req.method === "DELETE") && p.startsWith("/api/models/"))
+    return modelMutation(req, url);
+  if (p === "/api/config" && (!req || req.method === "GET")) {
+    const slug = sp.get("slug");
+    if (!slug) return Response.json({ error: "usage: GET /api/config?slug=<slug>" }, { status: 400 });
+    return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/config`);
+  }
+  if (req && req.method === "POST" && p === "/api/settings") return settingsMutation(req);
+  if (p === "/api/scenario" && (!req || req.method === "GET")) {
+    const slug = sp.get("slug");
+    const kind = sp.get("kind") === "holdout" ? "holdout" : "runtime";
+    if (!slug) return Response.json({ error: "usage: GET /api/scenario?slug=<slug>&kind=runtime|holdout" }, { status: 400 });
+    return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/scenario?kind=${kind}`);
+  }
+  if (req && req.method === "POST" && p === "/api/scenario/lint") return scenarioLintMutation(req);
+  // the Secrets page: names/status reads and write-only patches both go to
+  // the daemon (which owns the 600-mode file); the dashboard never sees a value
+  if (p === "/api/secrets" && (!req || req.method === "GET")) {
+    const slug = sp.get("slug");
+    if (!slug) return Response.json({ error: "usage: GET /api/secrets?slug=<slug>" }, { status: 400 });
+    return proxyFactoryd(`/repos/${encodeURIComponent(slug)}/secrets`);
+  }
+  if (req && req.method === "POST" && p === "/api/secrets") return secretsMutation(req);
+  if (req && req.method === "POST" && (p.startsWith("/api/actions/") || p === "/api/cleanup"))
+    return actionMutation(req, url);
   if (p === "/api/summary") {
     const [m, h] = await Promise.all([machines(), factorydHealth()]);
     const s = withDb(computeSummary);
@@ -1155,11 +1418,13 @@ if (import.meta.main) {
   Bun.serve({
     hostname: HOST,
     port: PORT,
-    idleTimeout: 60,
+    // model saves can spend minutes smoking a provider before the response;
+    // keep the connection alive for that (255 is Bun's maximum)
+    idleTimeout: 255,
     async fetch(req) {
       const url = new URL(req.url);
       try {
-        const api = await route(url);
+        const api = await route(url, req);
         if (api) return api;
       } catch (e: any) {
         return Response.json({ error: String(e?.message ?? e).slice(0, 300) }, { status: 500 });

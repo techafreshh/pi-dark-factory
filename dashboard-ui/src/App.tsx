@@ -4,8 +4,11 @@ import { Shell } from "@/components/shell";
 import { Empty } from "@/components/ui";
 import { useRoute } from "@/lib/router";
 import { ActivityPage } from "@/pages/activity";
+import { ConfigPage } from "@/pages/config";
 import { LapPage } from "@/pages/lap";
+import { ModelsPage } from "@/pages/models";
 import { Overview } from "@/pages/overview";
+import { SecretsPage } from "@/pages/secrets";
 import { LapsPage, ProjectPage, Projects } from "@/pages/projects";
 import { SchedulingPage } from "@/pages/scheduling";
 
@@ -29,6 +32,9 @@ export default function App() {
   else if (section === "laps") page = <LapsPage route={route} />;
   else if (section === "activity") page = <ActivityPage route={route} />;
   else if (section === "scheduling") page = <SchedulingPage />;
+  else if (section === "models") page = <ModelsPage />;
+  else if (section === "secrets") page = <SecretsPage />;
+  else if (section === "config" && arg) page = <ConfigPage key={arg} slug={decodeURIComponent(arg)} />;
   else page = <Empty>Nothing lives at {route.path}. <a className="text-info" href="#/">Go to the overview</a>.</Empty>;
 
   return (

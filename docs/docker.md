@@ -3,7 +3,7 @@
 The `docker/` directory runs the factory as a Docker Compose stack, so you need no VPS, no systemd and no Caddy. One image (Node 22, Bun, pi, gh, git, ssh) runs two services:
 
 - **`factoryd`**: the HTTP API and the built-in scheduler. Repos run in `host` mode inside this container, or on the cloud lanes (`instabox`, `boxd`, `daytona`, `e2b`, `instavm`, `docker-cloud`). `docker-cloud` is the one machine lane that works from this container without host KVM — it needs only outbound HTTPS and `DOCKER_ID` / `DOCKER_PAT`.
-- **`dashboard`**: the read-only telemetry UI, from the same image.
+- **`dashboard`**: the read-only telemetry UI plus the control-plane pages (Models, Secrets, Actions, Settings), from the same image. Writes are proxied to `factoryd` with the scoped `DASHBOARD_API_KEY`; the dashboard itself never writes a file.
 
 Both ports are published on `127.0.0.1` only. State lives in two named volumes, so it survives `docker compose down` and works the same on Linux, macOS (Apple Silicon included) and Windows.
 
@@ -50,8 +50,8 @@ npx @techafresh/dark-factory doctor
 | GitHub | `GH_TOKEN` in `docker/.env`. The entrypoint logs `gh` in and configures git credentials on every start, so rotating the token is: edit `.env`, `docker compose up -d`. |
 | Model keys | `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`, `DEEPSEEK_API_KEY` in `docker/.env`. Empty ones are dropped at start. These are the keys the default `env.pass_env` forwards to host-mode agents. |
 | Model OAuth | `docker compose run --rm -it factoryd pi`, then type `/login` and pick the provider; repeat per provider. The login is stored in the `factory-pi` volume (`/home/factory/.pi`) and survives restarts. |
-| Cloud lanes | `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` in `.env`. The dashboard receives these platform keys and nothing else. |
-| Per-repo product secrets | NOT in `.env`. Each repo declares names in its config (`secrets: [...]`); values live in `state/repos/<slug>/secrets.env` inside the `factory-state` volume (600) and are set with `dark-factory secrets <slug> --file <local.env>`. They are injected into that repo's stages/scenarios only and are excluded from backups. |
+| Cloud lanes | `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` in `.env`. The dashboard receives these platform keys plus the scoped `DASHBOARD_API_KEY` and nothing else. |
+| Per-repo product secrets | NOT in `.env`. Each repo declares names in its config (`secrets: [...]`); values live in `state/repos/<slug>/secrets.env` inside the `factory-state` volume (600) and are set with `dark-factory secrets <slug> --file <local.env>`. They are injected only into the stages/scenarios that repo allows (declared names only) and are excluded from backups. |
 | Commit identity | `GIT_USER_NAME` / `GIT_USER_EMAIL`, or leave them empty and the entrypoint derives both from the token's GitHub account. |
 
 Smoke every `provider/model:thinking` string a repo config will use before the first lap, inside the container:
@@ -101,6 +101,7 @@ Edit `docker/.env`, then `docker compose up -d`.
 | `PDF_SCHEDULER_MINUTES` | 15 | Minutes between scheduler passes, on the wall clock. |
 | `PDF_TICK_ON_START` | 1 | Also run one pass about 10 seconds after the stack starts. |
 | `PDF_POOL_INSTABOX` / `PDF_POOL_BOXD` / `PDF_POOL_DAYTONA` / `PDF_POOL_E2B` / `PDF_POOL_INSTAVM` | 5 / 10 / 5 / 10 / 5 | Concurrent cloud machines per platform ([parallel mode](parallel-mode.md)). Commented out in `.env.example`. |
+| `DASHBOARD_API_KEY` | unset | Optional scoped key for the dashboard's control-plane pages (Models, Secrets, Actions, Settings). The daemon accepts it only for those routes. Leave empty to disable them; generate with `openssl rand -hex 32`. |
 | `FACTORYD_HOST_PORT` / `DASHBOARD_HOST_PORT` | 8077 / 8787 | Loopback ports on the host. Change them when something else holds the port. |
 | `FACTORY_CPUS` / `FACTORY_MEMORY` | unset | Set them in `.env`, then uncomment `cpus` and `mem_limit` in `compose.yml`. |
 

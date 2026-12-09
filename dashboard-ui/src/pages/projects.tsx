@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
-import { Boxes, KeyRound, PauseCircle, Search, ShieldAlert } from "lucide-react";
+import { Boxes, FlaskConical, KeyRound, PauseCircle, Play, Search, ShieldAlert, ShieldCheck, Unlock, Wrench } from "lucide-react";
 import { PageHeader } from "@/components/shell";
 import { LapsTable } from "@/components/laps-table";
-import { Badge, Card, Empty, ErrorNote, Input, Kpi, Link, Meter, Table, Td, Th, Tr } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Empty, ErrorNote, Input, Kpi, Link, Meter, Table, Td, Th, Tr, type Tone } from "@/components/ui";
 import { useApi, type Project } from "@/lib/api";
+import { actionError } from "@/lib/action-error";
 import { href, setQuery, type Route } from "@/lib/router";
 import { ago, num, pct, usd } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -161,8 +162,127 @@ export function Projects({ route }: { route: Route }) {
   );
 }
 
+
+function ProjectActions({ p, reload }: { p: Project; reload: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: Tone; text: string } | null>(null);
+  const [issue, setIssue] = useState("");
+  const [prune, setPrune] = useState(false);
+  const [force, setForce] = useState(false);
+
+  const summarize = (kind: string, j: any): string => {
+    if (kind === "tick") return j?.queued ? "tick queued — watch the laps list" : j?.skipped ?? "tick skipped";
+    if (kind === "pause") return j?.paused ? "repo paused; in-flight laps finish, new ones are skipped" : "repo resumed";
+    if (kind === "unblock") return j?.dropped ? `#${issue} unblocked` : j?.note ?? "no ledger row to drop";
+    if (kind === "acceptance") return j?.ran ? `acceptance walk: ${j.summary ?? (j.pass ? "PASS" : "FAILED")}` : `not run: ${j?.reason ?? "unknown reason"}`;
+    if (kind === "security") return j?.summary ?? "security scan finished";
+    if (kind === "cleanup") return "cleanup finished — see the activity log";
+    return "done";
+  };
+
+  const act = async (kind: string, body: Record<string, unknown> = {}) => {
+    setBusy(kind);
+    setMsg(null);
+    try {
+      const url = kind === "cleanup" ? "api/actions/cleanup" : `api/actions/${kind}`;
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(kind === "cleanup" ? {} : { slug: p.slug, ...body }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(actionError(j, r.status));
+      setMsg({ tone: "ok", text: summarize(kind, j) });
+      reload();
+    } catch (e: any) {
+      setMsg({ tone: "bad", text: String(e?.message ?? e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const confirmAct = (kind: string, prompt: string, body: Record<string, unknown> = {}) => {
+    if (!window.confirm(prompt)) return;
+    void act(kind, body);
+  };
+
+  return (
+    <Card className="mb-4">
+      <CardHeader
+        title="Actions"
+        icon={<Play className="size-3.5" />}
+        description="The human control plane: every action goes through the daemon, writes a receipt, and is attributable from laps.log."
+      />
+      <div className="flex flex-wrap items-center gap-2 p-4">
+        <Button
+          disabled={!!busy}
+          onClick={() =>
+            confirmAct("pause", p.paused ? `Resume ${p.slug}? New ticks will claim work again.` : `Pause ${p.slug}? New laps stop; in-flight laps finish.`, {
+              paused: !p.paused,
+            })
+          }
+        >
+          {p.paused ? <Play className="size-3.5" /> : <PauseCircle className="size-3.5" />}
+          {p.paused ? "Resume" : "Pause"}
+        </Button>
+        <Button disabled={!!busy} onClick={() => confirmAct("tick", "Fire a tick now? This starts a lap and spends model tokens.")}>
+          <Play className="size-3.5" /> {busy === "tick" ? "queueing…" : "Tick now"}
+        </Button>
+        <Button disabled={!!busy} onClick={() => confirmAct("acceptance", "Run the drain-time PRD acceptance walk now? It spends tokens and takes minutes.")}>
+          <FlaskConical className="size-3.5" /> {busy === "acceptance" ? "running…" : "Acceptance walk"}
+        </Button>
+        <Button disabled={!!busy} onClick={() => confirmAct("security", "Run a penthera scan of merged main now? Findings may file issues.")}>
+          <ShieldCheck className="size-3.5" /> {busy === "security" ? "scanning…" : "Security scan"}
+        </Button>
+        <Button variant="ghost" disabled={!!busy} onClick={() => confirmAct("cleanup", "Run fleet cleanup? It prunes caches, kills stale workers, reaps orphaned machines and reports disk.")}>
+          <Wrench className="size-3.5" /> {busy === "cleanup" ? "cleaning…" : "Cleanup"}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2 border-t border-border/70 px-4 py-3">
+        <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+          Unblock issue
+          <Input
+            type="number"
+            min={1}
+            value={issue}
+            placeholder="issue #"
+            className="w-28"
+            onChange={(e) => setIssue(e.target.value)}
+          />
+        </label>
+        <label className="flex items-center gap-1.5 pb-1.5 text-[11px] text-muted-foreground">
+          <input type="checkbox" className="size-3.5 accent-info" checked={prune} onChange={(e) => setPrune(e.target.checked)} />
+          prune (close PR + delete branch/worktree)
+        </label>
+        <label className="flex items-center gap-1.5 pb-1.5 text-[11px] text-muted-foreground" title="Only after verifying no lap is live">
+          <input type="checkbox" className="size-3.5 accent-info" checked={force} onChange={(e) => setForce(e.target.checked)} />
+          force (override the in-progress guard)
+        </label>
+        <Button
+          variant="subtle"
+          disabled={!!busy || !issue}
+          onClick={() =>
+            confirmAct(
+              "unblock",
+              `Unblock #${issue}?${prune ? " This also closes its PR and deletes its branch/worktree." : ""}${force ? " FORCE overrides the live-lap guard — verify the lap is dead first." : ""}`,
+              { issue: Number(issue), prune, force }
+            )
+          }
+        >
+          <Unlock className="size-3.5" /> Unblock
+        </Button>
+      </div>
+      {msg && (
+        <div className="border-t border-border/70 px-4 py-2">
+          <Badge tone={msg.tone} className="px-2 py-1">{msg.text}</Badge>
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function ProjectPage({ route, slug }: { route: Route; slug: string }) {
-  const { data, error } = useApi<{ rows: Project[] }>("api/projects", 30_000);
+  const { data, error, reload } = useApi<{ rows: Project[] }>("api/projects", 30_000);
   const p = data?.rows.find((r) => r.slug === slug);
   if (error && !data) return <ErrorNote>Could not load {slug}: {error}</ErrorNote>;
   if (data && !p)
@@ -182,14 +302,22 @@ export function ProjectPage({ route, slug }: { route: Route; slug: string }) {
         )}
         actions={
           p && (
-            <a
-              href={`https://github.com/${p.repo}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:border-border-strong hover:bg-muted"
-            >
-              GitHub
-            </a>
+            <>
+              <a
+                href={href(`/config/${slug}`)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:border-border-strong hover:bg-muted"
+              >
+                Settings
+              </a>
+              <a
+                href={`https://github.com/${p.repo}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-input bg-background px-2.5 text-xs font-medium transition-colors hover:border-border-strong hover:bg-muted"
+              >
+                GitHub
+              </a>
+            </>
           )
         }
       />
@@ -202,6 +330,7 @@ export function ProjectPage({ route, slug }: { route: Route; slug: string }) {
           </div>
         </div>
       )}
+      {p && <ProjectActions p={p} reload={reload} />}
       {p?.secrets?.missing?.length ? (
         <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-warn/30 bg-warn/[0.06] px-3 py-2.5 text-[13px]">
           <KeyRound aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
