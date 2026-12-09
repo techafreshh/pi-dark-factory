@@ -14,7 +14,6 @@ const SETTINGS_KEYS = [
   "scheduling",
   "acceptance",
   "timeouts",
-  "merge",
   "attempts",
   "skip_labels",
   "discoveries",

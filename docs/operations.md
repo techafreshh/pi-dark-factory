@@ -206,7 +206,8 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   new endpoint. Allowed env names are the provider-key defaults
   (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `ZAI_API_KEY`, `DEEPSEEK_API_KEY`) plus an
   explicit `PDF_MODEL_KEY_ENVS` list in `factoryd.env`; factory-delivered/plumbing names are
-  refused.
+  refused. A scoped dashboard key may reference an env key only on a host an existing provider
+  already binds that key to — creating the first key→host binding requires the operator key.
 - `DELETE /models/providers/<id>` — refused while any repo config still routes to the provider,
   and when it is the last provider.
 - `POST /models/smoke` — `{provider, model, thinking?}` tests one live roster entry and returns
@@ -312,7 +313,7 @@ credentials: set/replace individual declared names, remove names, or replace the
 values are write-only). A project page also carries the human control actions (pause/resume,
 tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
 page edits the **safe settings subset** of the repo config (limits, secrets_stages, scheduling,
-acceptance, timeouts, merge, attempts, skip_labels, discoveries, ui) and **lints** the stored
+acceptance, timeouts, attempts, skip_labels, discoveries, ui) and **lints** the stored
 runtime/holdout scenarios; full config and scenario writes stay operator-only. Needs-you flags
 a lane waiting over an hour for a slot. Routes are hash routes (`#/laps/123`) because
 Caddy strips the `/dashboard` prefix.
@@ -328,7 +329,9 @@ the repo's `secrets.env`. They use a **scoped** key: `DASHBOARD_API_KEY` in `das
 `/repos/<slug>/{tick,pause,unpause,unblock,acceptance/run,security/scan}` and `/cleanup`, so the
 UI process never holds the fleet-config key or reads a secret value. Full config and scenario
 writes stay operator-only: both can reach host code execution (`pi.binary`, `pass_env`, a
-scenario start command). The config read redacts
+scenario start command). The CI gate (`merge.required_checks`) and new provider key→host
+bindings are also operator-only; the dashboard may adjust the spend ceilings in `limits`, which
+is an intentional control-plane knob. The config read redacts
 `origin_url` (it may embed a private-clone token). If it is unset the control-plane pages answer 503. Same-origin writes are checked in
 the dashboard (CSRF guard) before the daemon is called.
 
