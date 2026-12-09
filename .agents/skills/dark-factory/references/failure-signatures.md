@@ -17,6 +17,7 @@
 | `skipping SLUG: expected secret X not set` | the config declares a product secret the repo does not have; NO lap ran and no attempt was spent | have the operator upload values (`secrets SLUG --file <local.env>`); the next tick resumes by itself |
 | `machine gate failed (git push …)` | the box couldn't push the branch | `unblock --prune` once; if it recurs, report (token or credentials on the server) |
 | `fleet daily attempt ceiling reached: X/Y` | the fleet-wide implement ceiling (`PDF_FLEET_DAILY_ATTEMPTS`) is spent for today (UTC); every repo stops | operator raises/lifts it in `factoryd.env` and restarts; the per-repo ceiling is `limits.daily_attempts` |
+| `fleet daily cost ceiling reached` | the fleet-wide spend ceiling (`PDF_FLEET_DAILY_COST_USD`) is spent for today (UTC) | operator raises/lifts it in `factoryd.env` and restarts; the per-repo ceiling is `limits.daily_cost_usd` |
 | `[e2e] …` in a verify failure | the authored browser suite failed — a real gate failure, not an infra skip | it routes into the repair loop; do NOT edit the suite from the agent (it lives server-side) |
 | `acceptance walk: not run — no prd.md stored` | no acceptance contract exists | slice a backlog (`--create` stores it) or `prd SLUG --prd-file F` |
 | `acceptance walk: not run — no runtime scenario configured` | the walk cannot serve the product | write `scenario.runtime` (onboarding Stage 3) |

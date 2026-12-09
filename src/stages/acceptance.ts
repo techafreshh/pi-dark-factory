@@ -21,7 +21,7 @@ import { fileFactoryIssues, WONTFIX_LABEL } from "../fileissues";
 import { ensureSource, sourceDir } from "../gitws";
 import type { GhApi } from "../gh";
 import { buildMachineEnvFile, bootstrapScriptFor, escapeSh, type LapMachineLike, type MachineStageResult } from "../machine";
-import { readRepoSecrets, renderSecretExports } from "../secrets";
+import { readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { resolveModels } from "../config";
 import { PRD_GAP_LABEL } from "../security";
 import { buildStageCmd } from "../env";
@@ -344,7 +344,7 @@ export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: str
  *  Throws on transport/bootstrap failure. */
 export async function bootAcceptanceMachine(cfg: RepoConfig, machine: LapMachineLike, stateDir?: string): Promise<void> {
   await machine.ensure();
-  const envFile = buildMachineEnvFile(cfg, { gates: false, restore: false, branch: cfg.default_branch, base: cfg.default_branch }, undefined, stateDir);
+  const envFile = buildMachineEnvFile(cfg, { gates: false, restore: false, stageName: "acceptance", branch: cfg.default_branch, base: cfg.default_branch }, undefined, stateDir);
   const boot = await machine.bash(envFile + "\n" + bootstrapScriptFor(cfg, cfg.default_branch, { from: "branch" }), { timeoutMs: 10 * 60_000 });
   if (boot.code !== 0 || !boot.stdout.includes("BOOTSTRAP_OK")) {
     throw new Error(`acceptance machine bootstrap failed: ${(boot.stderr.trim() || boot.stdout.trim()).slice(0, 300)}`);
@@ -361,7 +361,7 @@ export function acceptanceSuiteEnv(cfg: RepoConfig, stateDir?: string): Record<s
   // the suite is a browser test runner, not a web-grounding agent
   return agentEnv(cfg.env.pass_env, undefined, {
     always: false,
-    secrets: stateDir ? readRepoSecrets(stateDir, cfg.slug) : undefined,
+    secrets: stateDir ? readDeclaredRepoSecrets(stateDir, cfg) : undefined,
   });
 }
 
@@ -530,7 +530,7 @@ async function acceptanceWindow(
       timeoutMs: (cfg.acceptance?.e2e_minutes ?? 10) * 60_000,
       env: args.machine ? undefined : acceptanceSuiteEnv(cfg, stateDir),
       machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
-      secretsExports: args.machine ? renderSecretExports(readRepoSecrets(stateDir, slug), escapeSh) : undefined,
+      secretsExports: args.machine ? renderSecretExports(readDeclaredRepoSecrets(stateDir, cfg), escapeSh) : undefined,
     });
     suiteSummary = suite.summary;
     deps.log(`acceptance suite: ${suiteSummary}`);
@@ -655,7 +655,7 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
           key: `${slug}-accept`,
           reservedPorts: cfg.scenario.ports,
           // the product in the box boots with the repo's own credentials
-          secrets: readRepoSecrets(stateDir, slug),
+          secrets: readDeclaredRepoSecrets(stateDir, cfg),
           onReady: async ({ port }) => {
             holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine, cwd: target.repoDir });
             return null; // the window's own verdict is parsed below; never fail the window here
@@ -682,7 +682,7 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
             worktree: wt,
             preClean: `pdf-${slug}-`,
             passEnv: cfg.env.pass_env,
-            secrets: readRepoSecrets(stateDir, slug),
+            secrets: readDeclaredRepoSecrets(stateDir, cfg),
             wrap: envBuild ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) } : undefined,
             onReady: async ({ port }) => {
               holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine: null, cwd: wt });

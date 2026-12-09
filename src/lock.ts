@@ -117,6 +117,18 @@ export function bakeLockHeld(stateDir: string, key: string): boolean {
   }
 }
 
+/** One model-roster mutation at a time. The daemon's model-admin routes and
+ *  a manual write both serialize on this pidfile; a model change backs up
+ *  and atomically replaces the same file, so two concurrent edits must not
+ *  read-modify-write over each other. */
+export function acquireModelLock(stateDir: string): boolean {
+  return lockAcquire(join(stateDir, "models.lock"));
+}
+
+export function releaseModelLock(stateDir: string) {
+  lockRelease(join(stateDir, "models.lock"));
+}
+
 /** Read-only: is a live factory process holding this repo's tick lock? The
  *  scheduler asks before it spawns a tick process, and never writes the lock
  *  itself (the child acquires it). */

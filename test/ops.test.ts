@@ -164,8 +164,8 @@ describe("opsModels + roster validation (live model discovery — no hardcoded r
       expect(s).not.toContain("apiKey");
       const meta = r.providers.find((p) => p.name === "meta")!;
       expect(meta.api).toBe("openai-responses");
-      expect(meta.models[0].thinking.supported).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
-      expect(meta.models[0].thinking.unsupported).toEqual(["off", "max"]);
+      expect(meta.models[0]!.thinking!.supported).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
+      expect(meta.models[0]!.thinking!.unsupported).toEqual(["off", "max"]);
       const river = r.providers.find((p) => p.name === "river")!;
       expect(river.models[0].thinking).toBeUndefined(); // no map = provider default levels
     }));

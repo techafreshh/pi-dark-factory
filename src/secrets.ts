@@ -15,8 +15,11 @@
  * a product that cannot boot. Values are read once per stage spawn and
  * injected through the same channels that carry model keys (agentEnv for
  * host/compose, buildMachineEnvFile for machine lanes, the in-box scenario
- * prefix for machine scenarios). The file is truth for what gets injected:
- * a name set there but not declared in config still reaches the stage.
+ * prefix for machine scenarios). CONFIG IS THE CONTRACT: only declared names
+ * are injected (an undeclared line is status-visible but never reaches a
+ * stage), and agent stages are scoped by `secrets_stages` (default implement
+ * + acceptance; plan/review get none). Scenarios always get the declared
+ * values because they run the product.
  *
  * The parse is line-oriented KEY=VALUE. Values may contain `=`; one pair of
  * matching surrounding quotes is stripped (the dashboard's key-file idiom).
@@ -24,9 +27,21 @@
  * delivers (GITHUB_TOKEN, TINYFISH_API_KEY, …) or that would collide with
  * the machine driver's PDF_* plumbing is refused at write time.
  */
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import type { RepoConfig } from "./types";
+import type { RepoConfig, StageName } from "./types";
 
 /** environment-variable shape (POSIX allows more; this is deliberately strict) */
 export const SECRET_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -158,6 +173,154 @@ export function readRepoSecrets(stateDir: string, slug: string): Record<string, 
   return out;
 }
 
+/** The agent stages that may receive product secrets. Scenarios always get
+ *  them (they run the product); plan/review are read-only analysis and are
+ *  excluded by default so a stray `printenv` or a prompt-injected exfiltration
+ *  never holds a credential. A repo whose planner genuinely needs one opts in
+ *  with `secrets_stages`. */
+export const AGENT_SECRET_STAGES = ["plan", "implement", "review", "acceptance"] as const;
+export type AgentSecretStage = (typeof AGENT_SECRET_STAGES)[number];
+export const DEFAULT_SECRET_STAGES: AgentSecretStage[] = ["implement", "acceptance"];
+
+export function secretStagesFor(cfg: RepoConfig): AgentSecretStage[] {
+  const configured = (cfg.secrets_stages ?? DEFAULT_SECRET_STAGES) as string[];
+  return configured.filter((stage): stage is AgentSecretStage =>
+    (AGENT_SECRET_STAGES as readonly string[]).includes(stage)
+  );
+}
+
+/** CONFIG IS THE CONTRACT: only names declared in `secrets` reach a stage.
+ *  A line an operator left in the file but never declared is visible in the
+ *  dashboard's status (and can be removed there) but is not injected. */
+export function readDeclaredRepoSecrets(stateDir: string, cfg: RepoConfig): Record<string, string> {
+  const declared = new Set(cfg.secrets ?? []);
+  if (declared.size === 0) return {};
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(readRepoSecrets(stateDir, cfg.slug))) {
+    if (declared.has(name)) out[name] = value;
+  }
+  return out;
+}
+
+/** The per-stage view: `{}` for a read-only/undeclared stage, the declared
+ *  values otherwise. */
+export function readAgentSecrets(stateDir: string, cfg: RepoConfig, stage: StageName): Record<string, string> {
+  return secretStagesFor(cfg).includes(stage as AgentSecretStage) ? readDeclaredRepoSecrets(stateDir, cfg) : {};
+}
+
+/** Names whose live value appears verbatim in `text`. Values shorter than
+ *  `minLength` are skipped (a 4-char token would match everywhere); the
+ *  caller gets NAMES only and must never echo a value. */
+export function findSecretValues(
+  text: string,
+  values: Record<string, string>,
+  minLength = 8
+): string[] {
+  const hits: string[] = [];
+  for (const [name, value] of Object.entries(values)) {
+    if (value.length < minLength) continue;
+    if (text.includes(value)) {
+      hits.push(name);
+      continue;
+    }
+    // JSONL sessions store `"` and `\` escaped; a value printed into a JSON
+    // string will not match its raw form.
+    const escaped = JSON.stringify(value).slice(1, -1);
+    if (escaped !== value && text.includes(escaped)) hits.push(name);
+  }
+  return hits;
+}
+
+/** Only the added lines of a `git diff --unified=0` patch. Removed lines are
+ *  cleanup, not a new leak — scanning them fails a PR that deletes an
+ *  already-committed secret. */
+export function addedLines(patch: string): string {
+  const out: string[] = [];
+  let inHunk = false;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    // inside a hunk every '+' is an added line, including content that itself
+    // starts with "++"; the file header's "+++ b/..." is before the first "@@"
+    if (inHunk && line.startsWith("+")) out.push(line.slice(1));
+  }
+  return out.join("\n");
+}
+
+export function findSecretValuesInAddedLines(
+  patch: string,
+  values: Record<string, string>,
+  minLength = 8
+): string[] {
+  return findSecretValues(addedLines(patch), values, minLength);
+}
+
+/** Scan the issue's stage sessions for leaked values. Reads the newest files
+ *  first, capped per file (a session can be large); a hit is a receipt, never
+ *  a lap failure — only the committed diff gate blocks. */
+export function scanSessionDirForSecrets(
+  dir: string,
+  values: Record<string, string>,
+  opts: { maxBytesPerFile?: number; sinceMs?: number } = {}
+): string[] {
+  const wanted = Object.values(values).filter((v) => v.length >= 8);
+  if (wanted.length === 0 || !existsSync(dir)) return [];
+  const cap = opts.maxBytesPerFile ?? 20_000_000;
+  const files: { path: string; mtime: number }[] = [];
+  try {
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".jsonl")) continue;
+      const path = join(dir, f);
+      try {
+        const mtime = statSync(path).mtimeMs;
+        if (opts.sinceMs !== undefined && mtime < opts.sinceMs) continue;
+        files.push({ path, mtime });
+      } catch {
+        // raced away
+      }
+    }
+  } catch {
+    return [];
+  }
+  files.sort((a, b) => b.mtime - a.mtime);
+  const hits = new Set<string>();
+  for (const file of files) {
+    let text = "";
+    try {
+      const size = statSync(file.path).size;
+      if (size <= cap) {
+        text = readFileSync(file.path, "utf8");
+      } else {
+        // head + tail: a leak printed late in a long session must not be
+        // missed just because the file exceeds the read cap
+        const half = Math.max(1, Math.floor(cap / 2));
+        const fd = openSync(file.path, "r");
+        try {
+          const headBuf = Buffer.alloc(half);
+          const headRead = readSync(fd, headBuf, 0, half, 0);
+          const tailPos = Math.max(0, size - half);
+          const tailBuf = Buffer.alloc(half);
+          const tailRead = readSync(fd, tailBuf, 0, half, tailPos);
+          text = `${headBuf.subarray(0, headRead).toString("utf8")}\n${tailBuf.subarray(0, tailRead).toString("utf8")}`;
+        } finally {
+          closeSync(fd);
+        }
+      }
+    } catch {
+      continue;
+    }
+    for (const name of findSecretValues(text, values)) hits.add(name);
+    if (hits.size === wanted.length) break;
+  }
+  return [...hits];
+}
+
 /** Validate + write the whole file atomically (tmp + rename), mode 600 so
  *  the factory user is the only reader. Returns the parsed names only —
  *  never the values.
@@ -183,6 +346,106 @@ export function writeRepoSecrets(stateDir: string, slug: string, content: string
     throw e;
   }
   return { path, names: Object.keys(values) };
+}
+
+export interface SecretsPatch {
+  /** names to set/replace; values are write-only */
+  set?: Record<string, string>;
+  /** names to remove from the file */
+  delete?: string[];
+}
+
+/**
+ * Partial update for the control-plane form: set/replace and/or delete names
+ * while preserving comments, ordering and untouched lines. Strict like the
+ * full-file write path (a half-applied patch would silently drop a credential)
+ * and atomic via writeRepoSecrets. Returns NAMES only.
+ */
+export function patchRepoSecrets(
+  stateDir: string,
+  slug: string,
+  patch: SecretsPatch
+): { path: string; names: string[]; changed: string[]; deleted: string[] } {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch))
+    throw new Error("secrets patch must be an object {set?: {NAME: value}, delete?: [NAME]}");
+  const set = patch.set ?? {};
+  const del = patch.delete ?? [];
+  if (!set || typeof set !== "object" || Array.isArray(set))
+    throw new Error("secrets patch set must be an object of NAME → value strings");
+  if (!Array.isArray(del) || del.some((n) => typeof n !== "string"))
+    throw new Error("secrets patch delete must be an array of names");
+  const validateName = (name: string) => {
+    if (!SECRET_NAME_RE.test(name)) throw new Error(`"${name}" is not an environment-variable name`);
+    const reserved = reservedSecretReason(name);
+    if (reserved === "factory-secret")
+      throw new Error(`"${name}" is delivered by the factory itself and cannot be a repo secret`);
+    if (reserved === "runtime-plumbing")
+      throw new Error(`"${name}" is stage runtime plumbing the factory controls — pick another name`);
+  };
+  const setNames = Object.keys(set);
+  for (const name of setNames) {
+    validateName(name);
+    const value = set[name];
+    if (typeof value !== "string") throw new Error(`value for "${name}" must be a string`);
+    if (/[\r\n]/.test(value)) throw new Error(`value for "${name}" must be one line (env-file values cannot contain newlines)`);
+    if (/^\s|\s$/.test(value))
+      throw new Error(`value for "${name}" has leading/trailing whitespace — the env-file reader trims it; remove the spaces`);
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))))
+      throw new Error(`value for "${name}" starts and ends with quotes — the env-file reader would strip them; store the value without outer quotes`);
+  }
+  const deleteSet = new Set<string>();
+  for (const name of del) {
+    validateName(name);
+    if (set[name] !== undefined) throw new Error(`"${name}" cannot be both set and deleted in one patch`);
+    deleteSet.add(name);
+  }
+  if (setNames.length === 0 && deleteSet.size === 0) throw new Error("secrets patch changes nothing");
+  if (!existsSync(join(stateDir, "repos", slug, "config.json"))) throw new Error(`repo ${slug} is not onboarded`);
+  const path = secretsPath(stateDir, slug);
+  const content = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const lines = content.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const seen = new Map<string, number>();
+  lines.forEach((raw, i) => {
+    let parsed: { name: string; value: string } | null;
+    try {
+      parsed = parseLine(raw);
+    } catch (e: any) {
+      throw new Error(`existing secrets.env line ${i + 1}: ${e.message}`);
+    }
+    if (!parsed) return;
+    if (seen.has(parsed.name)) throw new Error(`existing secrets.env has duplicate name "${parsed.name}" — fix the file first`);
+    seen.set(parsed.name, i);
+  });
+  const changed: string[] = [];
+  for (const [name, value] of Object.entries(set)) {
+    const line = `${name}=${value}`;
+    const idx = seen.get(name);
+    if (idx === undefined) {
+      lines.push(line);
+      changed.push(name);
+    } else if (lines[idx] !== line) {
+      lines[idx] = line;
+      changed.push(name);
+    }
+  }
+  const kept = deleteSet.size
+    ? lines.filter((raw) => {
+        try {
+          const parsed = parseLine(raw);
+          return !parsed || !deleteSet.has(parsed.name);
+        } catch {
+          return true; // validated above; a comment/blank line has no name
+        }
+      })
+    : lines;
+  const written = writeRepoSecrets(stateDir, slug, kept.join("\n") + (kept.length ? "\n" : ""));
+  return {
+    path: written.path,
+    names: written.names,
+    changed: [...new Set(changed)],
+    deleted: [...deleteSet].filter((name) => seen.has(name)),
+  };
 }
 
 /** The readiness view: declared names, which are set, which are missing.

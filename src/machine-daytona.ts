@@ -251,7 +251,7 @@ export class DaytonaLapMachine implements LapMachineLike {
     // undone — acceptance does none of those (see machine.ts stageShape)
     const shape = stageShape(stage);
     if (shape.bootstrap) await this.bootstrap();
-    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
+    const envFile = buildMachineEnvFile(this.cfg, { gates: shape.gates, restore: shape.restore, stageName: stage, branch: branchName(this.issue), base: this.cfg.default_branch }, undefined, this.stateDir);
     const sbx = await this.ensure();
     const res = await callDaytonaStage(sbx, {
       models: o.models,

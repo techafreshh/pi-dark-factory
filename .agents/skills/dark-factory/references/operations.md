@@ -64,7 +64,9 @@ Things that look wrong but aren't:
 
 Other stops show up only in receipts:
 - **Daily ceiling.** `limits.daily_attempts` (default 60) caps implement runs
-  per repo per UTC day. Reaching it stops the chain until 00:00 UTC.
+  per repo per UTC day. Reaching it stops the chain until 00:00 UTC. The
+  optional `limits.daily_cost_usd` does the same for recorded model spend
+  (one lap can overshoot; the next is refused).
 - **Fleet ceiling.** `PDF_FLEET_DAILY_ATTEMPTS` (default off, `0`) caps
   implement runs across **every** repo per UTC day; the receipt is
   `fleet daily attempt ceiling reached: X/Y …`. Only the operator lifts it

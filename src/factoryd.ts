@@ -11,7 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
-import { opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
+import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
 import { repoLockHeld, RepoBusyError } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
@@ -28,10 +28,37 @@ import {
 
 const VERSION = "0.1.0";
 
+/** The config keys the scoped dashboard key may write. Deliberately excludes
+ *  `pi` (pi.binary is host code execution), `env` (pass_env can deliver factory
+ *  credentials), `trusted_authors` (issue text becomes prompts), `secrets`
+ *  (declarations the key could combine with its secret-upload route) and
+ *  `models` (its own narrow route). Full config writes stay operator-only. */
+function redactDashboardConfig<T>(r: T): T {
+  if (!r || typeof r !== "object") return r;
+  const safe = structuredClone(r) as any;
+  if (safe.config && typeof safe.config === "object") delete safe.config.origin_url;
+  return safe as T;
+}
+
+const SETTINGS_PATCH_ALLOW = new Set([
+  "limits",
+  "secrets_stages",
+  "scheduling",
+  "acceptance",
+  "timeouts",
+  "attempts",
+  "skip_labels",
+  "discoveries",
+  "ui",
+]);
+
 interface FactorydOpts {
   stateDir: string;
   port: number;
   key: string;
+  /** optional second key for the dashboard: it may only call /models routes,
+   *  so a telemetry/UI process never holds the fleet-control credential */
+  dashboardKey?: string;
 }
 
 async function readJson(req: Request): Promise<any> {
@@ -62,6 +89,10 @@ function readPools(stateDir: string) {
 export function startFactoryd(opts: FactorydOpts) {
   return Bun.serve({
     port: opts.port,
+    // A model upsert can spend minutes smoking the candidate roster before
+    // sending any bytes; Bun's default 10 s idleTimeout would close the
+    // request while the write still lands. 255 is Bun's maximum.
+    idleTimeout: 255,
     async fetch(req) {
       const url = new URL(req.url);
       const path = url.pathname;
@@ -102,17 +133,40 @@ export function startFactoryd(opts: FactorydOpts) {
         });
       }
 
-      // multi-key gate: the primary secret plus companion keys that carry the
-      // same trust (the laptop client's DARK_FACTORY_LAPTOP_KEY — separately
-      // revocable at the edge, but it must authorize the daemon too or it
-      // would pass Caddy just to be 401'd here). Absent/empty env entries
+      // multi-key gate: the primary secret plus companion keys that carry
+      // narrower trust: the laptop client's DARK_FACTORY_LAPTOP_KEY (same
+      // trust, separately revocable at the edge) and the dashboard key
+      // (scoped below to model administration only). Absent/empty env entries
       // drop out; the primary key is still required to exist.
-      const acceptedKeys = [opts.key, process.env.DARK_FACTORY_LAPTOP_KEY].filter(
-        (k): k is string => !!k
-      );
+      const dashboardKey = opts.dashboardKey ?? process.env.DASHBOARD_API_KEY;
+      const laptopKey = process.env.DARK_FACTORY_LAPTOP_KEY;
+      const acceptedKeys = [opts.key, laptopKey, dashboardKey].filter((k): k is string => !!k);
       const key = req.headers.get("x-api-key");
       if (acceptedKeys.length === 0 || !key || !acceptedKeys.includes(key))
         return fail(401, "bad or missing X-Api-Key");
+      // a dashboard key that is not also the primary/laptop key may only
+      // reach the human control-plane routes: model roster, per-repo
+      // secrets, per-repo actions (tick/pause/unpause/unblock/acceptance/
+      // security), cleanup, the settings subset, config/scenario READS and
+      // scenario lint. It cannot write a full config or a scenario: both can
+      // reach host code execution (pi.binary, env.pass_env, a start command),
+      // which would upgrade it to the fleet-control key. The secrets read
+      // path returns names only, so the same key cannot exfiltrate a value.
+      const scopedDashboardKey =
+        !!dashboardKey && key === dashboardKey && key !== opts.key && key !== laptopKey;
+      const dashboardRoute =
+        path === "/models" ||
+        path.startsWith("/models/") ||
+        /^\/repos\/[^/]+\/secrets$/.test(path) ||
+        (req.method === "GET" && /^\/repos\/[^/]+\/config$/.test(path)) ||
+        (req.method === "POST" && /^\/repos\/[^/]+\/settings$/.test(path)) ||
+        (req.method === "POST" && /^\/repos\/[^/]+\/models$/.test(path)) ||
+        (req.method === "GET" && /^\/repos\/[^/]+\/scenario$/.test(path)) ||
+        (req.method === "POST" && /^\/repos\/[^/]+\/scenario\/lint$/.test(path)) ||
+        /^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(path) ||
+        path === "/cleanup";
+      if (scopedDashboardKey && !dashboardRoute)
+        return fail(403, "dashboard key is scoped to the control-plane routes (models, secrets, settings, repo actions, cleanup)");
       // the slug becomes a path segment under state/repos (and the session
       // lookup's issues dir): decode it, then refuse anything that is not a
       // GitHub repo name — "..%2F..%2Fx" used to decode into a path that
@@ -250,7 +304,11 @@ export function startFactoryd(opts: FactorydOpts) {
           });
         }
         if (req.method === "GET" && tickEnd === undefined && path.endsWith("/config")) {
-          return respond(opsGetConfig(opts.stateDir, slug));
+          const r = opsGetConfig(opts.stateDir, slug);
+          // origin_url may embed a private-clone token; the dashboard never
+          // needs it, and the editor must not write it back (it is outside
+          // the config-patch allowlist)
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
         }
         if (req.method === "GET" && tickEnd === undefined && path.endsWith("/scenario")) {
           const kind = url.searchParams.get("kind") === "holdout" ? "holdout" : "runtime";
@@ -280,6 +338,46 @@ export function startFactoryd(opts: FactorydOpts) {
           // keys stripped) — model discovery for remote agents; the config
           // write path validates against this same file
           return respond(opsModels());
+        }
+        if (req.method === "POST" && path === "/models/providers") {
+          // add/update one provider. smoke defaults ON: every model is
+          // called once through a candidate roster before the live file is
+          // swapped, so a bad key/baseUrl/model id cannot break every lap.
+          // {smoke: false} is an explicit, receipted opt-out.
+          const body = await readJson(req);
+          return respond(
+            await opsModelUpsert(opts.stateDir, body, {
+              smoke: body?.smoke !== false,
+              // a new provider-key→host binding needs the operator key; the
+              // scoped key may only reuse a host an existing provider binds
+              operator: !scopedDashboardKey,
+            })
+          );
+        }
+        if (req.method === "DELETE" && /^\/models\/providers\/[^/]+$/.test(path)) {
+          // refused while a repo config still routes to the provider, and
+          // when it is the last one
+          let id: string;
+          try {
+            id = decodeURIComponent(path.slice("/models/providers/".length));
+          } catch {
+            return fail(400, "bad provider id: malformed percent-encoding");
+          }
+          return respond(await opsModelDelete(opts.stateDir, id));
+        }
+        if (req.method === "POST" && path === "/models/smoke") {
+          // the dashboard's per-model "Test" button — one tiny --no-tools
+          // call through the live roster, returns latency/usage or the error
+          const body = await readJson(req);
+          if (typeof body.provider !== "string" || !body.provider || typeof body.model !== "string" || !body.model)
+            return fail(422, "body must be {provider, model, thinking?}");
+          return respond(
+            await opsModelSmoke(opts.stateDir, {
+              provider: body.provider,
+              model: body.model,
+              ...(typeof body.thinking === "string" && body.thinking ? { thinking: body.thinking } : {}),
+            })
+          );
         }
         if (req.method === "POST" && path === "/repos") {
           return respond(await opsOnboard(opts.stateDir, String((await readJson(req)).repo ?? "")));
@@ -335,20 +433,65 @@ export function startFactoryd(opts: FactorydOpts) {
           return respond(opsSecretsGet(opts.stateDir, slug));
         }
         if (req.method === "POST" && tickEnd === undefined && path.endsWith("/secrets")) {
-          // replace state/repos/<slug>/secrets.env from uploaded env-file
-          // text (the client reads a local file, so values never ride an
-          // agent transcript or a shell history)
+          // two write shapes:
+          //   {content}          replace the whole env file (CLI --file path)
+          //   {set?, delete?}    patch names, preserving comments/order (dashboard)
+          // Both are write-only: no value is ever echoed in a response.
           const body = await readJson(req);
-          if (typeof body.content !== "string")
-            return fail(422, "body must be {content: '<env file text>'} — the client reads the local secrets file and ships its text");
+          const full = typeof body.content === "string";
+          const partial = body.set !== undefined || body.delete !== undefined;
+          if (!full && !partial)
+            return fail(
+              422,
+              "body must be {content: '<env file text>'} or {set: {NAME: 'value'}, delete: ['NAME']} — values are write-only"
+            );
           // a rejected env file is the CLIENT's error (422), an unknown repo
           // is a 404 — never a 500 that reads as a server fault
           try {
-            return respond(opsSecretsSet(opts.stateDir, slug, body.content));
+            return respond(
+              full
+                ? opsSecretsSet(opts.stateDir, slug, body.content)
+                : opsSecretsPatch(opts.stateDir, slug, { set: body.set, delete: body.delete })
+            );
           } catch (e: any) {
             const msg = e.message ?? String(e);
             return fail(/not onboarded/i.test(msg) ? 404 : 422, msg);
           }
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/models$/.test(path)) {
+          // the dashboard's assignment form: models-only config patch, so the
+          // scoped key never needs the full config write. opsSetConfig still
+          // runs the same roster/thinking validation as a full patch.
+          const body = await readJson(req);
+          if (!body || typeof body.models !== "object" || body.models === null || Array.isArray(body.models))
+            return fail(422, "body must be {models: {default?: {...}, plan?: {...}, implement?: {...}, ...}}");
+          const r = await opsSetConfig(opts.stateDir, slug, { models: body.models });
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/settings$/.test(path)) {
+          // the scoped dashboard key's config write is a strict safe subset;
+          // full config (pi/env/trusted_authors/secrets/models) stays with the
+          // operator key or the narrow routes above
+          const body = await readJson(req);
+          if (!body || typeof body !== "object" || Array.isArray(body))
+            return fail(422, "body must be a config patch object");
+          const bad = Object.keys(body).filter((k) => !SETTINGS_PATCH_ALLOW.has(k));
+          if (bad.length > 0)
+            return fail(
+              422,
+              `settings patch keys outside the allowlist (${[...SETTINGS_PATCH_ALLOW].join(", ")}): ${bad.join(", ")}`
+            );
+          const r = await opsSetConfig(opts.stateDir, slug, body);
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/scenario\/lint$/.test(path)) {
+          // parse/lint only — never writes the scenario, so the scoped key
+          // cannot plant a start command that executes on the host
+          const body = await readJson(req);
+          const kind = body.kind === "holdout" ? "holdout" : "runtime";
+          if (typeof body.content !== "string" || !body.content.trim())
+            return fail(422, "body must be {kind: 'runtime'|'holdout', content: '<json string>'}");
+          return respond(opsScenarioLint(opts.stateDir, slug, kind, body.content));
         }
         if (req.method === "POST" && tickEnd === undefined && path.endsWith("/config")) {
           return respond(await opsSetConfig(opts.stateDir, slug, await readJson(req)));
@@ -407,6 +550,11 @@ export function startFactoryd(opts: FactorydOpts) {
         return fail(404, `no route ${req.method} ${path}`);
       } catch (e: any) {
         const msg = e.message ?? String(e);
+        // model-admin refusals carry their own status (422 validation/smoke,
+        // 404 unknown provider, 409 concurrent edit) and a structured detail
+        // for the dashboard's smoke table
+        if (e instanceof ModelAdminError)
+          return respond({ error: msg, ...(e.detail !== undefined ? { detail: e.detail } : {}) }, e.status);
         // a long verb refused because a live tick holds the repo lock is a
         // CONFLICT (409), not a server fault — the agent should wait for the
         // tick to settle, never report "HTTP 500" as a factory problem

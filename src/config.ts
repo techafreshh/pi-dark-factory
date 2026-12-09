@@ -23,7 +23,7 @@ const DEFAULTS = {
   // implement attempts per repo per UTC day. 60 sits above every repo-day of
   // the three weeks to 2026-11-09 (median 12, p90 34) except the three of the
   // 2026-11-02 discovery storm (67-73), which the owner later reined in
-  limits: { daily_attempts: 60 },
+  limits: { daily_attempts: 60, daily_cost_usd: 0 },
   // serial, normal priority, own platform only: parallel mode and spill-over
   // are opt-in per repo (docs/parallel-mode.md)
   scheduling: { priority: "normal" as const, spill_over: false, parallel: false, max_lanes: 3 },
@@ -200,6 +200,7 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     skip_labels: raw.skip_labels ?? DEFAULTS.skip_labels,
     trusted_authors: raw.trusted_authors ?? [],
     secrets: raw.secrets ?? [],
+    secrets_stages: raw.secrets_stages ?? ["implement", "acceptance"],
     discoveries: { ...DEFAULTS.discoveries, ...(raw.discoveries ?? {}) },
     ui: { ...DEFAULTS.ui, ...(raw.ui ?? {}) },
     limits: { ...DEFAULTS.limits, ...(raw.limits ?? {}) },
@@ -269,6 +270,13 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     throw new Error(
       `config secrets must not declare ${reservedSecrets.join(", ")} — reserved by the factory (delivered secrets and stage runtime plumbing)`
     );
+  const secretStages = ["plan", "implement", "review", "acceptance"];
+  if (
+    !Array.isArray(cfg.secrets_stages) ||
+    cfg.secrets_stages.some((stage) => !secretStages.includes(stage as string))
+  )
+    throw new Error(`config secrets_stages must be an array of ${secretStages.join(" | ")} (got ${JSON.stringify(cfg.secrets_stages)})`);
+  cfg.secrets_stages = [...new Set(cfg.secrets_stages)];
   // Docker Cloud Sandboxes bill per sandbox-hour ($0.14/h at the small size),
   // so the fleet's 60-attempt default would let one repo spend ~$8/day and a
   // handful of repos drain a $250 credit in days. A repo that opts into the
@@ -277,6 +285,9 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
   const daily = cfg.limits!.daily_attempts;
   if (daily !== undefined && (!Number.isInteger(daily) || daily < 0))
     throw new Error(`config limits.daily_attempts must be a whole number, 0 for no ceiling (got ${JSON.stringify(daily)})`);
+  const dailyCost = cfg.limits!.daily_cost_usd;
+  if (dailyCost !== undefined && (typeof dailyCost !== "number" || !Number.isFinite(dailyCost) || dailyCost < 0))
+    throw new Error(`config limits.daily_cost_usd must be a non-negative number of dollars, 0 for no ceiling (got ${JSON.stringify(dailyCost)})`);
   validateScheduling(cfg);
   validateAcceptance(cfg);
   const web = cfg.pi.web!;

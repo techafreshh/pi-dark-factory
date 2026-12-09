@@ -68,6 +68,7 @@ Fleet-wide, in `factoryd.env` (the daemon's children inherit it):
 | `PDF_AGING_MINUTES` | `30` | a waiting request moves up one priority level per this many minutes |
 | `PDF_SLOT_WAIT_MS` | `840000` (14 min) | how long a tick process waits for a grant before it parks its request and exits |
 | `PDF_FLEET_DAILY_ATTEMPTS` | `0` (off) | implement attempts across every repo per UTC day |
+| `PDF_FLEET_DAILY_COST_USD` | `0` (off) | recorded model spend across every repo per UTC day; no new lap starts once reached |
 | `PDF_SLOT_POLL_MS` | `5000` | how often a waiting lap polls (and runs a grant pass) |
 | `PDF_PR_HEAD_POLL_MS` | `3000` | how often the merge queue checks that GitHub sees a rebased head |
 

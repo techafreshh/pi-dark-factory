@@ -50,6 +50,22 @@ describe("Ledger (claim ledger — the anti-wedge source of truth)", () => {
     expect(stage.output_tokens).toBe(50);
   });
 
+  test("stage costs sum per repo and fleet-wide since a cutoff", () => {
+    const l = new Ledger(":memory:");
+    l.claim("r", 1);
+    const lap = l.startLap("r", 1);
+    const s1 = l.startStage("r", 1, lap, "implement", 1, "m");
+    l.endStage(s1, "ok", { input_tokens: 1, output_tokens: 1, cost: 1.25 });
+    l.claim("other", 1);
+    const lap2 = l.startLap("other", 1);
+    const s2 = l.startStage("other", 1, lap2, "review", 1, "m");
+    l.endStage(s2, "ok", { input_tokens: 1, output_tokens: 1, cost: 2.5 });
+    const since = new Date(Date.now() - 60_000).toISOString();
+    expect(l.sumCost("r", since)).toBeCloseTo(1.25);
+    expect(l.sumCostAll(since)).toBeCloseTo(3.75);
+    expect(l.sumCost("r", new Date(Date.now() + 60_000).toISOString())).toBe(0);
+  });
+
   test("endDanglingLaps also closes the stage rows a dead lap left open", () => {
     const l = new Ledger(":memory:");
     l.claim("r", 4);
