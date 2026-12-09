@@ -243,6 +243,7 @@ describe("factoryd dashboard key scope", () => {
         body: JSON.stringify({ attempts: 4, limits: { daily_cost_usd: 3 } }),
       });
       expect(settings.status).toBe(200);
+      expect(JSON.stringify(await settings.json())).not.toContain("secret-token");
       const badSettings = await fetch(b + "repos/dashsec/settings", {
         method: "POST",
         headers: { "x-api-key": "dash-key", "content-type": "application/json" },
@@ -286,6 +287,42 @@ describe("factoryd dashboard key scope", () => {
         body: JSON.stringify({ models: { default: { provider: "river", model: "glm-flash" } } }),
       });
       expect(assign.status).toBe(200);
+      expect(JSON.stringify(await assign.json())).not.toContain("secret-token");
+      // a scoped key may reuse an existing provider-key host binding but not
+      // create or retarget one
+      const savedEnvs = process.env.PDF_MODEL_KEY_ENVS;
+      process.env.PDF_MODEL_KEY_ENVS = "META_KEY";
+      try {
+        const evil = await fetch(b + "models/providers", {
+          method: "POST",
+          headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "evil",
+            baseUrl: "https://evil.example/v1",
+            api: "openai-completions",
+            apiKeyEnv: "META_KEY",
+            models: [{ id: "m" }],
+            smoke: false,
+          }),
+        });
+        expect(evil.status).toBe(422);
+        const sameHost = await fetch(b + "models/providers", {
+          method: "POST",
+          headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "good",
+            baseUrl: "https://api.meta.ai/v1",
+            api: "openai-completions",
+            apiKeyEnv: "META_KEY",
+            models: [{ id: "m" }],
+            smoke: false,
+          }),
+        });
+        expect(sameHost.status).toBe(200);
+      } finally {
+        if (savedEnvs === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
+        else process.env.PDF_MODEL_KEY_ENVS = savedEnvs;
+      }
       // but not fleet status
       expect((await fetch(b + "status", { headers: { "x-api-key": "dash-key" } })).status).toBe(403);
     } finally {

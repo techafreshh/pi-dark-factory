@@ -235,11 +235,22 @@ export function findSecretValues(
  *  cleanup, not a new leak — scanning them fails a PR that deletes an
  *  already-committed secret. */
 export function addedLines(patch: string): string {
-  return patch
-    .split("\n")
-    .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
-    .map((line) => line.slice(1))
-    .join("\n");
+  const out: string[] = [];
+  let inHunk = false;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    // inside a hunk every '+' is an added line, including content that itself
+    // starts with "++"; the file header's "+++ b/..." is before the first "@@"
+    if (inHunk && line.startsWith("+")) out.push(line.slice(1));
+  }
+  return out.join("\n");
 }
 
 export function findSecretValuesInAddedLines(

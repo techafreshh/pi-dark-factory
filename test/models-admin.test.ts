@@ -208,6 +208,34 @@ describe("model admin — provider upsert", () => {
     }
   });
 
+  test("a scoped key cannot create or retarget a provider-key host binding", async () => {
+    const saved = process.env.PDF_MODEL_KEY_ENVS;
+    process.env.PDF_MODEL_KEY_ENVS = "META_KEY";
+    try {
+      const base = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKeyEnv: "META_KEY", models: [{ id: "m" }] };
+      await expect(opsModelUpsert(state, base, { smoke: false, operator: false })).rejects.toThrow(/bound to api\.meta\.ai/);
+      const sameHost = await opsModelUpsert(state, { ...base, baseUrl: "https://api.meta.ai/v1" }, { smoke: false, operator: false });
+      expect(sameHost.ok).toBe(true);
+      // an allowlisted key with no existing binding needs the operator key
+      await expect(
+        opsModelUpsert(
+          state,
+          { id: "newp", baseUrl: "https://api.newp.ai/v1", api: "openai-completions", apiKeyEnv: "ANTHROPIC_API_KEY", models: [{ id: "m" }] },
+          { smoke: false, operator: false }
+        )
+      ).rejects.toThrow(/requires the operator key/);
+      const op = await opsModelUpsert(
+        state,
+        { id: "newp", baseUrl: "https://api.newp.ai/v1", api: "openai-completions", apiKeyEnv: "ANTHROPIC_API_KEY", models: [{ id: "m" }] },
+        { smoke: false }
+      );
+      expect(op.ok).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
+      else process.env.PDF_MODEL_KEY_ENVS = saved;
+    }
+  });
+
   test("the smoke child sees only the allowlist and the referenced provider key", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pdfsmoke-env-"));
     const fake = join(dir, "fake-pi");

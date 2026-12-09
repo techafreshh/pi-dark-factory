@@ -33,13 +33,19 @@ const VERSION = "0.1.0";
  *  credentials), `trusted_authors` (issue text becomes prompts), `secrets`
  *  (declarations the key could combine with its secret-upload route) and
  *  `models` (its own narrow route). Full config writes stay operator-only. */
+function redactDashboardConfig<T>(r: T): T {
+  if (!r || typeof r !== "object") return r;
+  const safe = structuredClone(r) as any;
+  if (safe.config && typeof safe.config === "object") delete safe.config.origin_url;
+  return safe as T;
+}
+
 const SETTINGS_PATCH_ALLOW = new Set([
   "limits",
   "secrets_stages",
   "scheduling",
   "acceptance",
   "timeouts",
-  "merge",
   "attempts",
   "skip_labels",
   "discoveries",
@@ -299,15 +305,10 @@ export function startFactoryd(opts: FactorydOpts) {
         }
         if (req.method === "GET" && tickEnd === undefined && path.endsWith("/config")) {
           const r = opsGetConfig(opts.stateDir, slug);
-          if (scopedDashboardKey) {
-            // origin_url may embed a private-clone token; the dashboard never
-            // needs it, and the editor must not write it back (it is outside
-            // the config-patch allowlist)
-            const safe = structuredClone(r) as any;
-            delete safe.config?.origin_url;
-            return respond(safe);
-          }
-          return respond(r);
+          // origin_url may embed a private-clone token; the dashboard never
+          // needs it, and the editor must not write it back (it is outside
+          // the config-patch allowlist)
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
         }
         if (req.method === "GET" && tickEnd === undefined && path.endsWith("/scenario")) {
           const kind = url.searchParams.get("kind") === "holdout" ? "holdout" : "runtime";
@@ -344,7 +345,14 @@ export function startFactoryd(opts: FactorydOpts) {
           // swapped, so a bad key/baseUrl/model id cannot break every lap.
           // {smoke: false} is an explicit, receipted opt-out.
           const body = await readJson(req);
-          return respond(await opsModelUpsert(opts.stateDir, body, { smoke: body?.smoke !== false }));
+          return respond(
+            await opsModelUpsert(opts.stateDir, body, {
+              smoke: body?.smoke !== false,
+              // a new provider-key→host binding needs the operator key; the
+              // scoped key may only reuse a host an existing provider binds
+              operator: !scopedDashboardKey,
+            })
+          );
         }
         if (req.method === "DELETE" && /^\/models\/providers\/[^/]+$/.test(path)) {
           // refused while a repo config still routes to the provider, and
@@ -457,7 +465,8 @@ export function startFactoryd(opts: FactorydOpts) {
           const body = await readJson(req);
           if (!body || typeof body.models !== "object" || body.models === null || Array.isArray(body.models))
             return fail(422, "body must be {models: {default?: {...}, plan?: {...}, implement?: {...}, ...}}");
-          return respond(await opsSetConfig(opts.stateDir, slug, { models: body.models }));
+          const r = await opsSetConfig(opts.stateDir, slug, { models: body.models });
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
         }
         if (req.method === "POST" && /^\/repos\/[^/]+\/settings$/.test(path)) {
           // the scoped dashboard key's config write is a strict safe subset;
@@ -472,7 +481,8 @@ export function startFactoryd(opts: FactorydOpts) {
               422,
               `settings patch keys outside the allowlist (${[...SETTINGS_PATCH_ALLOW].join(", ")}): ${bad.join(", ")}`
             );
-          return respond(await opsSetConfig(opts.stateDir, slug, body));
+          const r = await opsSetConfig(opts.stateDir, slug, body);
+          return respond(scopedDashboardKey ? redactDashboardConfig(r) : r);
         }
         if (req.method === "POST" && /^\/repos\/[^/]+\/scenario\/lint$/.test(path)) {
           // parse/lint only — never writes the scenario, so the scoped key

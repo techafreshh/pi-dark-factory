@@ -335,10 +335,14 @@ describe("declared/stage-scoped injection and leak detection", () => {
 
 describe("leak detection details", () => {
   test("only added diff lines count — removing an old secret is not a new leak", () => {
-    const removed = ["--- a/old.txt", "+++ b/old.txt", "-OLD=sk_live_removed_123", "+clean"].join("\n");
+    const removed = ["--- a/old.txt", "+++ b/old.txt", "@@ -1 +1 @@", "-OLD=sk_live_removed_123", "+clean"].join("\n");
     expect(findSecretValuesInAddedLines(removed, { OLD: "sk_live_removed_123" })).toEqual([]);
-    const added = ["--- a/new.txt", "+++ b/new.txt", "+NEW=sk_live_added_123"].join("\n");
+    const added = ["--- a/new.txt", "+++ b/new.txt", "@@ -0,0 +1 @@", "+NEW=sk_live_added_123"].join("\n");
     expect(findSecretValuesInAddedLines(added, { NEW: "sk_live_added_123" })).toEqual(["NEW"]);
+    // content beginning with "++" is still an added line; the "+++ b/..."
+    // file header before the hunk is not
+    const tricky = ["--- a/x", "+++ b/x", "@@ -0,0 +1,2 @@", "+++sk_live_tricky_123", "+++ sk_live_tricky_123"].join("\n");
+    expect(findSecretValuesInAddedLines(tricky, { TRICKY: "sk_live_tricky_123" })).toEqual(["TRICKY"]);
   });
 
   test("JSON-escaped values in session logs are matched", () => {

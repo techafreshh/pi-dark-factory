@@ -157,6 +157,9 @@ export interface ModelAdminOpts {
   /** test/seam override for the smoke runner */
   runSmoke?: ModelSmokeRunner;
   smokeTimeoutMs?: number;
+  /** false = scoped dashboard key: creating a NEW provider-key→host binding
+   *  requires the operator key (the dashboard may only reuse an existing one) */
+  operator?: boolean;
 }
 
 function redactedKeyFlags(apiKey: unknown): Pick<PublicProvider, "keySet" | "keySource" | "keyEnv"> {
@@ -329,7 +332,12 @@ function validateModel(raw: any, i: number): ModelFileEntry {
   return { ...raw, id };
 }
 
-function validateProviderPatch(id: string, patch: any, existing: any): { provider: ProviderFileEntry; warnings: string[] } {
+function validateProviderPatch(
+  id: string,
+  patch: any,
+  existing: any,
+  context: { providers: Record<string, any>; operator: boolean }
+): { provider: ProviderFileEntry; warnings: string[] } {
   const warnings: string[] = [];
   const baseUrl = patch.baseUrl !== undefined ? patch.baseUrl : existing?.baseUrl;
   if (typeof baseUrl !== "string" || !baseUrl) throw new ModelAdminError("provider baseUrl is required", 422);
@@ -364,6 +372,30 @@ function validateProviderPatch(id: string, patch: any, existing: any): { provide
         `apiKeyEnv "${envInput}" is not an allowed provider-key name (allowed: ${[...allowedModelKeyEnvs()].join(", ")}; extend with PDF_MODEL_KEY_ENVS in factoryd.env)`,
         422
       );
+    if (!context.operator) {
+      // bind an env key to the host(s) already using it: a scoped key must not
+      // be able to point ANTHROPIC_API_KEY at an attacker's baseUrl
+      const boundHosts = new Set<string>();
+      for (const p of Object.values(context.providers ?? {})) {
+        if (!p || p.apiKey !== `$${envInput}`) continue;
+        try {
+          boundHosts.add(new URL(p.baseUrl).host);
+        } catch {
+          // a malformed existing URL cannot be a binding
+        }
+      }
+      if (boundHosts.size === 0)
+        throw new ModelAdminError(
+          `apiKeyEnv "${envInput}" has no existing provider host binding — creating the first binding requires the operator key`,
+          422
+        );
+      const host = new URL(baseUrl).host;
+      if (!boundHosts.has(host))
+        throw new ModelAdminError(
+          `apiKeyEnv "${envInput}" is bound to ${[...boundHosts].join(", ")} — a scoped key cannot point it at ${host}`,
+          422
+        );
+    }
   }
   // A baseUrl change must never carry the old key to a new host. OAuth-only
   // providers are therefore pinned until an explicit key is supplied.
@@ -511,6 +543,20 @@ function smokeTimeout(opts: ModelAdminOpts): number {
   return Number.isFinite(n) && n > 0 ? n : 120000;
 }
 
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 /** Add or update one provider. Validates → smokes every model → backs up →
  *  swaps atomically. Nothing is written when validation or any smoke fails. */
 export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAdminOpts = {}) {
@@ -526,7 +572,10 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
   try {
     const { path, raw } = readModelsFile();
     const existing = raw.providers[id];
-    const { provider, warnings } = validateProviderPatch(id, patch, existing);
+    const { provider, warnings } = validateProviderPatch(id, patch, existing, {
+      providers: raw.providers ?? {},
+      operator: opts.operator !== false,
+    });
     // replacing the models array must not silently drop an id a repo routes
     // to: the next lap would fail at the provider with an unlisted model
     if (existing) {
@@ -571,17 +620,19 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
         writeFileSync(candidatePath, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
         chmodSync(candidatePath, 0o600);
         const runSmoke = opts.runSmoke ?? runModelSmoke;
-        for (const m of provider.models) {
-          const thinking = preferredThinking(m);
-          smokeResults.push(
-            await runSmoke({
+        // run a few smokes at once so a multi-model provider stays inside the
+        // HTTP idle window; results keep the model order for the report
+        smokeResults.push(
+          ...(await mapLimit(provider.models, 3, async (m) => {
+            const thinking = preferredThinking(m);
+            return runSmoke({
               spec: { provider: id, model: m.id, ...(thinking ? { thinking } : {}) },
               modelsPath: candidatePath,
               authDir: dirname(path),
               timeoutMs: smokeTimeout(opts),
-            })
-          );
-        }
+            });
+          }))
+        );
       } finally {
         rmSync(candidateDir, { recursive: true, force: true });
       }
