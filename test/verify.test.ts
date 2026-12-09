@@ -82,5 +82,17 @@ describe("runVerify secret-leak gate", () => {
     execSync("git add -A && git commit -m clean", { cwd: wt });
     const clean = await runVerify(cfg, gh, { stateDir: state, issue: 2, worktree: wt, pr: null });
     expect(clean.failures.some((f) => f.gate === "secret-leak")).toBe(false);
+
+    // a PR that REMOVES a previously committed secret is cleanup, not a new
+    // leak: the diff line starts with '-' and the added-lines gate ignores it
+    execSync("git checkout main", { cwd: wt });
+    writeFileSync(join(wt, "legacy.txt"), "STRIPE_KEY=sk_live_LEAK_1234\n");
+    execSync("git add -A && git commit -m legacy", { cwd: wt });
+    execSync("git push", { cwd: wt });
+    execSync("git checkout -b factory/issue-3", { cwd: wt });
+    execSync("git rm legacy.txt", { cwd: wt });
+    execSync("git commit -m remove-legacy", { cwd: wt });
+    const removal = await runVerify(cfg, gh, { stateDir: state, issue: 3, worktree: wt, pr: null });
+    expect(removal.failures.some((f) => f.gate === "secret-leak")).toBe(false);
   }, 30000);
 });

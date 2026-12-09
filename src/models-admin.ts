@@ -33,10 +33,11 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseModelString } from "./config";
+import { agentEnv } from "./agentenv";
 import { acquireModelLock, releaseModelLock } from "./lock";
 import { parseEventStream } from "./pievents";
 import { receipt } from "./receipts";
-import { SECRET_NAME_RE } from "./secrets";
+import { SECRET_NAME_RE, reservedSecretReason } from "./secrets";
 import { sh } from "./sh";
 import type { ModelSpec, Usage } from "./types";
 
@@ -49,6 +50,25 @@ export function modelsJsonPath(): string {
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const API_RE = /^[A-Za-z][A-Za-z0-9._-]{0,40}$/;
+
+/** Provider-key env names the dashboard may store as "$NAME". Restricting
+ *  this is a security boundary: a scoped dashboard key must not be able to
+ *  point a provider's bearer token at an arbitrary daemon variable. Operators
+ *  extend it with PDF_MODEL_KEY_ENVS (comma-separated) in factoryd.env. */
+export const DEFAULT_MODEL_KEY_ENVS = [
+  "ANTHROPIC_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ZAI_API_KEY",
+  "DEEPSEEK_API_KEY",
+] as const;
+export function allowedModelKeyEnvs(): Set<string> {
+  const extra = (process.env.PDF_MODEL_KEY_ENVS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    // never let the allowlist itself name a factory-delivered or plumbing var
+    .filter((n) => SECRET_NAME_RE.test(n) && reservedSecretReason(n) === null);
+  return new Set([...DEFAULT_MODEL_KEY_ENVS, ...extra]);
+}
 
 /** A rejected model-admin operation. factoryd maps `status` straight onto
  *  the HTTP answer (422 for validation/smoke, 404 for an unknown provider,
@@ -330,6 +350,29 @@ function validateProviderPatch(id: string, patch: any, existing: any): { provide
   const keyInput = typeof patch.apiKey === "string" ? patch.apiKey : "";
   const envInput = typeof patch.apiKeyEnv === "string" ? patch.apiKeyEnv : "";
   if (keyInput && envInput) throw new ModelAdminError("provide apiKey OR apiKeyEnv, not both", 422);
+  if (envInput) {
+    const reserved = reservedSecretReason(envInput);
+    if (reserved === "factory-secret")
+      throw new ModelAdminError(
+        `apiKeyEnv "${envInput}" is a factory-delivered credential and cannot be a provider key (allowed: ${[...allowedModelKeyEnvs()].join(", ")})`,
+        422
+      );
+    if (reserved === "runtime-plumbing")
+      throw new ModelAdminError(`apiKeyEnv "${envInput}" is stage runtime plumbing and cannot be a provider key`, 422);
+    if (!allowedModelKeyEnvs().has(envInput))
+      throw new ModelAdminError(
+        `apiKeyEnv "${envInput}" is not an allowed provider-key name (allowed: ${[...allowedModelKeyEnvs()].join(", ")}; extend with PDF_MODEL_KEY_ENVS in factoryd.env)`,
+        422
+      );
+  }
+  // A baseUrl change must never carry the old key to a new host. OAuth-only
+  // providers are therefore pinned until an explicit key is supplied.
+  const baseUrlChanged = !!existing && typeof existing.baseUrl === "string" && existing.baseUrl !== baseUrl;
+  if (baseUrlChanged && !keyInput && !envInput)
+    throw new ModelAdminError(
+      "changing baseUrl requires re-entering apiKey or apiKeyEnv — the existing key is never sent to a new host",
+      422
+    );
   let apiKey = existing?.apiKey;
   if (envInput) apiKey = `$${envInput}`;
   else if (keyInput) apiKey = keyInput;
@@ -367,6 +410,16 @@ function preferredThinking(m: ModelFileEntry): string | undefined {
   return undefined;
 }
 
+function providerKeyRef(modelsPath: string, provider: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(modelsPath, "utf8"));
+    const key = raw?.providers?.[provider]?.apiKey;
+    return typeof key === "string" ? key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** One tiny live call through the candidate roster. Never throws: a failed
  *  smoke returns ok:false so the caller can report all failures together. */
 export async function runModelSmoke(req: ModelSmokeRequest): Promise<ModelSmokeResult> {
@@ -394,9 +447,17 @@ export async function runModelSmoke(req: ModelSmokeRequest): Promise<ModelSmokeR
     const binary = process.env.PDF_PI_BINARY ?? "pi";
     const args = [binary, "--mode", "json", "--no-tools", "--provider", req.spec.provider, "--model", req.spec.model];
     if (req.spec.thinking) args.push("--thinking", req.spec.thinking);
+    // The smoke child gets the agentEnv allowlist plus the ONE provider-key
+    // variable the candidate roster names — never the daemon's full env (a
+    // scoped dashboard key must not be able to send FACTORY_API_KEY or
+    // GH_TOKEN to a provider baseUrl).
+    const providerKey = providerKeyRef(req.modelsPath, req.spec.provider);
+    const pass = typeof providerKey === "string" && providerKey.startsWith("$") && providerKey.length > 1 ? [providerKey.slice(1)] : [];
+    const smokeEnv = { ...agentEnv(pass, process.env, { always: false }), HOME: tempHome };
     const res = await sh(args, {
       timeoutMs: req.timeoutMs,
-      env: { ...process.env, HOME: tempHome },
+      env: smokeEnv,
+      inheritEnv: false,
       killGroup: true,
       input: "say OK",
     });

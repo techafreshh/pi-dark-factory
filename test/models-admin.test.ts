@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   opsModelDelete,
   opsModelSmoke,
   opsModelUpsert,
+  runModelSmoke,
   type ModelSmokeRequest,
 } from "../src/models-admin";
 
@@ -119,7 +120,7 @@ describe("model admin — provider upsert", () => {
   test("an update that omits apiKey keeps the existing key", async () => {
     await opsModelUpsert(
       state,
-      { id: "river", baseUrl: "https://api.river.ai/v2", api: "openai-completions", models: [{ id: "glm-flash" }] },
+      { id: "river", baseUrl: "https://api.river.ai/v1", api: "openai-completions", models: [{ id: "glm-flash" }] },
       { smoke: false }
     );
     expect(rawModels().providers.river.apiKey).toBe("SECRET-RIVER");
@@ -132,12 +133,12 @@ describe("model admin — provider upsert", () => {
         id: "river",
         baseUrl: "https://api.river.ai/v1",
         api: "openai-completions",
-        apiKeyEnv: "RIVER_KEY_2",
+        apiKeyEnv: "DEEPSEEK_API_KEY",
         models: [{ id: "glm-flash" }],
       },
       { smoke: false }
     );
-    expect(rawModels().providers.river.apiKey).toBe("$RIVER_KEY_2");
+    expect(rawModels().providers.river.apiKey).toBe("$DEEPSEEK_API_KEY");
   });
 
   test("rejects malformed providers before writing anything", async () => {
@@ -161,6 +162,104 @@ describe("model admin — provider upsert", () => {
       opsModelUpsert(state, { id: "x", ...base, apiKey: "k", apiKeyEnv: "K" }, { smoke: false })
     ).rejects.toThrow(/not both/);
     expect(readFileSync(modelsPath, "utf8")).toBe(before);
+  });
+
+  test("changing baseUrl requires re-entering the key", async () => {
+    await expect(
+      opsModelUpsert(
+        state,
+        { id: "river", baseUrl: "https://api.river.ai/v2", api: "openai-completions", models: [{ id: "glm-flash" }] },
+        { smoke: false }
+      )
+    ).rejects.toThrow(/changing baseUrl requires re-entering apiKey or apiKeyEnv/);
+    const r = await opsModelUpsert(
+      state,
+      {
+        id: "river",
+        baseUrl: "https://api.river.ai/v2",
+        api: "openai-completions",
+        apiKey: "NEW-SECRET",
+        models: [{ id: "glm-flash" }],
+      },
+      { smoke: false }
+    );
+    expect(r.ok).toBe(true);
+    expect(rawModels().providers.river.apiKey).toBe("NEW-SECRET");
+  });
+
+  test("apiKeyEnv is restricted to provider-key names", async () => {
+    const base = { id: "river", baseUrl: "https://api.river.ai/v1", api: "openai-completions", models: [{ id: "glm-flash" }] };
+    await expect(opsModelUpsert(state, { ...base, apiKeyEnv: "FACTORY_API_KEY" }, { smoke: false })).rejects.toThrow(
+      /factory-delivered/
+    );
+    await expect(opsModelUpsert(state, { ...base, apiKeyEnv: "PATH" }, { smoke: false })).rejects.toThrow(/runtime plumbing/);
+    await expect(opsModelUpsert(state, { ...base, apiKeyEnv: "META_KEY" }, { smoke: false })).rejects.toThrow(
+      /not an allowed provider-key name/
+    );
+    const saved = process.env.PDF_MODEL_KEY_ENVS;
+    process.env.PDF_MODEL_KEY_ENVS = "META_KEY";
+    try {
+      const r = await opsModelUpsert(state, { ...base, apiKeyEnv: "META_KEY" }, { smoke: false });
+      expect(r.ok).toBe(true);
+      expect(rawModels().providers.river.apiKey).toBe("$META_KEY");
+    } finally {
+      if (saved === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
+      else process.env.PDF_MODEL_KEY_ENVS = saved;
+    }
+  });
+
+  test("the smoke child sees only the allowlist and the referenced provider key", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfsmoke-env-"));
+    const fake = join(dir, "fake-pi");
+    writeFileSync(
+      fake,
+      [
+        "#!/usr/bin/env python3",
+        "import sys, json, os",
+        "sys.stdin.read()",
+        "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'KEYS:' + ','.join(sorted(os.environ.keys()))}], 'usage': {'input': 1, 'output': 1}}}), flush=True)",
+      ].join("\n")
+    );
+    chmodSync(fake, 0o755);
+    const modelsPath = join(dir, "models.json");
+    writeFileSync(
+      modelsPath,
+      JSON.stringify({
+        providers: {
+          probe: {
+            baseUrl: "https://api.probe.ai/v1",
+            api: "openai-completions",
+            apiKey: "$MY_PROVIDER_KEY",
+            models: [{ id: "m1" }],
+          },
+        },
+      })
+    );
+    const saved = {
+      PDF_PI_BINARY: process.env.PDF_PI_BINARY,
+      MY_PROVIDER_KEY: process.env.MY_PROVIDER_KEY,
+      FACTORY_API_KEY: process.env.FACTORY_API_KEY,
+      TINYFISH_API_KEY: process.env.TINYFISH_API_KEY,
+    };
+    process.env.PDF_PI_BINARY = fake;
+    process.env.MY_PROVIDER_KEY = "provider-secret-value";
+    process.env.FACTORY_API_KEY = "fleet-secret-value";
+    process.env.TINYFISH_API_KEY = "tf-secret-value";
+    try {
+      const r = await runModelSmoke({ spec: { provider: "probe", model: "m1" }, modelsPath, authDir: dir, timeoutMs: 5000 });
+      expect(r.ok).toBe(true);
+      const out = r.output ?? "";
+      expect(out).toContain("MY_PROVIDER_KEY");
+      expect(out).not.toContain("FACTORY_API_KEY");
+      expect(out).not.toContain("TINYFISH_API_KEY");
+      expect(out).not.toContain("fleet-secret-value");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("allows http only for the key router's local host", async () => {

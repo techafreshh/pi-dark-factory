@@ -8,7 +8,7 @@ import { branchName } from "./intake";
 import { changedPaths, changedPathsFromRef, changedText, changedTextFromRef, issueDir, lockfileOnly, sourceDir, withSourceLock } from "../gitws";
 import { loadScenario, resolveScenarioPort, runScenario, runScenarioInMachine, type ScenarioResult } from "../scenario";
 import { repoDirFor, escapeSh } from "../machine";
-import { findSecretValues, readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
+import { findSecretValuesInAddedLines, readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { e2eSuiteExists } from "../acceptance-state";
 import { runSuiteInLane, shipSuiteInBox, BOX_SUITE_DIR, type E2eSummary, type SuiteRunResult } from "./acceptance";
 import { runSecurityScan, mayFileSecurityFindings, type SecurityScanResult } from "../security";
@@ -168,7 +168,7 @@ export async function runVerify(
             changedTextFromRef(sourceDir(opts.stateDir, cfg.slug), cfg.default_branch, branchName(opts.issue))
           )
         : await changedText(opts.worktree!, cfg.default_branch);
-      const leaked = findSecretValues(diff, secretValues);
+      const leaked = findSecretValuesInAddedLines(diff, secretValues);
       if (leaked.length > 0)
         failures.push({
           gate: "secret-leak",

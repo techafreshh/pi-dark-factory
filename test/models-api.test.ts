@@ -172,7 +172,7 @@ describe("factoryd model-admin routes", () => {
 });
 
 describe("factoryd dashboard key scope", () => {
-  test("the dashboard key may reach models, secrets, config, repo actions and scenarios, not fleet status", async () => {
+  test("the dashboard key may reach models, secrets, safe settings, actions and config/scenario reads", async () => {
     const dash = startFactoryd({ stateDir: state, port: 0, key: "primary-key", dashboardKey: "dash-key" });
     const b = `http://127.0.0.1:${dash.port}/`;
     try {
@@ -221,21 +221,36 @@ describe("factoryd dashboard key scope", () => {
         body: "{}",
       });
       expect(unpause.status).toBe(200);
-      // config READ is redacted for the dashboard key (origin_url may carry a token),
-      // and a full validated config write is in scope
+      // config READ is redacted for the dashboard key (origin_url may carry a token)
       const cfgRead = await fetch(b + "repos/dashsec/config", { headers: { "x-api-key": "dash-key" } });
       expect(cfgRead.status).toBe(200);
       const cfgBody = (await cfgRead.json()) as any;
       expect(cfgBody.config.origin_url).toBeUndefined();
       const primaryCfg = (await (await fetch(b + "repos/dashsec/config", { headers: { "x-api-key": "primary-key" } })).json()) as any;
       expect(primaryCfg.config.origin_url).toContain("secret-token");
+      // a FULL config write is host code execution (pi.binary, pass_env,
+      // trusted_authors) — the scoped key must not reach it
       const cfgWrite = await fetch(b + "repos/dashsec/config", {
         method: "POST",
         headers: { "x-api-key": "dash-key", "content-type": "application/json" },
         body: JSON.stringify({ attempts: 4 }),
       });
-      expect(cfgWrite.status).toBe(200);
-      // the scenario editor reads and writes through the daemon
+      expect(cfgWrite.status).toBe(403);
+      // the safe settings subset is in scope
+      const settings = await fetch(b + "repos/dashsec/settings", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ attempts: 4, limits: { daily_cost_usd: 3 } }),
+      });
+      expect(settings.status).toBe(200);
+      const badSettings = await fetch(b + "repos/dashsec/settings", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ env: { pass_env: ["FACTORY_API_KEY"] } }),
+      });
+      expect(badSettings.status).toBe(422);
+      // scenario reads and linting are in scope; WRITING a scenario is host
+      // code execution (start command) and requires the operator key
       const scenario = JSON.stringify({
         name: "runtime",
         port: 8100,
@@ -250,7 +265,20 @@ describe("factoryd dashboard key scope", () => {
         headers: { "x-api-key": "dash-key", "content-type": "application/json" },
         body: JSON.stringify({ kind: "runtime", content: scenario }),
       });
-      expect(scWrite.status).toBe(200);
+      expect(scWrite.status).toBe(403);
+      const scLint = await fetch(b + "repos/dashsec/scenario/lint", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "runtime", content: scenario }),
+      });
+      expect(scLint.status).toBe(200);
+      // the primary key keeps the operator-only scenario write
+      const scPrimary = await fetch(b + "repos/dashsec/scenario", {
+        method: "PUT",
+        headers: { "x-api-key": "primary-key", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "runtime", content: scenario }),
+      });
+      expect(scPrimary.status).toBe(200);
       // a models-only patch is also in scope
       const assign = await fetch(b + "repos/dashsec/models", {
         method: "POST",

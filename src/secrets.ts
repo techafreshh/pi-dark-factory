@@ -218,9 +218,36 @@ export function findSecretValues(
 ): string[] {
   const hits: string[] = [];
   for (const [name, value] of Object.entries(values)) {
-    if (value.length >= minLength && text.includes(value)) hits.push(name);
+    if (value.length < minLength) continue;
+    if (text.includes(value)) {
+      hits.push(name);
+      continue;
+    }
+    // JSONL sessions store `"` and `\` escaped; a value printed into a JSON
+    // string will not match its raw form.
+    const escaped = JSON.stringify(value).slice(1, -1);
+    if (escaped !== value && text.includes(escaped)) hits.push(name);
   }
   return hits;
+}
+
+/** Only the added lines of a `git diff --unified=0` patch. Removed lines are
+ *  cleanup, not a new leak — scanning them fails a PR that deletes an
+ *  already-committed secret. */
+export function addedLines(patch: string): string {
+  return patch
+    .split("\n")
+    .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+    .map((line) => line.slice(1))
+    .join("\n");
+}
+
+export function findSecretValuesInAddedLines(
+  patch: string,
+  values: Record<string, string>,
+  minLength = 8
+): string[] {
+  return findSecretValues(addedLines(patch), values, minLength);
 }
 
 /** Scan the issue's stage sessions for leaked values. Reads the newest files
@@ -259,11 +286,17 @@ export function scanSessionDirForSecrets(
       if (size <= cap) {
         text = readFileSync(file.path, "utf8");
       } else {
+        // head + tail: a leak printed late in a long session must not be
+        // missed just because the file exceeds the read cap
+        const half = Math.max(1, Math.floor(cap / 2));
         const fd = openSync(file.path, "r");
         try {
-          const buf = Buffer.alloc(cap);
-          const read = readSync(fd, buf, 0, cap, 0);
-          text = buf.subarray(0, read).toString("utf8");
+          const headBuf = Buffer.alloc(half);
+          const headRead = readSync(fd, headBuf, 0, half, 0);
+          const tailPos = Math.max(0, size - half);
+          const tailBuf = Buffer.alloc(half);
+          const tailRead = readSync(fd, tailBuf, 0, half, tailPos);
+          text = `${headBuf.subarray(0, headRead).toString("utf8")}\n${tailBuf.subarray(0, tailRead).toString("utf8")}`;
         } finally {
           closeSync(fd);
         }

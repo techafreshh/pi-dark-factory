@@ -28,6 +28,24 @@ import {
 
 const VERSION = "0.1.0";
 
+/** The config keys the scoped dashboard key may write. Deliberately excludes
+ *  `pi` (pi.binary is host code execution), `env` (pass_env can deliver factory
+ *  credentials), `trusted_authors` (issue text becomes prompts), `secrets`
+ *  (declarations the key could combine with its secret-upload route) and
+ *  `models` (its own narrow route). Full config writes stay operator-only. */
+const SETTINGS_PATCH_ALLOW = new Set([
+  "limits",
+  "secrets_stages",
+  "scheduling",
+  "acceptance",
+  "timeouts",
+  "merge",
+  "attempts",
+  "skip_labels",
+  "discoveries",
+  "ui",
+]);
+
 interface FactorydOpts {
   stateDir: string;
   port: number;
@@ -65,6 +83,10 @@ function readPools(stateDir: string) {
 export function startFactoryd(opts: FactorydOpts) {
   return Bun.serve({
     port: opts.port,
+    // A model upsert can spend minutes smoking the candidate roster before
+    // sending any bytes; Bun's default 10 s idleTimeout would close the
+    // request while the write still lands. 255 is Bun's maximum.
+    idleTimeout: 255,
     async fetch(req) {
       const url = new URL(req.url);
       const path = url.pathname;
@@ -119,9 +141,11 @@ export function startFactoryd(opts: FactorydOpts) {
       // a dashboard key that is not also the primary/laptop key may only
       // reach the human control-plane routes: model roster, per-repo
       // secrets, per-repo actions (tick/pause/unpause/unblock/acceptance/
-      // security) and cleanup. It still cannot read /status, rewrite a repo
-      // config or fire a backlog slice; the secrets read path returns names
-      // only, so the same key cannot exfiltrate a value.
+      // security), cleanup, the settings subset, config/scenario READS and
+      // scenario lint. It cannot write a full config or a scenario: both can
+      // reach host code execution (pi.binary, env.pass_env, a start command),
+      // which would upgrade it to the fleet-control key. The secrets read
+      // path returns names only, so the same key cannot exfiltrate a value.
       const scopedDashboardKey =
         !!dashboardKey && key === dashboardKey && key !== opts.key && key !== laptopKey;
       const dashboardRoute =
@@ -129,13 +153,14 @@ export function startFactoryd(opts: FactorydOpts) {
         path.startsWith("/models/") ||
         /^\/repos\/[^/]+\/secrets$/.test(path) ||
         (req.method === "GET" && /^\/repos\/[^/]+\/config$/.test(path)) ||
-        (req.method === "POST" && /^\/repos\/[^/]+\/config$/.test(path)) ||
+        (req.method === "POST" && /^\/repos\/[^/]+\/settings$/.test(path)) ||
         (req.method === "POST" && /^\/repos\/[^/]+\/models$/.test(path)) ||
-        ((req.method === "GET" || req.method === "PUT") && /^\/repos\/[^/]+\/scenario$/.test(path)) ||
+        (req.method === "GET" && /^\/repos\/[^/]+\/scenario$/.test(path)) ||
+        (req.method === "POST" && /^\/repos\/[^/]+\/scenario\/lint$/.test(path)) ||
         /^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(path) ||
         path === "/cleanup";
       if (scopedDashboardKey && !dashboardRoute)
-        return fail(403, "dashboard key is scoped to the control-plane routes (models, secrets, repo actions, cleanup)");
+        return fail(403, "dashboard key is scoped to the control-plane routes (models, secrets, settings, repo actions, cleanup)");
       // the slug becomes a path segment under state/repos (and the session
       // lookup's issues dir): decode it, then refuse anything that is not a
       // GitHub repo name — "..%2F..%2Fx" used to decode into a path that
@@ -433,6 +458,30 @@ export function startFactoryd(opts: FactorydOpts) {
           if (!body || typeof body.models !== "object" || body.models === null || Array.isArray(body.models))
             return fail(422, "body must be {models: {default?: {...}, plan?: {...}, implement?: {...}, ...}}");
           return respond(await opsSetConfig(opts.stateDir, slug, { models: body.models }));
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/settings$/.test(path)) {
+          // the scoped dashboard key's config write is a strict safe subset;
+          // full config (pi/env/trusted_authors/secrets/models) stays with the
+          // operator key or the narrow routes above
+          const body = await readJson(req);
+          if (!body || typeof body !== "object" || Array.isArray(body))
+            return fail(422, "body must be a config patch object");
+          const bad = Object.keys(body).filter((k) => !SETTINGS_PATCH_ALLOW.has(k));
+          if (bad.length > 0)
+            return fail(
+              422,
+              `settings patch keys outside the allowlist (${[...SETTINGS_PATCH_ALLOW].join(", ")}): ${bad.join(", ")}`
+            );
+          return respond(await opsSetConfig(opts.stateDir, slug, body));
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/scenario\/lint$/.test(path)) {
+          // parse/lint only — never writes the scenario, so the scoped key
+          // cannot plant a start command that executes on the host
+          const body = await readJson(req);
+          const kind = body.kind === "holdout" ? "holdout" : "runtime";
+          if (typeof body.content !== "string" || !body.content.trim())
+            return fail(422, "body must be {kind: 'runtime'|'holdout', content: '<json string>'}");
+          return respond(opsScenarioLint(opts.stateDir, slug, kind, body.content));
         }
         if (req.method === "POST" && tickEnd === undefined && path.endsWith("/config")) {
           return respond(await opsSetConfig(opts.stateDir, slug, await readJson(req)));

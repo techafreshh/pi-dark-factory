@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   isReservedSecretName,
   findSecretValues,
+  findSecretValuesInAddedLines,
   missingSecrets,
   parseSecretsFile,
   patchRepoSecrets,
@@ -328,6 +329,30 @@ describe("declared/stage-scoped injection and leak detection", () => {
     expect(hits).toEqual([]);
     writeFileSync(now, "STRIPE_KEY=sk_live_123456\n");
     expect(scanSessionDirForSecrets(dir, { STRIPE_KEY: "sk_live_123456" }, { sinceMs: nowMs - 1000 })).toEqual(["STRIPE_KEY"]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("leak detection details", () => {
+  test("only added diff lines count — removing an old secret is not a new leak", () => {
+    const removed = ["--- a/old.txt", "+++ b/old.txt", "-OLD=sk_live_removed_123", "+clean"].join("\n");
+    expect(findSecretValuesInAddedLines(removed, { OLD: "sk_live_removed_123" })).toEqual([]);
+    const added = ["--- a/new.txt", "+++ b/new.txt", "+NEW=sk_live_added_123"].join("\n");
+    expect(findSecretValuesInAddedLines(added, { NEW: "sk_live_added_123" })).toEqual(["NEW"]);
+  });
+
+  test("JSON-escaped values in session logs are matched", () => {
+    const value = 'tok"with\\slash';
+    const escaped = JSON.stringify({ text: value });
+    expect(escaped.includes(value)).toBe(false); // stored escaped
+    expect(findSecretValues(escaped, { TOKEN: value })).toEqual(["TOKEN"]);
+  });
+
+  test("an oversized session is scanned at the tail too", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfscan-tail-"));
+    const file = join(dir, "long.jsonl");
+    writeFileSync(file, "x".repeat(400) + ' {"text":"STRIPE_KEY=sk_live_tail_123"}\n');
+    expect(scanSessionDirForSecrets(dir, { STRIPE_KEY: "sk_live_tail_123" }, { maxBytesPerFile: 100 })).toEqual(["STRIPE_KEY"]);
     rmSync(dir, { recursive: true, force: true });
   });
 });
