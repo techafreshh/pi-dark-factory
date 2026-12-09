@@ -568,10 +568,15 @@ sudo -u factory -H bash -lc 'set -a; . /home/factory/factoryd.env; set +a; cd ~/
 
 It passes when the output is `COUNT=n` with n ≥ 1.
 
-**5g. Dashboard** (optional). This is a read-only sidecar, `bin/dashboard.ts`.
-It must sit behind an auth layer, because it shows agent sessions.
+**5g. Dashboard** (optional). This is a read-only telemetry sidecar plus the
+control-plane pages' write proxy, `bin/dashboard.ts`. It must sit behind an auth layer,
+because it shows agent sessions.
 1. Create `/home/factory/dashboard.env` (600) with `INSTABOX_API_KEY=` and
-   `BOXD_API_KEY=` for the machine panel.
+   `BOXD_API_KEY=` for the machine panel, plus `DASHBOARD_API_KEY=` (scoped to
+   `/models`; generate with `openssl rand -hex 32`). Put the same
+   `DASHBOARD_API_KEY=` in `/home/factory/factoryd.env` (600) — the dashboard's control-plane
+   pages proxy edits through the daemon with it. If unset, those pages answer 503
+   and every other page keeps working.
 2. Create `/etc/systemd/system/pi-factory-dashboard.service` with:
    - `User=factory`;
    - `ExecStart=/home/factory/.bun/bin/bun /home/factory/pi-dark-factory/bin/dashboard.ts`;

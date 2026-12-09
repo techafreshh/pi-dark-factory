@@ -1,14 +1,52 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ledger } from "../src/ledger";
 import { parseSecretsFile } from "../src/secrets";
 
-// the dashboard module reads STATE_DIR at import — point it at a tmp dir
+// the dashboard module reads STATE_DIR/FACTORYD_URL at import — point them at
+// temp fixtures before the dynamic import
 const dir = mkdtempSync(join(tmpdir(), "pdfdash-"));
 process.env.DASHBOARD_STATE_DIR = dir;
-const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet } = await import("../bin/dashboard");
+const keyFile = join(dir, "dashboard.env");
+writeFileSync(keyFile, "DASHBOARD_API_KEY=scoped-test\n");
+process.env.DASHBOARD_ENV_FILE = keyFile;
+const fakeCalls: { method: string; path: string; key: string | null; body: string }[] = [];
+const fakeFactoryd = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const u = new URL(req.url);
+    const body = req.method === "GET" ? "" : await req.text();
+    fakeCalls.push({ method: req.method, path: u.pathname, key: req.headers.get("x-api-key"), body });
+    if (u.pathname === "/models") return Response.json({ providers: [{ name: "river", models: [] }] });
+    if (u.pathname === "/models/providers") return Response.json({ ok: true, provider: { name: "newp" } });
+    if (u.pathname.startsWith("/models/providers/")) return Response.json({ ok: true, removed: u.pathname.split("/").pop() });
+    if (u.pathname === "/models/smoke") return Response.json({ ok: true, provider: "river", model: "glm", latency_ms: 3 });
+    if (/^\/repos\/[^/]+\/secrets$/.test(u.pathname)) {
+      if (req.method === "GET")
+        return Response.json({ slug: "demo", path: "/x/secrets.env", expected: ["A"], set: [], missing: ["A"] });
+      return Response.json({ ok: true, vars: 1, changed: ["A"], deleted: [], set: ["A"], missing: [] });
+    }
+    if (/^\/repos\/[^/]+\/(tick|pause|unpause|unblock|acceptance\/run|security\/scan)$/.test(u.pathname))
+      return Response.json({ ok: true, path: u.pathname });
+    if (/^\/repos\/[^/]+\/config$/.test(u.pathname)) {
+      if (req.method === "GET") return Response.json({ slug: "demo", config: { models: {} } });
+      return Response.json({ config: { attempts: 4 }, warnings: [] });
+    }
+    if (/^\/repos\/[^/]+\/models$/.test(u.pathname)) return Response.json({ slug: "demo", config: { models: {} }, warnings: [] });
+    if (/^\/repos\/[^/]+\/scenario$/.test(u.pathname)) {
+      if (req.method === "GET") return Response.json({ slug: "demo", kind: "runtime", scenario: { name: "runtime" } });
+      return Response.json({ ok: true });
+    }
+    if (u.pathname === "/cleanup") return Response.json({ log: ["clean"] });
+    return Response.json({ error: "not found" }, { status: 404 });
+  },
+});
+process.env.DASHBOARD_FACTORYD_URL = `http://127.0.0.1:${fakeFactoryd.port}`;
+afterAll(() => fakeFactoryd.stop(true));
+
+const { secret, computeSummary, listLaps, listProjects, lapDetail, parseSession, readSession, matchArtifacts, secretNamesSet, route } = await import("../bin/dashboard");
 
 const R1 = "techafreshh/alpha";
 const R2 = "techafreshh/beta";
@@ -347,5 +385,229 @@ describe("secret (machine-panel keys: environment first, then the key file)", ()
   });
   test("neither the variable nor a readable file gives null", () => {
     withEnv(undefined, () => expect(secret(NAME, join(dir, "missing.env"))).toBeNull());
+  });
+});
+
+describe("dashboard model-admin proxy (writes stay in the daemon)", () => {
+  const url = (p: string) => new URL(`http://dash${p}`);
+  const req = (p: string, init?: RequestInit) => new Request(`http://dash${p}`, init);
+
+  test("GET /api/models forwards with the scoped dashboard key", async () => {
+    fakeCalls.length = 0;
+    const r = await route(url("/api/models"), req("/api/models"));
+    expect(r!.status).toBe(200);
+    expect(fakeCalls).toEqual([{ method: "GET", path: "/models", key: "scoped-test", body: "" }]);
+  });
+
+  test("POST /api/models/providers refuses cross-origin and proxies same-origin", async () => {
+    fakeCalls.length = 0;
+    const cross = await route(
+      url("/api/models/providers"),
+      req("/api/models/providers", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(cross!.status).toBe(403);
+    expect(fakeCalls.length).toBe(0);
+
+    const ok = await route(
+      url("/api/models/providers"),
+      req("/api/models/providers", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: '{"id":"newp"}',
+      })
+    );
+    expect(ok!.status).toBe(200);
+    expect(fakeCalls).toEqual([{ method: "POST", path: "/models/providers", key: "scoped-test", body: '{"id":"newp"}' }]);
+  });
+
+  test("DELETE and smoke route through the daemon", async () => {
+    fakeCalls.length = 0;
+    const del = await route(
+      url("/api/models/providers/river"),
+      req("/api/models/providers/river", { method: "DELETE", headers: { origin: "http://dash", "x-forwarded-host": "dash" } })
+    );
+    expect(del!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "DELETE", path: "/models/providers/river", key: "scoped-test" });
+
+    const smoke = await route(
+      url("/api/models/smoke"),
+      req("/api/models/smoke", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: '{"provider":"river","model":"glm"}',
+      })
+    );
+    expect(smoke!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({ method: "POST", path: "/models/smoke", body: '{"provider":"river","model":"glm"}' });
+  });
+
+  test("GET/POST /api/secrets proxy names/status and write-only patches", async () => {
+    fakeCalls.length = 0;
+    const read = await route(url("/api/secrets?slug=demo"), req("/api/secrets?slug=demo"));
+    expect(read!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "GET", path: "/repos/demo/secrets", key: "scoped-test" });
+
+    const cross = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", set: { A: "v" } }),
+      })
+    );
+    expect(cross!.status).toBe(403);
+
+    const write = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", set: { A: "v" } }),
+      })
+    );
+    expect(write!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({
+      method: "POST",
+      path: "/repos/demo/secrets",
+      key: "scoped-test",
+      body: '{"set":{"A":"v"}}',
+    });
+
+    const noSlug = await route(
+      url("/api/secrets"),
+      req("/api/secrets", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(noSlug!.status).toBe(400);
+  });
+
+  test("POST /api/actions/* proxies control-plane writes with the scoped key", async () => {
+    fakeCalls.length = 0;
+    const tick = await route(
+      url("/api/actions/tick"),
+      req("/api/actions/tick", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo" }),
+      })
+    );
+    expect(tick!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/tick", key: "scoped-test", body: "{}" });
+
+    const pause = await route(
+      url("/api/actions/pause"),
+      req("/api/actions/pause", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", paused: false }),
+      })
+    );
+    expect(pause!.status).toBe(200);
+    expect(fakeCalls[1].path).toBe("/repos/demo/unpause");
+
+    const unblock = await route(
+      url("/api/actions/unblock"),
+      req("/api/actions/unblock", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", issue: 7, prune: true }),
+      })
+    );
+    expect(unblock!.status).toBe(200);
+    expect(fakeCalls[2]).toMatchObject({ path: "/repos/demo/unblock", body: '{"issue":7,"prune":true,"force":false}' });
+
+    const cleanup = await route(
+      url("/api/actions/cleanup"),
+      req("/api/actions/cleanup", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: "{}",
+      })
+    );
+    expect(cleanup!.status).toBe(200);
+    expect(fakeCalls[3]).toMatchObject({ path: "/cleanup", key: "scoped-test" });
+
+    const cross = await route(
+      url("/api/actions/tick"),
+      req("/api/actions/tick", {
+        method: "POST",
+        headers: { origin: "https://evil.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo" }),
+      })
+    );
+    expect(cross!.status).toBe(403);
+    expect(fakeCalls.length).toBe(4);
+  });
+
+  test("GET /api/config and POST /api/models/assign proxy the assignment path", async () => {
+    fakeCalls.length = 0;
+    const cfgRead = await route(url("/api/config?slug=demo"), req("/api/config?slug=demo"));
+    expect(cfgRead!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "GET", path: "/repos/demo/config", key: "scoped-test" });
+
+    const assign = await route(
+      url("/api/models/assign"),
+      req("/api/models/assign", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", models: { default: { provider: "river", model: "glm" } } }),
+      })
+    );
+    expect(assign!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({
+      method: "POST",
+      path: "/repos/demo/models",
+      key: "scoped-test",
+      body: '{"models":{"default":{"provider":"river","model":"glm"}}}',
+    });
+  });
+
+  test("config and scenario editor routes proxy through the daemon", async () => {
+    fakeCalls.length = 0;
+    const cfg = await route(
+      url("/api/config"),
+      req("/api/config", {
+        method: "POST",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", patch: { attempts: 4 } }),
+      })
+    );
+    expect(cfg!.status).toBe(200);
+    expect(fakeCalls[0]).toMatchObject({ method: "POST", path: "/repos/demo/config", body: "{\"attempts\":4}", key: "scoped-test" });
+
+    const read = await route(url("/api/scenario?slug=demo&kind=holdout"), req("/api/scenario?slug=demo&kind=holdout"));
+    expect(read!.status).toBe(200);
+    expect(fakeCalls[1]).toMatchObject({ method: "GET", path: "/repos/demo/scenario", key: "scoped-test" });
+
+    const write = await route(
+      url("/api/scenario"),
+      req("/api/scenario", {
+        method: "PUT",
+        headers: { origin: "http://dash", "x-forwarded-host": "dash", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "demo", kind: "runtime", content: '{"name":"runtime"}' }),
+      })
+    );
+    expect(write!.status).toBe(200);
+    expect(fakeCalls[2]).toMatchObject({
+      method: "PUT",
+      path: "/repos/demo/scenario",
+      key: "scoped-test",
+      body: JSON.stringify({ kind: "runtime", content: '{"name":"runtime"}' }),
+    });
+  });
+
+  test("a missing scoped key is a clear 503, not a silent file write", async () => {
+    writeFileSync(keyFile, "");
+    const r = await route(url("/api/models"), req("/api/models"));
+    expect(r!.status).toBe(503);
+    expect((await r!.json()).error).toMatch(/DASHBOARD_API_KEY/);
+    writeFileSync(keyFile, "DASHBOARD_API_KEY=scoped-test\n");
   });
 });

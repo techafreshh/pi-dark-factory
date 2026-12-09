@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Activity, Boxes, ChevronRight, LayoutDashboard, ListOrdered, Network, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Activity, Boxes, ChevronRight, Cpu, KeyRound, LayoutDashboard, ListOrdered, Network, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { CommandMenu } from "@/components/console/command-menu";
 import { useApi, type Summary } from "@/lib/api";
 import { ago } from "@/lib/format";
@@ -20,6 +20,13 @@ const GROUPS = [
     items: [
       { href: "#/projects", label: "Projects", icon: Boxes, match: (p: string) => p.startsWith("/projects") },
       { href: "#/laps", label: "Laps", icon: ListOrdered, match: (p: string) => p.startsWith("/laps") },
+    ],
+  },
+  {
+    label: "Configure",
+    items: [
+      { href: "#/models", label: "Models", icon: Cpu, match: (p: string) => p.startsWith("/models") },
+      { href: "#/secrets", label: "Secrets", icon: KeyRound, match: (p: string) => p.startsWith("/secrets") },
     ],
   },
 ];
@@ -139,7 +146,7 @@ export function Shell({ path, children }: { path: string; children: ReactNode })
             <span aria-hidden className="grid size-6 place-items-center rounded-md bg-foreground text-[12px] text-background">π</span>
             pi-dark-factory
           </a>
-          <span className="hidden text-xs text-muted-foreground md:inline">{current ? current.label : "Not found"}</span>
+          <span className="hidden text-xs text-muted-foreground md:inline">{current ? current.label : path.startsWith("/config") ? "Settings" : "Not found"}</span>
           <div className="ml-auto w-44 sm:w-64 lg:w-80">
             <CommandMenu />
           </div>
@@ -148,7 +155,7 @@ export function Shell({ path, children }: { path: string; children: ReactNode })
       </div>
 
       <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-7">
           {NAV.map(({ href, label, icon: Icon, match }) => {
             const active = match(path);
             return (

@@ -97,6 +97,70 @@ export interface Session {
     thinking: number; thinking_redacted: number; tools: Record<string, number>; models: string[] };
 }
 
+export type ModelKeySource = "inline" | "env" | "missing";
+export interface ModelEntry {
+  id: string;
+  name?: string;
+  reasoning: boolean;
+  input?: string[];
+  contextWindow?: number;
+  maxTokens?: number;
+  cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  thinking?: { supported: string[]; unsupported: string[] };
+}
+export interface ModelProvider {
+  name: string;
+  displayName?: string;
+  api: string;
+  baseUrl: string;
+  keySet: boolean;
+  keySource: ModelKeySource;
+  keyEnv?: string;
+  models: ModelEntry[];
+}
+export interface ModelsResponse { providers: ModelProvider[]; note?: string }
+export interface ModelSmokeResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  thinking?: string;
+  latency_ms: number;
+  output?: string;
+  usage?: { input_tokens: number; output_tokens: number; cost?: number } | null;
+  error?: string;
+}
+
+export interface ModelAssignment {
+  provider: string;
+  model: string;
+  thinking?: string;
+  fallback?: string[];
+}
+export interface RepoConfigView {
+  models?: Record<string, ModelAssignment | null | undefined>;
+  [k: string]: unknown;
+}
+export interface ConfigResponse { slug: string; config: RepoConfigView }
+export interface ScenarioResponse { slug: string; kind: "runtime" | "holdout"; scenario: unknown }
+export interface ScenarioLintResponse { ok: boolean; slug: string; kind: string; warnings: string[] }
+
+export interface SecretsStatus {
+  slug: string;
+  path: string;
+  expected: string[];
+  set: string[];
+  missing: string[];
+}
+export interface SecretsPatchResponse {
+  ok: boolean;
+  path: string;
+  vars: number;
+  changed: string[];
+  deleted: string[];
+  set: string[];
+  missing: string[];
+}
+
 /** fetch JSON relative to the app (works at / and behind Caddy at /dashboard/) */
 export function useApi<T>(url: string | null, refreshMs = 0) {
   const [data, setData] = useState<T | null>(null);

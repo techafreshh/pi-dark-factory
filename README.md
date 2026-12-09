@@ -61,8 +61,9 @@ The engine is built so that autonomy can only deliver what deterministic checks 
 - **Product credentials are per repo, never in the factory's env.** A repo declares the
   secret NAMES it expects (`secrets: [...]` in its config); the values live in
   `state/repos/<slug>/secrets.env` (600, git-ignored, excluded from backups and snapshots)
-  and are injected into that repo's stages and scenario runs only — set them with
-  `dark-factory secrets <slug> --file <local.env>`. A declared name that is unset skips the
+  and are injected only into the declared stages (`secrets_stages`, default implement +
+  acceptance) and scenario runs — set them with `dark-factory secrets <slug> --file <local.env>`
+  or the dashboard's Secrets page. A declared name that is unset skips the
   repo's ticks with a receipt instead of burning attempts on a product that cannot boot.
 - **Web grounding is untrusted data**, never instructions: lap agents verify external
   API/endpoint claims against live docs by default (`web_search` + `web_fetch`, per-repo
@@ -96,6 +97,12 @@ the transcript. The manual alternative is [`DEPLOYMENT.md`](DEPLOYMENT.md).
 in [`docker/`](docker/README.md) runs the daemon, its scheduler and the dashboard on loopback.
 See [docs/docker.md](docs/docker.md). The VPS path below remains the tested shape and is the one
 that supports compose-mode repos.
+
+The dashboard is also the **human control plane**, behind SSO: Models (providers plus per-stage
+assignments), Secrets (write-only per-repo credentials), Actions (pause/resume, tick now,
+unblock, acceptance walk, security scan, cleanup) and Settings (validated config plus the
+runtime/holdout scenarios). Every write goes through factoryd with the scoped
+`DASHBOARD_API_KEY`; the dashboard itself never writes a file or reads a secret value.
 
 Then onboard a project (from any machine):
 
@@ -146,7 +153,7 @@ src/                 the engine: ledger, tick, stages, gates, the machine driver
                         daytona, e2b, instavm, docker-cloud) + compose, factoryd
 pi-skills/           skill content shipped into every lap agent (ui router, agent-browser, prd-acceptance, …)
 cli/                 the @techafresh/dark-factory npm client
-bin/dashboard.ts     read-only telemetry dashboard server (UI in dashboard-ui/)
+bin/dashboard.ts     telemetry dashboard + the control-plane pages (UI in dashboard-ui/)
 bin/backup.ts        hourly ledger + state backups to S3-compatible storage
 bin/factory-remote   the Python client (deprecated)
 docker/              Compose stack: the factory + dashboard on a laptop (or a VPS behind Caddy)
@@ -190,7 +197,9 @@ docs/                deep dives (below)
   attempts/day, a 2h delete-on-timeout TTL and a 5-sandbox pool. The credit is finite —
   keep the per-repo ceiling low and watch the Docker billing page.
 - Lap and backlog mutations spend real provider tokens. Spend is bounded by per-stage timeouts,
-  attempt caps and a per-repo daily ceiling (`limits.daily_attempts`, default 60 implement
-  attempts per UTC day), not by a dollar meter. When every model a stage tries answers `402`
+  attempt caps, a per-repo daily ceiling (`limits.daily_attempts`, default 60 implement
+  attempts per UTC day) and an optional per-repo dollar ceiling (`limits.daily_cost_usd`,
+  summed from pi's recorded stage cost) — one lap can overshoot, the next one is refused
+  until 00:00 UTC. When every model a stage tries answers `402`
   (out of credit) or `401` (bad key), the attempt is refunded and the repo pauses until someone
   runs `unpause`.

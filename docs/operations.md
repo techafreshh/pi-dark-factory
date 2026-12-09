@@ -149,20 +149,30 @@ keeps them OUT of `factoryd.env`: the config declares the NAMES only —
 
 — and the values live in `state/repos/<slug>/secrets.env` (600). Set them remotely with
 `dark-factory secrets <slug> --file <local.env>` (the local file is read client-side; values
-never ride a prompt, a URL or a read path). On a shell install the file is the local
-interface: edit it directly. The factory injects the values into that repo's agent stages,
-scenario commands and acceptance runs — host, compose and every machine lane — and nothing
-else. `dark-factory secrets <slug>` shows declared/set/missing; a declared name that is
-unset makes ticks skip the repo with a receipt instead of spending attempts. The file is
-excluded from backups and snapshots by design: after a state restore, re-upload the
-secrets.
+never ride a prompt, a URL or a read path), or in the dashboard's **Secrets** page: it
+sets/replaces individual declared names (blank = keep), removes names, or replaces the whole
+file, and never returns a value. The page is the safer path when your interface is an agent —
+a key typed into the dashboard never enters a chat transcript. On a shell install the file is
+also the local interface: edit it directly. **Config is the contract:** only names declared
+in `secrets` are injected — a line in the file that was never declared is status-visible
+(and removable in the dashboard) but never reaches a stage. Agent stages are scoped by
+`secrets_stages` (default `["implement", "acceptance"]`; plan and review are read-only and
+get none unless the repo opts in). Scenario commands and acceptance runs always get the
+declared values because they run the product. Everything rides host, compose and every
+machine lane; nothing else does. `dark-factory secrets <slug>` shows declared/set/missing;
+a declared name that is unset makes ticks skip the repo with a receipt instead of spending
+attempts. The file is excluded from backups and snapshots by design: after a state restore,
+re-upload the secrets.
 
 Agent stages run WITH these values in their environment, so a stage that prints its env, a
 failing command that echoes a token, or a commit message can put one into the pi session
 JSONLs and receipts. The read surfaces (status, doctor, the secrets routes, the dashboard's
 secrets badge) carry names only, but they are not a transcript scrubber — use scoped,
 revocable credentials for anything the product does not strictly need, and rotate on
-suspicion. `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS`,
+suspicion. Two deterministic checks back that up: the verify stage **fails the lap** if the
+branch diff contains a declared value (the PR must not carry a credential), and the lap end
+**receipts `secret-leak-suspected` with the names** when a session transcript printed one
+(rotate it; the value may already be in the model provider's logs). `PATH`, `HOME`, `USER`, `SHELL`, `PWD`, `ENV`, `BASH_ENV`, `NODE_OPTIONS`,
 `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `RUBYOPT`, `PERL5OPT` and the
 `PDF_`/`PI_`/`GIT_CONFIG_`/`LD_` prefixes are reserved: a secret cannot shadow the stage's
 runtime plumbing (`GIT_LFS_TOKEN`, for example, is allowed — only `GIT_CONFIG_` is the
@@ -182,6 +192,26 @@ factory's).
 Fallback strings are `provider/model[:thinking]`. Provider errors advance the chain; timeouts
 and spawn errors stop it. Tier lesson from the old factory's logs: cheap model for plan fan-out,
 disciplined model for implement/review.
+
+The roster itself is administered through the daemon (the dashboard's Models page is a client):
+
+- `GET /models` — the live provider roster, keys stripped.
+- `POST /models/providers` — body
+  `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
+  The provider is validated, **every model is smoked** through a candidate roster (one tiny
+  `pi --no-tools` call) and only then is `models.json` backed up and swapped atomically (600).
+  `{smoke:false}` is an explicit, receipted opt-out. `apiKeyEnv` stores `"$NAME"`, never the
+  value; an omitted `apiKey` keeps the existing one.
+- `DELETE /models/providers/<id>` — refused while any repo config still routes to the provider,
+  and when it is the last provider.
+- `POST /models/smoke` — `{provider, model, thinking?}` tests one live roster entry and returns
+  latency/usage or the error.
+- `POST /repos/<slug>/models` — the Models page's **Assignments** form: a models-only config
+  patch (`{models: {default, plan, implement, review, acceptance}}`) that still runs the full
+  roster/thinking validation. `GET /repos/<slug>/config` gives the current assignment.
+
+Provider reads report `keySet` / `keySource` (`inline|env|missing`) / `keyEnv` only — a key value
+is never returned by any route or receipt.
 
 ## Deploying changes to the factory
 
@@ -247,6 +277,7 @@ inherit them:
 | `PDF_AGING_MINUTES` | 30 | a waiting request moves up one priority level per this many minutes |
 | `PDF_SLOT_WAIT_MS` | 840000 | how long a tick waits for a slot before it parks its request and exits |
 | `PDF_FLEET_DAILY_ATTEMPTS` | 0 (off) | implement attempts across every repo per UTC day |
+| `PDF_FLEET_DAILY_COST_USD` | 0 (off) | recorded model spend across every repo per UTC day; no new lap starts once reached |
 
 Per-repo priority, spill-over and parallel lanes are `scheduling` config keys
 ([parallel-mode.md](parallel-mode.md)). Set the dashboard's own copies
@@ -262,18 +293,41 @@ overran their slot in the week to 2026-11-09). To go back to it: remove the drop
 ### Telemetry dashboard
 
 `bin/dashboard.ts` (unit `pi-factory-dashboard`, bound to `10.0.1.1:8787`, behind Caddy and
-Authelia at `pi-factory.techa.pro/dashboard/`) is a read-only sidecar: it opens `factory.db`
-readonly, reads `laps.log`, the paused markers and the per-issue session files, and imports
-nothing from `src/`. Pages: overview (needs-you, live laps, outcome and cost charts, model
-health, machines with slot usage), projects, a paged/filtered/sorted lap list, a lap view with
-its stages and the agent sessions (prompts, thinking, tool calls and results), and Scheduling
+Authelia at `pi-factory.techa.pro/dashboard/`) is a read-only telemetry sidecar: it opens
+`factory.db` readonly, reads `laps.log`, the paused markers and the per-issue session files, and
+imports nothing from `src/`. Pages: overview (needs-you, live laps, outcome and cost charts,
+model health, machines with slot usage), projects, a paged/filtered/sorted lap list, a lap view
+with its stages and the agent sessions (prompts, thinking, tool calls and results), Scheduling
 (slot pools, leases, the waiting queue in grant order with priority after aging, parallel
-lanes, merge queues, spill-over). Needs-you flags a lane waiting over an hour for a slot. Routes are hash routes
-(`#/laps/123`) because Caddy strips the `/dashboard` prefix.
+lanes, merge queues, spill-over), **Models** (the provider roster, add/edit/remove, and a
+per-model smoke test, plus per-repo **Assignments**), and **Secrets** (per-repo product
+credentials: set/replace individual declared names, remove names, or replace the whole file —
+values are write-only). A project page also carries the human control actions (pause/resume,
+tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
+page edits the validated repo config plus the stored runtime/holdout scenarios (lint + save). Needs-you flags a lane waiting over an hour
+for a slot. Routes are hash routes (`#/laps/123`) because
+Caddy strips the `/dashboard` prefix.
 
-The machine panel reads its API keys from `/home/factory/dashboard.env` (mode 600, factory
-owned): `INSTABOX_API_KEY=`, `BOXD_API_KEY=`, `DAYTONA_API_KEY=`, `E2B_API_KEY=` or `INSTAVM_API_KEY=`, never the whole `factoryd.env`. A missing
-key shows that provider as "no key".
+The Models, Secrets and Settings pages and the project actions are the dashboard mutation
+paths, and they never write a file: they proxy `POST/DELETE /api/models/*`, `/api/secrets`,
+config/scenario writes and the action routes to factoryd, which validates, smokes, receipts,
+and atomically writes `models.json`, `config.json` or the repo's `secrets.env`. They use a **scoped** key: `DASHBOARD_API_KEY` in `dashboard.env` (600) must
+match `DASHBOARD_API_KEY` in `factoryd.env`; the daemon accepts that key only for `/models`,
+`/repos/<slug>/secrets`, `GET/POST /repos/<slug>/config`, `POST /repos/<slug>/models`,
+`GET/PUT /repos/<slug>/scenario`,
+`/repos/<slug>/{tick,pause,unpause,unblock,acceptance/run,security/scan}` and `/cleanup`, so the
+UI process never holds the fleet-config key or reads a secret value. The config read redacts
+`origin_url` (it may embed a private-clone token). If it is unset the control-plane pages answer 503. Same-origin writes are checked in
+the dashboard (CSRF guard) before the daemon is called.
+
+That key is still privileged in one dimension: a provider's `baseUrl` decides where every
+stage's prompts go. Keep the dashboard behind SSO, and treat adding/editing a provider as an
+operator action (the smoke call proves the endpoint answers, not that it is trustworthy).
+
+The machine panel reads its API keys from the same `/home/factory/dashboard.env` (mode 600,
+factory owned): `INSTABOX_API_KEY=`, `BOXD_API_KEY=`, `DAYTONA_API_KEY=`, `E2B_API_KEY=` or
+`INSTAVM_API_KEY=`, never the whole `factoryd.env`. A missing key shows that provider as
+"no key".
 
 The UI is built into the committed `dashboard-ui/dist`: after a UI change run
 `cd dashboard-ui && bun run build` and commit `dist`. A deploy is `git pull` and
