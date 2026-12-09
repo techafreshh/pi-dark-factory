@@ -613,7 +613,9 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
   if (!acquireModelLock(stateDir)) throw new ModelAdminError("another model change is already in progress", 409);
   try {
     const { path, raw } = readModelsFile();
-    const existing = raw.providers[id];
+    // own-property check: ids like "constructor"/"toString" must not inherit
+    // Object.prototype values and slip past the operator-only creation rule
+    const existing = Object.hasOwn(raw.providers, id) ? raw.providers[id] : undefined;
     // A new provider id can collide with an auth.json entry or a pi built-in;
     // pi resolves auth.json before models.json, so a scoped key must not be
     // able to point that stored credential at a new baseUrl. Provider creation
@@ -797,7 +799,8 @@ export async function opsModelDelete(stateDir: string, providerId: string) {
   if (!acquireModelLock(stateDir)) throw new ModelAdminError("another model change is already in progress", 409);
   try {
     const { path, raw } = readModelsFile();
-    if (!raw.providers[providerId]) throw new ModelAdminError(`provider "${providerId}" is not in models.json`, 404);
+    if (!Object.hasOwn(raw.providers, providerId))
+      throw new ModelAdminError(`provider "${providerId}" is not in models.json`, 404);
     const refs = providerReferences(stateDir, providerId);
     if (refs.length > 0) {
       const where = refs.slice(0, 12).map((r) => `${r.slug}:${r.where}`).join(", ");
@@ -831,7 +834,7 @@ export async function opsModelSmoke(stateDir: string, spec: any, opts: ModelAdmi
   if (spec.thinking !== undefined && typeof spec.thinking !== "string")
     throw new ModelAdminError("smoke thinking must be a string", 422);
   const { path, raw } = readModelsFile();
-  const provider = raw.providers[spec.provider];
+  const provider = Object.hasOwn(raw.providers, spec.provider) ? raw.providers[spec.provider] : undefined;
   if (!provider) throw new ModelAdminError(`provider "${spec.provider}" is not in models.json`, 404);
   const entry = (provider.models ?? []).find((m: any) => m.id === spec.model);
   if (!entry) throw new ModelAdminError(`model "${spec.model}" is not listed under provider "${spec.provider}"`, 404);

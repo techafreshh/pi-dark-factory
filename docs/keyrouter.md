@@ -14,6 +14,11 @@ ClinePass's own text ("The limit resets in 4d 5h") and cools that key **exactly*
 SSE streams pass through untouched. All keys cooling → a plain 429 (add a key, it's picked up
 live). Cooldowns persist across restarts. `curl :8099/health` / `/pool` shows the damage.
 
+**Base URL and HTTP.** The router is host-local, so its `models.json` entry uses
+`http://host.docker.internal:8099/v1`. The model-admin validator deliberately allows plain
+HTTP for loopback/private LAN hosts for this flow — keep that allowance when tightening
+`validateBaseUrl`, or the key-router provider can no longer be edited from the dashboard.
+
 **Access token.** ufw lets every container on the host's docker networks (10.0.0.0/8) reach
 :8099, so an open router lets any of them spend the pool. Set `CRPASS_ROUTER_TOKEN` on the
 `pi-keyrouter` unit (an `EnvironmentFile`, mode 600) and every proxied call and `/pool` then

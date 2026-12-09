@@ -256,6 +256,18 @@ describe("model admin — provider upsert", () => {
     }
   });
 
+  test("the operator-only creation rule is own-property safe", async () => {
+    await expect(
+      opsModelUpsert(
+        state,
+        { id: "constructor", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKey: "literal", models: [{ id: "m" }] },
+        { smoke: false, operator: false }
+      )
+    ).rejects.toThrow(/creating a provider requires the operator key/);
+    await expect(opsModelDelete(state, "constructor")).rejects.toThrow(/not in models.json/);
+    await expect(opsModelSmoke(state, { provider: "constructor", model: "m" })).rejects.toThrow(/not in models.json/);
+  });
+
   test("a scoped key may only write literal inline keys and cannot retarget an existing baseUrl", async () => {
     const base = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", models: [{ id: "m" }] };
     for (const apiKey of ["!touch /tmp/pi-rce-proof; echo k", "$FACTORY_API_KEY", "${FACTORY_API_KEY}", "abc$FACTORY_API_KEY"]) {
