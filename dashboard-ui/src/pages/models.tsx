@@ -222,6 +222,12 @@ export function ModelsPage() {
             action={<Button variant="ghost" onClick={() => setDraft(null)}><X className="size-3.5" /> Close</Button>}
           />
           <div className="grid gap-3 p-4 md:grid-cols-2">
+            {!draft.editing && (
+              <div className="rounded-md border border-warn/30 bg-warn/[0.06] px-2.5 py-2 text-[11px] text-muted-foreground md:col-span-2">
+                Creating a provider requires the operator key (a new id can match a stored pi credential). The dashboard can edit an
+                existing provider, add model rows to it, and smoke the models.
+              </div>
+            )}
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
               Provider id
               <Input value={draft.id} disabled={draft.editing} placeholder="my-provider" onChange={(e) => setDraft({ ...draft, id: e.target.value })} />

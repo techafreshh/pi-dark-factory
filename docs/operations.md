@@ -198,6 +198,9 @@ The roster itself is administered through the daemon (the dashboard's Models pag
 - `GET /models` — the live provider roster, keys stripped.
 - `POST /models/providers` — body
   `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
+  Creating a **new** provider requires the operator key; the scoped dashboard key may edit
+  existing providers, add model rows and smoke them. (A new id can match an `auth.json` entry or
+  a pi built-in, and pi resolves `auth.json` first.)
   The provider is validated, **every model is smoked** through a candidate roster (one tiny
   `pi --no-tools` call) and only then is `models.json` backed up and swapped atomically (600).
   `{smoke:false}` is an explicit, receipted opt-out. `apiKeyEnv` stores `"$NAME"`, never the
@@ -311,7 +314,7 @@ model health, machines with slot usage), projects, a paged/filtered/sorted lap l
 with its stages and the agent sessions (prompts, thinking, tool calls and results), Scheduling
 (slot pools, leases, the waiting queue in grant order with priority after aging, parallel
 lanes, merge queues, spill-over), **Models** (the provider roster, add/edit/remove, and a
-per-model smoke test, plus per-repo **Assignments**), and **Secrets** (per-repo product
+per-model smoke test, editing existing providers, plus per-repo **Assignments**), and **Secrets** (per-repo product
 credentials: set/replace individual declared names, remove names, or replace the whole file —
 values are write-only). A project page also carries the human control actions (pause/resume,
 tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
