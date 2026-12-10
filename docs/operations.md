@@ -200,9 +200,13 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
   The scoped dashboard key may create a **new** provider only with a literal inline `apiKey` and
   an id that is neither a pi built-in nor present in `auth.json` (pi resolves those credentials
-  before models.json, so a colliding id could send one to the new host). Env references and
+  before models.json, so a colliding id could send one to the new host); `pi --list-models` is
+  also consulted so an id pi already reports as available is refused. Env references and
   keyless/OAuth providers need the operator key; the dashboard may always edit an existing
-  provider, add model rows and smoke them.
+  provider, add model rows and smoke them. `PDF_MODEL_HOSTS` in `factoryd.env` is an optional
+  comma-separated host allowlist for dashboard-created providers (a leading `.` matches a
+  subdomain suffix); unset means any HTTPS host (a documented accepted risk — see
+  `docs/design-decisions.md`). The operator key is not constrained by it.
   The provider is validated, **every model is smoked** through a candidate roster (one tiny
   `pi --no-tools` call) and only then is `models.json` backed up and swapped atomically (600).
   `{smoke:false}` is an explicit, receipted opt-out. `apiKeyEnv` stores `"$NAME"`, never the

@@ -28,7 +28,9 @@ details are in the repo's `docs/operations.md`.
 The dashboard's **Models → Add provider** can create a provider with a literal inline `apiKey`
 when the id is not a pi built-in and has no `auth.json` entry. Those ids (and env-referenced or
 keyless/OAuth providers) need the operator route; `smoke:true` is the default and a failed smoke
-writes nothing:
+writes nothing. An optional `PDF_MODEL_HOSTS` allowlist in `factoryd.env` (comma-separated
+hostnames; a leading `.` matches a suffix) restricts hosts for dashboard-created providers;
+unset = any HTTPS host.
 
 ```bash
 KEY=$(sudo grep '^FACTORY_API_KEY=' /home/factory/factoryd.env | cut -d= -f2-)

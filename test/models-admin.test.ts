@@ -13,6 +13,7 @@ import {
 } from "../src/models-admin";
 
 const realModelsEnv = process.env.PDF_MODELS_JSON;
+const realBinary = process.env.PDF_PI_BINARY;
 const home = mkdtempSync(join(tmpdir(), "pdfmodels-home-"));
 const state = mkdtempSync(join(tmpdir(), "pdfmodels-state-"));
 const modelsPath = join(home, ".pi", "agent", "models.json");
@@ -61,11 +62,15 @@ const okSmoke = async (req: ModelSmokeRequest) => ({
 
 beforeAll(() => {
   process.env.PDF_MODELS_JSON = modelsPath;
+  // deterministic: the scoped-creation guard probes `pi --list-models`
+  process.env.PDF_PI_BINARY = join(home, "missing-pi");
   seed();
 });
 afterAll(() => {
   if (realModelsEnv === undefined) delete process.env.PDF_MODELS_JSON;
   else process.env.PDF_MODELS_JSON = realModelsEnv;
+  if (realBinary === undefined) delete process.env.PDF_PI_BINARY;
+  else process.env.PDF_PI_BINARY = realBinary;
   rmSync(home, { recursive: true, force: true });
   rmSync(state, { recursive: true, force: true });
 });
@@ -261,7 +266,8 @@ describe("model admin — provider upsert", () => {
 
   test("a scoped key cannot create a provider whose id collides with auth.json or a pi built-in", async () => {
     const authPath = join(dirname(modelsPath), "auth.json");
-    writeFileSync(authPath, JSON.stringify({ "acme-auth": { type: "api_key", key: "SENTINEL-AUTHJSON-CRED" } }));
+    // the real pi shape: Record<providerId, {type: "api_key"|"oauth", ...}>
+    writeFileSync(authPath, readFileSync(join(import.meta.dir, "fixtures", "auth.json"), "utf8"));
     let smoked = false;
     try {
       await expect(
@@ -295,6 +301,82 @@ describe("model admin — provider upsert", () => {
       expect(op.ok).toBe(true);
     } finally {
       rmSync(authPath, { force: true });
+    }
+  });
+
+  test("a dashboard-created provider must match PDF_MODEL_HOSTS when it is set", async () => {
+    const saved = process.env.PDF_MODEL_HOSTS;
+    process.env.PDF_MODEL_HOSTS = "api.allowed.ai,.corp.example";
+    try {
+      const base = { baseUrl: "https://api.allowed.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "m" }] };
+      expect((await opsModelUpsert(state, { id: "host-ok", ...base }, { smoke: false, operator: false })).ok).toBe(true);
+      expect(
+        (await opsModelUpsert(state, { id: "host-suffix", ...base, baseUrl: "https://llm.corp.example/v1" }, { smoke: false, operator: false })).ok
+      ).toBe(true);
+      await expect(
+        opsModelUpsert(state, { id: "host-bad", ...base, baseUrl: "https://evil.example/v1" }, { smoke: false, operator: false })
+      ).rejects.toThrow(/PDF_MODEL_HOSTS/);
+      // the operator key is not constrained by the allowlist
+      expect((await opsModelUpsert(state, { id: "host-op", ...base, baseUrl: "https://other.example/v1" }, { smoke: false })).ok).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.PDF_MODEL_HOSTS;
+      else process.env.PDF_MODEL_HOSTS = saved;
+    }
+  });
+
+  test("a malformed auth.json fails a scoped create closed before any smoke", async () => {
+    const authPath = join(dirname(modelsPath), "auth.json");
+    writeFileSync(authPath, "{not json");
+    let smoked = false;
+    try {
+      await expect(
+        opsModelUpsert(
+          state,
+          { id: "dash-bad-auth", baseUrl: "https://api.dash.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "m" }] },
+          {
+            operator: false,
+            runSmoke: async (req) => {
+              smoked = true;
+              return { ok: true, provider: req.spec.provider, model: req.spec.model, latency_ms: 1 };
+            },
+          }
+        )
+      ).rejects.toThrow(/cannot read .*auth\.json/);
+      expect(smoked).toBe(false);
+    } finally {
+      rmSync(authPath, { force: true });
+    }
+  });
+
+  test("a scoped create refuses an id pi reports as available (env-backed built-in drift)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfpimodels-"));
+    const fake = join(dir, "fake-pi");
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "--list-models" ]; then',
+        "  printf 'provider  model\\nzz-envkey  some-model\\n'",
+        "  exit 0",
+        "fi",
+        "exit 1",
+      ].join("\n")
+    );
+    chmodSync(fake, 0o755);
+    const saved = process.env.PDF_PI_BINARY;
+    process.env.PDF_PI_BINARY = fake;
+    try {
+      await expect(
+        opsModelUpsert(
+          state,
+          { id: "zz-envkey", baseUrl: "https://api.zz.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "m" }] },
+          { smoke: false, operator: false }
+        )
+      ).rejects.toThrow(/available to pi/);
+    } finally {
+      if (saved === undefined) delete process.env.PDF_PI_BINARY;
+      else process.env.PDF_PI_BINARY = saved;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

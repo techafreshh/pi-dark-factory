@@ -70,16 +70,18 @@ export function allowedModelKeyEnvs(): Set<string> {
   return new Set([...DEFAULT_MODEL_KEY_ENVS, ...extra]);
 }
 
-/** pi's built-in provider ids (pi 1.3.0's model catalog). A models.json entry
- *  using one can resolve the built-in credential (auth.json or the provider's
- *  environment variable) before this entry's apiKey, so a scoped dashboard key
- *  must not create one. Keep this list current when pi adds a provider; the
- *  auth.json check below covers OAuth entries even if it drifts. */
+/** pi's built-in provider ids (the union of pi 0.80 and 1.3 model catalogs).
+ *  A models.json entry using one can resolve the built-in credential (auth.json
+ *  or the provider's environment variable) before this entry's apiKey, so a
+ *  scoped dashboard key must not create one. The auth.json check and the
+ *  dynamic `pi --list-models` probe below cover credentials this static list
+ *  misses; keep the list current when pi adds a provider. */
 export const PI_BUILTIN_PROVIDERS = new Set([
   "amazon-bedrock",
   "ant-ling",
   "anthropic",
   "azure",
+  "azure-openai-responses",
   "baseten",
   "cerebras",
   "cloudflare-ai-gateway",
@@ -123,7 +125,10 @@ export const PI_BUILTIN_PROVIDERS = new Set([
 /** Provider ids present in pi's auth.json credential store (names only — the
  *  values are never read into a response). pi consults this before
  *  models.json, so a new provider id that collides with an entry could send
- *  the stored credential to a freshly supplied baseUrl. */
+ *  the stored credential to a freshly supplied baseUrl.
+ *
+ *  pi's shape is `Record<providerId, {type: "api_key"|"oauth", ...}>`; an
+ *  unexpected top-level shape fails closed rather than skipping the check. */
 function readAuthProviderIds(modelsPath: string): Set<string> {
   const file = join(dirname(modelsPath), "auth.json");
   if (!existsSync(file)) return new Set();
@@ -136,23 +141,46 @@ function readAuthProviderIds(modelsPath: string): Set<string> {
       422
     );
   }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new ModelAdminError(
+      `${file} is not a provider→credential object — fix it or use the operator key`,
+      422
+    );
   const ids = new Set<string>();
-  const add = (k: unknown, v?: unknown) => {
-    if (typeof k !== "string" || !k) return;
-    // top-level metadata (a version number, etc.) is not a provider entry
-    if (v !== undefined && (!v || typeof v !== "object")) return;
-    ids.add(k.toLowerCase());
-  };
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    for (const [k, v] of Object.entries(raw)) add(k, v);
-    // some pi stores nest the provider map one level down
-    if (raw.providers && typeof raw.providers === "object" && !Array.isArray(raw.providers))
-      for (const [k, v] of Object.entries(raw.providers)) add(k, v);
-  } else if (Array.isArray(raw)) {
-    for (const e of raw) {
-      if (!e || typeof e !== "object") continue;
-      add(typeof (e as any).provider === "string" ? (e as any).provider : (e as any).id);
-    }
+  // a provider entry is an object; scalar top-level keys are metadata
+  for (const [k, v] of Object.entries(raw)) if (v && typeof v === "object" && !Array.isArray(v)) ids.add(k.toLowerCase());
+  return ids;
+}
+
+/** Optional host allowlist for providers created with the scoped dashboard
+ *  key: comma-separated hostnames; a leading "." matches a subdomain suffix.
+ *  Unset = any HTTPS host (the accepted-risk default in docs/design-decisions.md). */
+export function allowedModelHosts(): string[] {
+  return (process.env.PDF_MODEL_HOSTS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function hostMatches(host: string, allow: string[]): boolean {
+  return allow.some((h) => (h.startsWith(".") ? host === h.slice(1) || host.endsWith(h) : host === h));
+}
+
+/** Provider ids pi reports as available right now (`pi --list-models`): the
+ *  configured roster plus built-in providers backed by auth.json or an
+ *  environment key. An id that is NEW to models.json but appears here has a
+ *  credential source pi would prefer. Best-effort: a missing pi/binary or a
+ *  failed call leaves the static + auth.json guards in place. */
+async function piAvailableProviderIds(): Promise<Set<string>> {
+  const res = await sh([process.env.PDF_PI_BINARY ?? "pi", "--list-models"], { timeoutMs: 10_000 });
+  if (res.code !== 0 || res.timedOut) return new Set();
+  const lines = res.stdout.split(/\r?\n/);
+  const header = lines.findIndex((l) => /^\s*provider\s+model\b/.test(l));
+  if (header < 0) return new Set();
+  const ids = new Set<string>();
+  for (const line of lines.slice(header + 1)) {
+    const first = line.trim().split(/\s+/)[0] ?? "";
+    if (PROVIDER_ID_RE.test(first)) ids.add(first.toLowerCase());
   }
   return ids;
 }
@@ -723,6 +751,22 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
           "creating a provider from the dashboard requires a literal inline apiKey — env references, keyless/OAuth providers and built-in ids need the operator key",
           422
         );
+      // an optional operator allowlist for where a dashboard-created provider
+      // may send stage traffic; unset = any HTTPS host (see design-decisions)
+      const hosts = allowedModelHosts();
+      if (hosts.length > 0) {
+        let host = "";
+        try {
+          host = new URL(String(patch.baseUrl)).hostname.toLowerCase();
+        } catch {
+          // validateBaseUrl reports the malformed URL below
+        }
+        if (!host || !hostMatches(host, hosts))
+          throw new ModelAdminError(
+            `baseUrl host ${host || "(invalid)"} is not in PDF_MODEL_HOSTS — the operator must allow it in factoryd.env before the dashboard can create this provider`,
+            422
+          );
+      }
       const lower = id.toLowerCase();
       if (PI_BUILTIN_PROVIDERS.has(lower))
         throw new ModelAdminError(
@@ -732,6 +776,13 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
       if (readAuthProviderIds(path).has(lower))
         throw new ModelAdminError(
           `provider id "${id}" already has an auth.json credential — creating it from the dashboard could send that stored credential to the new baseUrl; use the operator key or a different id`,
+          422
+        );
+      // dynamic drift guard: a pi that knows this id already has a credential
+      // for it (models.json entries are excluded by the `!existing` check)
+      if ((await piAvailableProviderIds()).has(lower))
+        throw new ModelAdminError(
+          `provider id "${id}" is available to pi (it already has a stored or environment credential) — creating it from the dashboard could send that credential to the new baseUrl; use the operator key or a different id`,
           422
         );
     }

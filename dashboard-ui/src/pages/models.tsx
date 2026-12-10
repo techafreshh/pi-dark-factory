@@ -240,6 +240,7 @@ export function ModelsPage() {
               <div className="rounded-md border border-warn/30 bg-warn/[0.06] px-2.5 py-2 text-[11px] text-muted-foreground md:col-span-2">
                 A new provider needs a <strong>literal inline API key</strong>. Ids that are pi built-ins or already have an
                 <code className="mx-1">auth.json</code> credential, plus env references and OAuth/keyless providers, need the operator key.
+                Stage traffic goes to this base URL — only add a host you trust.
               </div>
             )}
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
