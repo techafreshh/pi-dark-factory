@@ -362,6 +362,13 @@ is `{"providers": {"<id>": {"name", "baseUrl", "apiKey", "api", "models":
 - **Key router.** If the router was chosen, merge the `providers` object from
   `templates/pi-models.clinepass-router.json` into this file, keeping what is
   already there.
+- **Adding one later.** The dashboard's Models → Add provider handles a new
+  provider with a literal inline key (the id must not be a pi built-in or have
+  an `auth.json` entry). Env references, keyless/OAuth providers and colliding
+  ids use the operator route `POST /models/providers`, which validates, smokes
+  every model, backs up and atomically rewrites `models.json`. An optional
+  `PDF_MODEL_HOSTS` allowlist in `factoryd.env` restricts dashboard-created
+  hosts. See `docs/operations.md` ("Models").
 
 **4d. Packages and extensions.**
 `sudo -u factory -H bash -lc 'pi install npm:<pkg>@<ver>'`, then `pi list`.

@@ -126,6 +126,9 @@ export function ModelsPage() {
     setMsg(null);
     setDetails([]);
     try {
+      if (!draft.editing && draft.keyMode !== "inline")
+        throw new Error("a new provider from the dashboard needs an inline API key — env references use the operator key");
+      if (!draft.editing && !draft.apiKey.trim()) throw new Error("a new provider needs a literal API key");
       const models = draft.models
         .filter((m) => m.id.trim())
         .map((m) => {
@@ -235,8 +238,9 @@ export function ModelsPage() {
           <div className="grid gap-3 p-4 md:grid-cols-2">
             {!draft.editing && (
               <div className="rounded-md border border-warn/30 bg-warn/[0.06] px-2.5 py-2 text-[11px] text-muted-foreground md:col-span-2">
-                Creating a provider requires the operator key (a new id can match a stored pi credential). The dashboard can edit an
-                existing provider, add model rows to it, and smoke the models.
+                A new provider needs a <strong>literal inline API key</strong>. Ids that are pi built-ins or already have an
+                <code className="mx-1">auth.json</code> credential, plus env references and OAuth/keyless providers, need the operator key.
+                Stage traffic goes to this base URL — only add a host you trust.
               </div>
             )}
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -259,12 +263,12 @@ export function ModelsPage() {
               Key source
               <Select value={draft.keyMode} onChange={(e) => setDraft({ ...draft, keyMode: e.target.value as KeyMode })}>
                 <option value="inline">Store in models.json (600)</option>
-                <option value="env">Environment variable reference</option>
+                <option value="env" disabled={!draft.editing}>Environment variable reference (operator key)</option>
               </Select>
             </label>
             {draft.keyMode === "inline" ? (
               <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                API key {draft.id && data.providers.some((p) => p.name === draft.id) ? "(blank = keep existing)" : ""}
+                API key {!draft.editing ? "(required)" : draft.id && data.providers.some((p) => p.name === draft.id) ? "(blank = keep existing)" : ""}
                 <Input
                   type="password"
                   autoComplete="new-password"
@@ -274,7 +278,8 @@ export function ModelsPage() {
                   onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
                 />
                 <span className="text-[11px] text-muted-foreground/70">
-                  Literal value only from the dashboard; use the env-reference mode for $NAME. `!` commands and `$` interpolation are operator-only.
+                  Literal value only from the dashboard. Env references (<code>$NAME</code>), <code>!</code> commands and `$` interpolation
+                  are operator-only.
                 </span>
               </label>
             ) : (

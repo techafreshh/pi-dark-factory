@@ -6,7 +6,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 |---|---|
 | `setup URL KEY` / `where` | store / show the connection |
 | `health` / `doctor [--format json]` | open liveness / auth + readiness sweep. `health` is raw JSON: scheduler mode (`scheduler_minutes`), machine-slot `pools`, base aliases, web-tools and docker-cloud readiness. `doctor` prints the scheduler mode, slot usage and any open merge-queue turns |
-| `models [--format json]` | live provider roster |
+| `models [--format json]` | live provider roster (read-only; add/edit providers from the dashboard or the operator `POST /models/providers` route — see [server-side.md](server-side.md#model-admin-add-a-provider-or-model)) |
 | `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth. The human view also shows per-repo readiness, the open merge queue and slot usage; `--format json` additionally carries the recent 100 `merge_queue` turns plus every open one, `acceptance`, `secrets`, `pools` and open `slots` |
 | `logs [--repo SLUG] [--tail N] [--format json]` | receipts (default 200 lines) |
 | `session SLUG [--follow] [--think] [--issue N]` | rendered agent session; follow reconnects every 5 s, server caps a stream at 4 h |

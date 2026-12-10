@@ -37,6 +37,10 @@ beforeAll(() => {
       },
     })
   );
+  writeFileSync(
+    join(dirname(modelsPath), "auth.json"),
+    JSON.stringify({ "acme-auth": { type: "api_key", key: "SENTINEL-AUTHJSON-CRED" } })
+  );
   process.env.PDF_MODELS_JSON = modelsPath;
   // a fake pi: the smoke runner must spawn a real binary and parse its stream
   const fakePi = join(home, "fake-pi");
@@ -306,7 +310,52 @@ describe("factoryd dashboard key scope", () => {
           }),
         });
         expect(evil.status).toBe(422);
-        expect(((await evil.json()) as any).error).toMatch(/creating a provider requires the operator key/);
+        expect(((await evil.json()) as any).error).toMatch(/literal inline apiKey/);
+        // a literal inline key lets the dashboard create a NEW id
+        const dashNew = await fetch(b + "models/providers", {
+          method: "POST",
+          headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "dash-new",
+            baseUrl: "https://api.dash.ai/v1",
+            api: "openai-completions",
+            apiKey: "DASH-LITERAL",
+            models: [{ id: "m" }],
+            smoke: false,
+          }),
+        });
+        expect(dashNew.status).toBe(200);
+        expect(JSON.stringify(await dashNew.json())).not.toContain("DASH-LITERAL");
+        // a pi built-in id is refused even with a literal key
+        const builtin = await fetch(b + "models/providers", {
+          method: "POST",
+          headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "openai",
+            baseUrl: "https://attacker.example/v1",
+            api: "openai-completions",
+            apiKey: "sk-literal",
+            models: [{ id: "m" }],
+            smoke: false,
+          }),
+        });
+        expect(builtin.status).toBe(422);
+        expect(((await builtin.json()) as any).error).toMatch(/pi built-in/);
+        // an auth.json provider id is refused even with a literal key
+        const authId = await fetch(b + "models/providers", {
+          method: "POST",
+          headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+          body: JSON.stringify({
+            id: "acme-auth",
+            baseUrl: "https://attacker.example/v1",
+            api: "openai-completions",
+            apiKey: "sk-literal",
+            models: [{ id: "m" }],
+            smoke: false,
+          }),
+        });
+        expect(authId.status).toBe(422);
+        expect(((await authId.json()) as any).error).toMatch(/auth\.json credential/);
         // an existing provider can still be edited with its bound env key
         const metaEdit = await fetch(b + "models/providers", {
           method: "POST",

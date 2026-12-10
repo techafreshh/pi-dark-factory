@@ -62,7 +62,7 @@ is described in the factory repo's [`docs/docker.md`](https://github.com/techafr
 | watch | drive |
 |---|---|
 | `setup URL KEY` · `where` | `onboard OWNER/NAME` |
-| `health` · `doctor` · `models` | |
+| `health` · `doctor` · `models` (read-only roster) | |
 | `status [--repo SLUG] [--raw]` | `config SLUG [--json PATCH]` |
 | `logs [--repo SLUG] [--tail N]` | `tick SLUG` · `pause SLUG` · `unpause SLUG` |
 | `session SLUG [--follow] [--think] [--issue N]` | `scenario SLUG runtime\|holdout [--file F] [--lint] [--test [--branch B]] [--dump]` |
