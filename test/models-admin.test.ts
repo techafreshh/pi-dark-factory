@@ -356,7 +356,10 @@ describe("model admin — provider upsert", () => {
       [
         "#!/bin/sh",
         'if [ "$1" = "--list-models" ]; then',
-        "  printf 'provider  model\\nzz-envkey  some-model\\n'",
+        // a captured pi table (pi 1.3.0) plus one synthetic env-backed id
+        "  printf 'provider           model                           context  max-out  thinking  images\\n'",
+        "  printf 'clinepass-rotator  cline-pass/glm-5.3              1M       131.1K   no        no    \\n'",
+        "  printf 'zz-envkey          some-model                      131.1K   65.5K    no        no    \\n'",
         "  exit 0",
         "fi",
         "exit 1",

@@ -171,9 +171,20 @@ function hostMatches(host: string, allow: string[]): boolean {
  *  environment key. An id that is NEW to models.json but appears here has a
  *  credential source pi would prefer. Best-effort: a missing pi/binary or a
  *  failed call leaves the static + auth.json guards in place. */
+let probeWarned = false;
+
 async function piAvailableProviderIds(): Promise<Set<string>> {
   const res = await sh([process.env.PDF_PI_BINARY ?? "pi", "--list-models"], { timeoutMs: 10_000 });
-  if (res.code !== 0 || res.timedOut) return new Set();
+  if (res.code !== 0 || res.timedOut) {
+    // one line per process: an operator should know the dynamic guard is off
+    if (!probeWarned) {
+      probeWarned = true;
+      console.error(
+        `[models] pi --list-models probe failed (${res.timedOut ? "timeout" : `exit ${res.code}`}) — falling back to the static built-in list and auth.json`
+      );
+    }
+    return new Set();
+  }
   const lines = res.stdout.split(/\r?\n/);
   const header = lines.findIndex((l) => /^\s*provider\s+model\b/.test(l));
   if (header < 0) return new Set();
