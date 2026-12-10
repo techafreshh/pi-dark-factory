@@ -198,9 +198,11 @@ The roster itself is administered through the daemon (the dashboard's Models pag
 - `GET /models` — the live provider roster, keys stripped.
 - `POST /models/providers` — body
   `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
-  Creating a **new** provider requires the operator key; the scoped dashboard key may edit
-  existing providers, add model rows and smoke them. (A new id can match an `auth.json` entry or
-  a pi built-in, and pi resolves `auth.json` first.)
+  The scoped dashboard key may create a **new** provider only with a literal inline `apiKey` and
+  an id that is neither a pi built-in nor present in `auth.json` (pi resolves those credentials
+  before models.json, so a colliding id could send one to the new host). Env references and
+  keyless/OAuth providers need the operator key; the dashboard may always edit an existing
+  provider, add model rows and smoke them.
   The provider is validated, **every model is smoked** through a candidate roster (one tiny
   `pi --no-tools` call) and only then is `models.json` backed up and swapped atomically (600).
   `{smoke:false}` is an explicit, receipted opt-out. `apiKeyEnv` stores `"$NAME"`, never the
@@ -218,6 +220,23 @@ The roster itself is administered through the daemon (the dashboard's Models pag
 - `POST /repos/<slug>/models` — the Models page's **Assignments** form: a models-only config
   patch (`{models: {default, plan, implement, review, acceptance}}`) that still runs the full
   roster/thinking validation. `GET /repos/<slug>/config` gives the current assignment.
+
+Add a provider from the dashboard (**Models → Add provider**) when it uses a literal inline key.
+For env references or OAuth/built-in ids, use the operator route from the factory host
+(`smoke:true` is the default; a failed smoke writes nothing):
+
+```bash
+KEY=$(sudo grep '^FACTORY_API_KEY=' /home/factory/factoryd.env | cut -d= -f2-)
+curl -sS -X POST http://127.0.0.1:8077/models/providers \
+  -H "x-api-key: $KEY" -H 'content-type: application/json' \
+  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"openai-completions",
+       "apiKeyEnv":"MY_PROVIDER_KEY",
+       "models":[{"id":"model-id","contextWindow":131072,"maxTokens":65536}],"smoke":true}'
+```
+
+For an env-referenced key, set `MY_PROVIDER_KEY` in `factoryd.env`, add it to
+`PDF_MODEL_KEY_ENVS` unless it is one of the four defaults above, and add it to each
+machine-lane repo's `env.pass_env`.
 
 Provider reads report `keySet` / `keySource` (`inline|env|missing`) / `keyEnv` only — a key value
 is never returned by any route or receipt. `baseUrl` must be HTTPS; plain HTTP is accepted only

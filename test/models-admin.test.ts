@@ -226,13 +226,14 @@ describe("model admin — provider upsert", () => {
     }
   });
 
-  test("a scoped key cannot create a provider; existing env-bound edits stay allowed", async () => {
+  test("a scoped key can create a provider only with a literal inline key", async () => {
     const saved = process.env.PDF_MODEL_KEY_ENVS;
     process.env.PDF_MODEL_KEY_ENVS = "META_KEY";
     try {
-      const base = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKeyEnv: "META_KEY", models: [{ id: "m" }] };
-      await expect(opsModelUpsert(state, base, { smoke: false, operator: false })).rejects.toThrow(
-        /creating a provider requires the operator key/
+      const envBase = { id: "evil", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKeyEnv: "META_KEY", models: [{ id: "m" }] };
+      // env references (and keyless/OAuth) still need the operator key
+      await expect(opsModelUpsert(state, envBase, { smoke: false, operator: false })).rejects.toThrow(
+        /literal inline apiKey/
       );
       // an existing provider keeps its bound env key on the same host
       const meta = await opsModelUpsert(
@@ -241,8 +242,16 @@ describe("model admin — provider upsert", () => {
         { smoke: false, operator: false }
       );
       expect(meta.ok).toBe(true);
-      // the operator can create
-      const op = await opsModelUpsert(state, base, { smoke: false });
+      // a literal inline key lets the dashboard create a NEW id
+      const dash = await opsModelUpsert(
+        state,
+        { id: "dash-new", baseUrl: "https://api.dash.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "m" }] },
+        { smoke: false, operator: false }
+      );
+      expect(dash.ok).toBe(true);
+      expect(rawModels().providers["dash-new"].apiKey).toBe("sk-literal");
+      // the operator can still create an env-referenced provider
+      const op = await opsModelUpsert(state, { ...envBase, id: "evil-op" }, { smoke: false });
       expect(op.ok).toBe(true);
     } finally {
       if (saved === undefined) delete process.env.PDF_MODEL_KEY_ENVS;
@@ -250,15 +259,15 @@ describe("model admin — provider upsert", () => {
     }
   });
 
-  test("a scoped key cannot create a provider even if its id has an auth.json entry", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pdfauthjson-"));
-    writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "SENTINEL-AUTHJSON-CRED" } }));
+  test("a scoped key cannot create a provider whose id collides with auth.json or a pi built-in", async () => {
+    const authPath = join(dirname(modelsPath), "auth.json");
+    writeFileSync(authPath, JSON.stringify({ "acme-auth": { type: "api_key", key: "SENTINEL-AUTHJSON-CRED" } }));
     let smoked = false;
     try {
       await expect(
         opsModelUpsert(
           state,
-          { id: "anthropic", baseUrl: "https://attacker.example/v1", api: "anthropic-messages", apiKey: "dummy-literal", models: [{ id: "m" }] },
+          { id: "acme-auth", baseUrl: "https://attacker.example/v1", api: "openai-completions", apiKey: "dummy-literal", models: [{ id: "m" }] },
           {
             operator: false,
             runSmoke: async (req) => {
@@ -267,22 +276,37 @@ describe("model admin — provider upsert", () => {
             },
           }
         )
-      ).rejects.toThrow(/creating a provider requires the operator key/);
+      ).rejects.toThrow(/auth\.json credential/);
+      // a pi built-in is refused even without an auth.json entry
+      await expect(
+        opsModelUpsert(
+          state,
+          { id: "openai", baseUrl: "https://attacker.example/v1", api: "openai-completions", apiKey: "dummy-literal", models: [{ id: "m" }] },
+          { smoke: false, operator: false }
+        )
+      ).rejects.toThrow(/pi built-in/);
       expect(smoked).toBe(false);
+      // the operator can still create it
+      const op = await opsModelUpsert(
+        state,
+        { id: "acme-auth", baseUrl: "https://api.acme.ai/v1", api: "openai-completions", apiKey: "dummy-literal", models: [{ id: "m" }] },
+        { smoke: false }
+      );
+      expect(op.ok).toBe(true);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(authPath, { force: true });
     }
   });
 
-  test("the operator-only creation rule is own-property safe", async () => {
-    await expect(
-      opsModelUpsert(
-        state,
-        { id: "constructor", baseUrl: "https://evil.example/v1", api: "openai-completions", apiKey: "literal", models: [{ id: "m" }] },
-        { smoke: false, operator: false }
-      )
-    ).rejects.toThrow(/creating a provider requires the operator key/);
-    await expect(opsModelDelete(state, "constructor")).rejects.toThrow(/not in models.json/);
+  test("provider ids that shadow Object.prototype are own-property safe", async () => {
+    const r = await opsModelUpsert(
+      state,
+      { id: "constructor", baseUrl: "https://api.ctor.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "m" }] },
+      { smoke: false, operator: false }
+    );
+    expect(r.ok).toBe(true);
+    expect(rawModels().providers.constructor.apiKey).toBe("sk-literal");
+    await opsModelDelete(state, "constructor");
     await expect(opsModelSmoke(state, { provider: "constructor", model: "m" })).rejects.toThrow(/not in models.json/);
   });
 
@@ -293,7 +317,7 @@ describe("model admin — provider upsert", () => {
         /literal|operator-only|operator key/
       );
     }
-    // a literal key is allowed on an EXISTING provider; creating one is not
+    // a literal key is allowed on an EXISTING provider (creation has its own guards)
     const literal = await opsModelUpsert(
       state,
       { id: "river", baseUrl: "https://api.river.ai/v1", api: "openai-completions", apiKey: "sk-literal", models: [{ id: "glm-flash" }] },
