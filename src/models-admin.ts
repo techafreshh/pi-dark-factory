@@ -1037,3 +1037,617 @@ export async function opsModelSmoke(stateDir: string, spec: any, opts: ModelAdmi
   );
   return result;
 }
+
+// ── model detection (the dashboard's paste-a-slug helper) ──────────────────
+//
+// Pasted slugs are resolved against four sources, in precedence order:
+//
+//   1. the live roster — an existing provider's model entry, the only source
+//      that can carry a custom thinkingLevelMap verbatim;
+//   2. the provider's own /models endpoint — OpenRouter and friends expose
+//      context_length / max_completion_tokens there;
+//   3. models.dev (open source, public) — limit.context / limit.output,
+//      reasoning, whichever effort levels the model accepts, modalities, cost;
+//   4. `pi --list-models <slug>` — the factory's own pi runtime, a last
+//      resort for a model the live roster has not seen.
+//
+// Detection is READ-ONLY. The one sensitive operation is the provider probe:
+// it sends a key to a baseUrl. A stored key is reused ONLY when the probe's
+// baseUrl is byte-identical to the provider's stored baseUrl (after trailing
+// slashes), so a scoped dashboard key can never point an existing credential
+// at a new host through the detector. A literal key typed into the form is
+// used as-is; env references and `!command` keys are never resolved here.
+
+export type ModelDetectSource = "roster" | "provider" | "models.dev" | "pi";
+
+export interface ModelDetectInput {
+  slug: string;
+  /** the provider being edited; lets detection reuse its stored key at the
+   *  same baseUrl (a changed baseUrl never receives the stored key) */
+  providerId?: string;
+  baseUrl?: string;
+  api?: string;
+  /** a literal key typed into the form; env/command references are not executed */
+  apiKey?: string;
+}
+
+export interface ModelDetectResult {
+  slug: string;
+  found: boolean;
+  sources: ModelDetectSource[];
+  matched?: { provider: string; model: string; name?: string };
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: string[];
+  cost?: Record<string, number>;
+  thinkingLevelMap?: Record<string, string | null>;
+  thinking?: { supported: string[]; unsupported: string[] };
+  notes: string[];
+}
+
+export interface ModelDetectOpts {
+  /** injected catalog with models.dev's shape (tests / an offline mirror) */
+  catalog?: any;
+  /** injected fetch for both the catalog and a provider probe */
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** injected `pi --list-models` output (tests); null = no pi fallback */
+  piListModels?: (slug: string) => Promise<string | null>;
+  /** true = operator key, unrestricted; omitted/false = scoped dashboard
+   *  key, so a probe with a caller-supplied key must respect PDF_MODEL_HOSTS
+   *  exactly like a dashboard-created provider. Defaults to the restricted
+   *  path so a caller that forgets the flag cannot gain the privileged one. */
+  operator?: boolean;
+  now?: () => number;
+}
+
+const MODELS_DEV_URL = "https://models.dev/api.json";
+const CATALOG_TTL_MS = 6 * 3_600_000;
+const CATALOG_RETRY_MS = 5 * 60_000;
+let catalogCache: { at: number; data: any } | null = null;
+let catalogError: { at: number; message: string } | null = null;
+/** a cold daemon can receive several detections at once; they all wait on
+ *  the same download instead of each pulling the ~7 MB catalog */
+let catalogInflight: Promise<{ data: any | null; error?: string }> | null = null;
+
+/** tests run in one process: a cached catalog (or failure) must not leak
+ *  between suites that inject different fixtures */
+export function resetModelDetectionCache() {
+  catalogCache = null;
+  catalogError = null;
+  catalogInflight = null;
+}
+
+const tokenCount = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : undefined;
+
+function hostOf(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return new URL(raw).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+const normBase = (raw: string) => raw.trim().replace(/\/+$/, "");
+
+function normalizeThinkingMap(raw: any): Record<string, string | null> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string | null> = {};
+  for (const level of THINKING_LEVELS) {
+    const v = (raw as any)[level];
+    if (v === null) out[level] = null;
+    else if (typeof v === "string" && v) out[level] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function thinkingView(map: Record<string, string | null>): { supported: string[]; unsupported: string[] } {
+  return {
+    supported: Object.entries(map).filter(([, v]) => v !== null).map(([k]) => k),
+    unsupported: Object.entries(map).filter(([, v]) => v === null).map(([k]) => k),
+  };
+}
+
+/** models.dev's reasoning_options: [{type:"effort", values:["low","high","max"]},
+ *  {type:"toggle"}]. The effort values ARE pi's level names, so the map can be
+ *  exact rather than a preset guess. `none` is pi's "off" level. A toggle-only
+ *  model deliberately yields no map: it reasons, but it has no named levels. */
+function catalogThinking(m: any): Record<string, string | null> | undefined {
+  if (m?.reasoning !== true) return undefined;
+  const opts = Array.isArray(m.reasoning_options) ? m.reasoning_options : [];
+  const effort = opts.find((o: any) => o?.type === "effort" && Array.isArray(o.values))?.values as unknown[] | undefined;
+  if (!effort) return undefined;
+  const values = new Set(effort.filter((v): v is string => typeof v === "string"));
+  const map: Record<string, string | null> = {};
+  for (const level of THINKING_LEVELS) {
+    if (level === "off") map.off = values.has("none") ? "none" : null;
+    else map[level] = values.has(level) ? level : null;
+  }
+  return map;
+}
+
+/** models.dev uses snake_case cost keys; pi's model entries use camelCase.
+ *  Only the four keys validateModel knows are copied — a numeric extra such
+ *  as `reasoning` must not ride into the roster. */
+function catalogCost(c: any): Record<string, number> | undefined {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
+  const out: Record<string, number> = {};
+  const pick = (from: string, to: string) => {
+    const v = c[from];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[to] = v;
+  };
+  pick("input", "input");
+  pick("output", "output");
+  pick("cacheRead", "cacheRead");
+  pick("cache_read", "cacheRead");
+  pick("cacheWrite", "cacheWrite");
+  pick("cache_write", "cacheWrite");
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function rosterModelFor(models: any, slug: string): ModelFileEntry | undefined {
+  if (!Array.isArray(models)) return undefined;
+  const bare = slug.split("/").pop() ?? slug;
+  return models.find(
+    (m: any) =>
+      typeof m?.id === "string" &&
+      (m.id === slug || m.id.split("/").pop() === slug || m.id.split("/").pop() === bare)
+  );
+}
+
+function applyRosterModel(result: ModelDetectResult, m: ModelFileEntry) {
+  result.contextWindow ??= tokenCount(m.contextWindow);
+  result.maxTokens ??= tokenCount(m.maxTokens);
+  if (typeof m.reasoning === "boolean") result.reasoning ??= m.reasoning;
+  if (!result.input && Array.isArray(m.input))
+    result.input = m.input.filter((v): v is string => typeof v === "string");
+  const cost = catalogCost(m.cost);
+  if (cost) result.cost ??= cost;
+  const map = normalizeThinkingMap(m.thinkingLevelMap);
+  if (map) {
+    result.thinkingLevelMap ??= map;
+    result.reasoning ??= true;
+  }
+}
+
+function applyCatalogModel(result: ModelDetectResult, m: any) {
+  const limit = m?.limit ?? {};
+  result.contextWindow ??= tokenCount(limit.context);
+  result.maxTokens ??= tokenCount(limit.output);
+  if (typeof m?.reasoning === "boolean") result.reasoning ??= m.reasoning;
+  const input = m?.modalities?.input;
+  if (!result.input && Array.isArray(input))
+    result.input = input.filter((v): v is string => typeof v === "string");
+  const cost = catalogCost(m?.cost);
+  if (cost) result.cost ??= cost;
+  // a roster entry that explicitly says reasoning:false is authoritative:
+  // never attach a catalog level map to a model the roster says cannot think
+  if (result.reasoning !== false) {
+    const map = catalogThinking(m);
+    if (map) {
+      result.thinkingLevelMap ??= map;
+      result.reasoning ??= true;
+    }
+  }
+}
+
+function applyProviderEntry(result: ModelDetectResult, entry: any) {
+  result.contextWindow ??=
+    tokenCount(entry.context_length) ??
+    tokenCount(entry.context_window) ??
+    tokenCount(entry.contextWindow) ??
+    tokenCount(entry.max_context_length) ??
+    tokenCount(entry.top_provider?.context_length);
+  result.maxTokens ??=
+    tokenCount(entry.max_tokens) ??
+    tokenCount(entry.max_output_tokens) ??
+    tokenCount(entry.max_completion_tokens) ??
+    tokenCount(entry.top_provider?.max_completion_tokens);
+  const input = entry.architecture?.input_modalities ?? entry.input_modalities ?? entry.modalities?.input;
+  if (!result.input && Array.isArray(input))
+    result.input = input.filter((v: unknown): v is string => typeof v === "string");
+  if (result.reasoning === undefined) {
+    const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters : [];
+    if (typeof entry.reasoning === "boolean") result.reasoning = entry.reasoning;
+    else if (params.includes("reasoning") || params.includes("include_reasoning")) result.reasoning = true;
+  }
+}
+
+interface CatalogMatch {
+  score: number;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  model: any;
+}
+
+/** Rank catalog entries: an exact provider/model id beats a bare-id suffix,
+ *  a provider-id hint beats a random provider, and the provider whose api URL
+ *  matches the form's baseUrl host gets a nudge. Stable ties keep detection
+ *  deterministic. */
+function catalogLookup(data: any, slug: string, hints: { providerId?: string; baseUrl?: string }): CatalogMatch[] {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+  const bare = slug.split("/").pop() ?? slug;
+  const prefix = slug.includes("/") ? slug.slice(0, slug.indexOf("/")) : undefined;
+  const hintHost = hostOf(hints.baseUrl);
+  const matches: CatalogMatch[] = [];
+  for (const [pid, prov] of Object.entries(data as Record<string, any>)) {
+    const p = prov as any;
+    if (!p || typeof p !== "object") continue;
+    const pname = typeof p.name === "string" ? p.name : pid;
+    const host = hostOf(p.api);
+    const models = p.models;
+    if (!models || typeof models !== "object" || Array.isArray(models)) continue;
+    for (const [mid, raw] of Object.entries(models as Record<string, any>)) {
+      const m = raw as any;
+      if (!m || typeof m !== "object") continue;
+      const modelBare = mid.split("/").pop() ?? mid;
+      let score: number;
+      if (mid === slug) score = 100;
+      else if (modelBare === slug) score = 80;
+      else if (modelBare === bare) score = 60;
+      else continue;
+      if (
+        hints.providerId &&
+        (pid.toLowerCase() === hints.providerId.toLowerCase() || pname.toLowerCase() === hints.providerId.toLowerCase())
+      )
+        score += 30;
+      if (prefix && (pid.toLowerCase() === prefix.toLowerCase() || pname.toLowerCase() === prefix.toLowerCase())) score += 25;
+      if (hintHost && host && hintHost === host) score += 20;
+      const limit = m.limit;
+      if (limit && (tokenCount(limit.context) || tokenCount(limit.output))) score += 3;
+      if (Array.isArray(m.reasoning_options) && m.reasoning_options.length > 0) score += 2;
+      matches.push({ score, providerId: pid, providerName: pname, modelId: mid, model: m });
+    }
+  }
+  return matches.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.providerId.localeCompare(b.providerId) ||
+      a.modelId.localeCompare(b.modelId)
+  );
+}
+
+/** One catalog fetch per process (6h) and a short negative cache: the paste
+ *  detector must not hammer models.dev, and an offline factory must still get
+ *  the roster/provider sources without waiting 10s per keystroke. A cold
+ *  process with several concurrent detections shares one in-flight download. */
+async function loadCatalog(opts: ModelDetectOpts): Promise<{ data: any | null; error?: string }> {
+  if (opts.catalog !== undefined) return { data: opts.catalog };
+  const now = opts.now?.() ?? Date.now();
+  if (catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return { data: catalogCache.data };
+  if (catalogError && now - catalogError.at < CATALOG_RETRY_MS) return { data: null, error: catalogError.message };
+  if (catalogInflight) return catalogInflight;
+  const url = process.env.PDF_MODELS_CATALOG_URL || MODELS_DEV_URL;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const download = (async (): Promise<{ data: any | null; error?: string }> => {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { accept: "application/json" },
+        // a hard cap on the network wait; the catalog is ~7 MB
+        signal: AbortSignal.timeout(10_000),
+        redirect: "follow",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      if (text.length > 40_000_000) throw new Error("catalog larger than 40 MB");
+      const data = JSON.parse(text);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("catalog is not an object");
+      catalogCache = { at: now, data };
+      catalogError = null;
+      return { data };
+    } catch (e: any) {
+      const message = `models.dev catalog unavailable (${String(e?.message ?? e).slice(0, 160)})`;
+      catalogError = { at: now, message };
+      return { data: null, error: message };
+    }
+  })();
+  catalogInflight = download.finally(() => {
+    catalogInflight = null;
+  });
+  return catalogInflight;
+}
+
+function probeKeyFor(
+  input: ModelDetectInput,
+  existing: any,
+  baseUrl: string
+): { key?: string; note?: string } {
+  const typed = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  if (typed) {
+    // env/command references are not exec'd by a read-only detector; saving
+    // the provider is the only path that resolves them
+    if (typed.startsWith("$") || typed.startsWith("!"))
+      return { note: "env/command key references are not probed — enter a literal key or save the provider first" };
+    return { key: typed };
+  }
+  if (!existing) return { note: "no key in the form — provider probe skipped" };
+  // the stored key belongs to the stored host only. This is the same rule the
+  // model admin applies on save: a baseUrl change requires re-entering the key.
+  if (normBase(String(existing.baseUrl ?? "")) !== normBase(baseUrl))
+    return { note: "base URL changed — re-enter the key to probe the provider" };
+  const raw = existing.apiKey;
+  if (typeof raw !== "string" || !raw) return { note: "the provider has no key on file to probe with" };
+  if (raw.startsWith("$") && raw.length > 1) {
+    const name = raw.slice(1);
+    const value = process.env[name];
+    return value ? { key: value } : { note: `env key ${name} is not set in the daemon environment` };
+  }
+  if (raw.startsWith("!")) return { note: "command-backed provider keys are not executed by detection" };
+  return { key: raw };
+}
+
+function modelsEndpoint(baseUrl: string, api: string): string {
+  const base = normBase(baseUrl);
+  if (/\/models$/.test(base)) return base;
+  // Anthropic's Models API lives under /v1 even when the base URL omits it
+  if (api === "anthropic-messages") return /\/v\d+$/.test(base) ? `${base}/models` : `${base}/v1/models`;
+  return `${base}/models`;
+}
+
+async function probeProvider(
+  args: { baseUrl: string; api: string; key: string; slug: string },
+  opts: ModelDetectOpts
+): Promise<{ entry?: any; note?: string }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (args.api === "anthropic-messages") {
+    headers["x-api-key"] = args.key;
+    headers["anthropic-version"] = "2023-06-01";
+  } else {
+    headers.authorization = `Bearer ${args.key}`;
+  }
+  let res: Response;
+  try {
+    res = await fetchImpl(modelsEndpoint(args.baseUrl, args.api), {
+      headers,
+      // never follow a redirect with a credential attached
+      redirect: "manual",
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch (e: any) {
+    return { note: `provider /models probe failed (${String(e?.message ?? e).slice(0, 120)})` };
+  }
+  if (res.status >= 300 && res.status < 400)
+    return { note: `provider /models redirected (HTTP ${res.status}) — not followed` };
+  if (!res.ok) return { note: `provider /models answered HTTP ${res.status}` };
+  let body: any;
+  try {
+    const text = await res.text();
+    if (text.length > 4_000_000) return { note: "provider /models answer too large" };
+    body = JSON.parse(text);
+  } catch {
+    return { note: "provider /models answered non-JSON" };
+  }
+  const list: any[] = Array.isArray(body)
+    ? body
+    : Array.isArray(body?.data)
+      ? body.data
+      : Array.isArray(body?.models)
+        ? body.models
+        : [];
+  const bare = args.slug.split("/").pop();
+  const entry = list.find((e: any) => {
+    if (!e || typeof e.id !== "string") return false;
+    const idBare = e.id.split("/").pop();
+    return e.id === args.slug || idBare === args.slug || idBare === bare;
+  });
+  return entry ? { entry } : { note: `provider /models did not list ${args.slug}` };
+}
+
+interface PiModelRow {
+  provider: string;
+  model: string;
+  context?: number;
+  maxOut?: number;
+  thinking: boolean;
+  images: boolean;
+}
+
+function parseTokenCount(raw: string): number | undefined {
+  const m = /^([0-9]+(?:\.[0-9]+)?)([KM])?$/i.exec(raw.trim());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return undefined;
+  const unit = m[2]?.toUpperCase();
+  return Math.round(n * (unit === "K" ? 1_000 : unit === "M" ? 1_000_000 : 1));
+}
+
+function parsePiModels(text: string): PiModelRow[] {
+  const clean = text.replace(/\x1b\[[0-9;]*m/g, "");
+  const lines = clean.split(/\r?\n/);
+  const header = lines.findIndex((l) => /^\s*provider\s+model\s+context\s+max-out\s+thinking\s+images/i.test(l));
+  if (header < 0) return [];
+  const rows: PiModelRow[] = [];
+  for (const line of lines.slice(header + 1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 5) continue;
+    rows.push({
+      provider: cols[0],
+      model: cols[1],
+      context: parseTokenCount(cols[2]),
+      maxOut: parseTokenCount(cols[3]),
+      thinking: cols[4]?.toLowerCase() === "yes",
+      images: cols[5]?.toLowerCase() === "yes",
+    });
+  }
+  return rows;
+}
+
+async function piProbe(
+  slug: string,
+  hints: { providerId?: string },
+  opts: ModelDetectOpts
+): Promise<PiModelRow | undefined> {
+  let text: string | null = null;
+  if (opts.piListModels) text = await opts.piListModels(slug).catch(() => null);
+  else {
+    const res = await sh([process.env.PDF_PI_BINARY ?? "pi", "--list-models", slug], { timeoutMs: 10_000 });
+    if (res.code === 0 && !res.timedOut) text = res.stdout;
+  }
+  if (!text) return undefined;
+  const rows = parsePiModels(text);
+  const bare = slug.split("/").pop();
+  const matches = rows.filter(
+    (r) => r.model === slug || r.model.split("/").pop() === slug || r.model.split("/").pop() === bare
+  );
+  if (matches.length === 0) return undefined;
+  return (
+    matches.find((r) => !!hints.providerId && r.provider.toLowerCase() === hints.providerId.toLowerCase()) ?? matches[0]
+  );
+}
+
+export async function opsModelDetect(input: ModelDetectInput, opts: ModelDetectOpts = {}): Promise<ModelDetectResult> {
+  const slug = typeof input?.slug === "string" ? input.slug.trim() : "";
+  if (!slug) throw new ModelAdminError("model slug is required", 422);
+  // The slug reaches `pi --list-models <slug>` as an argv element. A leading
+  // "-" would be parsed as a pi flag (--version, --extension=<path>, ...),
+  // which is host code execution on the daemon's environment — exactly what
+  // the scoped dashboard key must never reach. Keep the charset conservative;
+  // no whitespace, no colon (pi's provider/model:thinking reserves it).
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/@+-]{0,199}$/.test(slug))
+    throw new ModelAdminError(
+      `model slug must be a single token starting with a letter or digit and containing only A-Z a-z 0-9 . _ / @ + - (got ${JSON.stringify(slug.slice(0, 80))})`,
+      422
+    );
+
+  const result: ModelDetectResult = { slug, found: false, sources: [], notes: [] };
+
+  let roster: any = null;
+  try {
+    roster = readModelsFile().raw;
+  } catch (e: any) {
+    result.notes.push(`roster unavailable: ${String(e?.message ?? e).slice(0, 160)}`);
+  }
+  const providerId =
+    typeof input.providerId === "string" && input.providerId.trim() ? input.providerId.trim() : undefined;
+  const existing =
+    providerId && roster?.providers && Object.hasOwn(roster.providers, providerId)
+      ? roster.providers[providerId]
+      : undefined;
+  const baseUrl =
+    typeof input.baseUrl === "string" && input.baseUrl.trim()
+      ? input.baseUrl.trim()
+      : typeof existing?.baseUrl === "string"
+        ? existing.baseUrl
+        : undefined;
+  const api =
+    typeof input.api === "string" && input.api.trim()
+      ? input.api.trim()
+      : typeof existing?.api === "string"
+        ? existing.api
+        : undefined;
+
+  // 1. the live roster: authoritative for a model already configured under
+  //    this provider, including a custom thinkingLevelMap
+  const listed = existing ? rosterModelFor(existing.models, slug) : undefined;
+  if (listed && providerId) {
+    applyRosterModel(result, listed);
+    result.sources.push("roster");
+    result.matched = {
+      provider: providerId,
+      model: listed.id,
+      ...(typeof listed.name === "string" ? { name: listed.name } : {}),
+    };
+  }
+
+  // 2. the provider's own /models endpoint — its limits win over the catalog.
+  //    A scoped dashboard key may send a literal key only to a host the
+  //    dashboard could create a provider on (PDF_MODEL_HOSTS when set) or to
+  //    the existing provider's own base URL; the operator key is unrestricted.
+  //    `operator` defaults to restricted: only the operator route opts in.
+  const sameBaseAsExisting = !!existing && normBase(String(existing.baseUrl ?? "")) === normBase(baseUrl ?? "");
+  let probeBlocked = false;
+  if (baseUrl && api && opts.operator !== true) {
+    const typed = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    if (typed && !typed.startsWith("$") && !typed.startsWith("!") && !sameBaseAsExisting) {
+      const allow = allowedModelHosts();
+      let host = "";
+      try {
+        host = new URL(baseUrl).hostname.toLowerCase();
+      } catch {
+        // validateBaseUrl below names the malformed URL precisely
+      }
+      if (allow.length > 0 && !hostMatches(host, allow)) {
+        probeBlocked = true;
+        result.notes.push(`provider probe skipped: ${host || baseUrl} is outside PDF_MODEL_HOSTS`);
+      }
+    }
+  }
+  if (baseUrl && api && !probeBlocked) {
+    const probe = probeKeyFor(input, existing, baseUrl);
+    if (probe.key) {
+      // a half-typed or public-http base URL must not abort the whole
+      // detection: the roster and models.dev results do not need it
+      let validBase = true;
+      try {
+        validateBaseUrl(baseUrl);
+      } catch (e: any) {
+        validBase = false;
+        result.notes.push(`provider probe skipped: ${String(e?.message ?? e).slice(0, 200)}`);
+      }
+      if (validBase) {
+        const r = await probeProvider({ baseUrl, api, key: probe.key, slug }, opts);
+        if (r.entry) {
+          applyProviderEntry(result, r.entry);
+          result.sources.push("provider");
+          result.matched ??= { provider: providerId ?? "provider", model: slug };
+        } else if (r.note) result.notes.push(r.note);
+      }
+    } else if (probe.note) result.notes.push(probe.note);
+  } else if (baseUrl && !api) {
+    result.notes.push("no API dialect in the form — provider probe skipped");
+  }
+
+  // 3. models.dev — the broadest source; fills whatever the first two lacked
+  const catalog = await loadCatalog(opts);
+  if (catalog.data) {
+    const matches = catalogLookup(catalog.data, slug, { providerId, baseUrl });
+    const top = matches[0];
+    if (top) {
+      applyCatalogModel(result, top.model);
+      result.sources.push("models.dev");
+      result.matched ??= {
+        provider: top.providerId,
+        model: top.modelId,
+        ...(typeof top.model.name === "string" ? { name: top.model.name } : {}),
+      };
+      if (matches.filter((m) => m.score === top.score).length > 1)
+        result.notes.push(`multiple models.dev matches — using ${top.providerId}/${top.modelId}`);
+    } else {
+      result.notes.push(`no models.dev catalog match for ${slug}`);
+    }
+  } else if (catalog.error) {
+    result.notes.push(catalog.error);
+  }
+
+  // 4. pi's own model list, only when nothing above recognized the model
+  if (
+    !result.matched &&
+    result.contextWindow === undefined &&
+    result.maxTokens === undefined &&
+    result.reasoning === undefined
+  ) {
+    const row = await piProbe(slug, { providerId }, opts);
+    if (row) {
+      result.contextWindow ??= row.context;
+      result.maxTokens ??= row.maxOut;
+      result.reasoning ??= row.thinking;
+      if (row.images && !result.input) result.input = ["text", "image"];
+      result.sources.push("pi");
+      result.matched = { provider: row.provider, model: row.model };
+      result.notes.push("matched pi's model list — it carries no thinking-level map, set the levels manually");
+    }
+  }
+
+  if (result.thinkingLevelMap) result.thinking = thinkingView(result.thinkingLevelMap);
+  result.found =
+    !!result.matched ||
+    result.contextWindow !== undefined ||
+    result.maxTokens !== undefined ||
+    result.reasoning !== undefined ||
+    !!result.thinkingLevelMap;
+  return result;
+}

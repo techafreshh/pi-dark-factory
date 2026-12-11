@@ -23,6 +23,7 @@
  *   GET /api/activity?slug&q&limit     laps.log tail, filtered
  *   GET /api/scheduling           slot pools, waiting queue, lanes, merge queues, spill-over
  *   GET /api/models               provider roster (keys stripped)
+ *   POST /api/models/detect       paste-a-slug metadata (roster, provider, models.dev)
  *   POST /api/models/providers    add/update a provider (smoked by default)
  *   DELETE /api/models/providers/:id   remove an unreferenced provider
  *   POST /api/models/smoke        test one roster model
@@ -1314,6 +1315,13 @@ async function actionMutation(req: Request, url: URL): Promise<Response> {
 async function modelMutation(req: Request, url: URL): Promise<Response> {
   if (!sameOrigin(req)) return Response.json({ error: "cross-origin model write refused" }, { status: 403 });
   const p = url.pathname.replace(/^\/dashboard(?=\/)/, "");
+  if (p === "/api/models/detect") {
+    // paste-a-slug metadata (roster → provider /models → models.dev); the
+    // engine owns the probe and never sends a stored key to a new host
+    const body = await req.text();
+    if (body.length > 100_000) return Response.json({ error: "detect body too large" }, { status: 413 });
+    return proxyFactoryd("/models/detect", { method: "POST", body });
+  }
   if (p === "/api/models/providers") {
     const body = await req.text();
     if (body.length > 1_000_000) return Response.json({ error: "model patch too large" }, { status: 413 });

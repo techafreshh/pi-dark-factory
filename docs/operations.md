@@ -196,6 +196,21 @@ disciplined model for implement/review.
 The roster itself is administered through the daemon (the dashboard's Models page is a client):
 
 - `GET /models` — the live provider roster, keys stripped.
+- `POST /models/detect` — `{slug, providerId?, baseUrl?, api?, apiKey?}` fills a pasted model
+  slug's metadata for the dashboard form. Sources, in precedence order: the live roster's
+  entry for `providerId`; the provider's own `/models` endpoint (OpenRouter and friends
+  expose `context_length` / `max_completion_tokens`); **models.dev** (the public open-source
+  catalog: `limit.context`, `limit.output`, `reasoning`, `reasoning_options[].values`,
+  modalities, cost); then `pi --list-models <slug>`. The response carries `contextWindow`,
+  `maxTokens`, `reasoning`, `input`, `cost`, an exact `thinkingLevelMap` derived from the
+  effort values (models.dev's `none` is pi's `off`), `sources` and human-readable `notes`.
+  Detection is read-only and never returns a key. A stored key is probed only against the
+  provider's existing `baseUrl`; a changed base URL requires re-entering the key, and
+  `$ENV` / `!command` references are never resolved or executed. A scoped dashboard key
+  probing a new host with a literal key must still match `PDF_MODEL_HOSTS` when it is set
+  (same rule as creating a provider); the operator key is unrestricted. `PDF_MODELS_CATALOG_URL`
+  overrides the catalog URL for an offline mirror or tests; the catalog is cached six hours
+  per daemon process.
 - `POST /models/providers` — body
   `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
   The scoped dashboard key may create a **new** provider only with a literal inline `apiKey` and
@@ -336,8 +351,11 @@ imports nothing from `src/`. Pages: overview (needs-you, live laps, outcome and 
 model health, machines with slot usage), projects, a paged/filtered/sorted lap list, a lap view
 with its stages and the agent sessions (prompts, thinking, tool calls and results), Scheduling
 (slot pools, leases, the waiting queue in grant order with priority after aging, parallel
-lanes, merge queues, spill-over), **Models** (the provider roster, add/edit/remove, and a
-per-model smoke test, editing existing providers, plus per-repo **Assignments**), and **Secrets** (per-repo product
+lanes, merge queues, spill-over), **Models** (the provider roster, add/edit/remove in a modal
+form — the completions endpoint is one of Anthropic Messages, OpenAI Chat Completions or
+OpenAI Responses, and pasting a model slug auto-detects its context/output limits, reasoning
+flag and per-level thinking map, which stays editable level by level — plus a per-model smoke
+test, editing existing providers, plus per-repo **Assignments**), and **Secrets** (per-repo product
 credentials: set/replace individual declared names, remove names, or replace the whole file —
 values are write-only). A project page also carries the human control actions (pause/resume,
 tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
