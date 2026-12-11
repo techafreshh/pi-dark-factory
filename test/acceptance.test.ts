@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, captureTour } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, captureTour, runSuiteInLane } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -123,42 +123,6 @@ describe("parseE2eReport (captured e2e 0.23.1 shapes)", () => {
   });
 });
 
-describe("parseE2eRunOutput (the box's artifact frame)", () => {
-  test("a base64 tar after the report is parsed separately; the report stays intact", () => {
-    const dir = mkdtempSync(join(tmpdir(), "pdfevframe-"));
-    try {
-      mkdirSync(join(dir, "tour"), { recursive: true });
-      writeFileSync(join(dir, "tour", "01-home.png"), Buffer.from("PNG"));
-      execSync(`tar czf ${JSON.stringify(join(dir, "a.tgz"))} -C ${JSON.stringify(dir)} tour`);
-      const tarB64 = readFileSync(join(dir, "a.tgz")).toString("base64");
-      const reportB64 = Buffer.from(e2ePassFixture).toString("base64");
-      const out = [
-        "PDFE2ERC=0",
-        reportB64,
-        "PDFE2EARTIFACTSBEGIN",
-        tarB64,
-        "PDFE2EARTIFACTSEND",
-        "PDFE2ELOGBEGIN",
-        "ok",
-        "PDFE2ELOGEND",
-      ].join("\n");
-      const r = parseE2eRunOutput(out);
-      expect(r.rc).toBe(0);
-      expect(r.report?.status).toBe("passed");
-      expect(r.artifactsTar).not.toBeNull();
-      expect(r.artifactsTar!.length).toBeGreaterThan(0);
-      expect(r.logTail).toBe("ok");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-  test("no artifact frame → null tar (old box output keeps working)", () => {
-    const r = parseE2eRunOutput(`PDFE2ERC=0\n${Buffer.from(e2ePassFixture).toString("base64")}\nPDFE2ELOGBEGIN\nok\nPDFE2ELOGEND`);
-    expect(r.report?.status).toBe("passed");
-    expect(r.artifactsTar).toBeNull();
-  });
-});
-
 describe("parseE2eRunOutput (the framed in-box report)", () => {
   test("rc line + base64 report", () => {
     const b64 = Buffer.from(e2ePassFixture).toString("base64");
@@ -201,6 +165,63 @@ describe("parseE2eRunOutput (the framed in-box report)", () => {
     const cmd = e2eRunCommand({ suiteDir: "/s", toolchainDir: "/t", inBox: true });
     expect(cmd).toContain("PDFE2ELOGBEGIN");
     expect(cmd).toContain("tail -c 1500 run.log");
+  });
+});
+
+describe("runSuiteInLane box lane (per-file image fetch, not a stdout tar)", () => {
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const frame = () => `PDFE2ERC=0\n${Buffer.from(e2eFailFixture).toString("base64")}\nPDFE2ELOGBEGIN\nok\nPDFE2ELOGEND`;
+
+  test("fetches each reported screenshot with its own call and stores it", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "pdfboxev-"));
+    try {
+      let fetches = 0;
+      const machineBash = async (script: string) => {
+        if (script.includes("npx --no-install e2e run")) return { code: 0, stdout: frame(), stderr: "", timedOut: false };
+        if (script.includes("SIZE:")) {
+          fetches++;
+          return { code: 0, stdout: `SIZE:${png.length}\n${png.toString("base64")}`, stderr: "", timedOut: false };
+        }
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      };
+      const r = await runSuiteInLane({
+        lane: "box",
+        port: 1,
+        suiteDir: "/tmp/pdf-e2e-suite",
+        timeoutMs: 1_000,
+        machineBash: machineBash as any,
+        evidence: { runDir },
+      });
+      expect(fetches).toBe(1);
+      expect(r.evidenceArtifacts?.length).toBe(1);
+      expect(r.evidenceArtifacts![0].storedPath).toContain("001-001-failure.png");
+      expect(existsSync(join(runDir, r.evidenceArtifacts![0].storedPath!))).toBe(true);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an oversized box image is skipped with a note, not a transport error", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "pdfboxev-"));
+    try {
+      const machineBash = async (script: string) => {
+        if (script.includes("npx --no-install e2e run")) return { code: 0, stdout: frame(), stderr: "", timedOut: false };
+        if (script.includes("SIZE:")) return { code: 0, stdout: "SIZE:9999999\n", stderr: "", timedOut: false };
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      };
+      const r = await runSuiteInLane({
+        lane: "box",
+        port: 1,
+        suiteDir: "/tmp/pdf-e2e-suite",
+        timeoutMs: 1_000,
+        machineBash: machineBash as any,
+        evidence: { runDir },
+      });
+      expect(r.evidenceArtifacts).toEqual([]);
+      expect(r.evidenceNotes?.join("\n")).toContain("oversized");
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -901,6 +922,8 @@ describe("runVerify's e2e gate (the suite rides the lap's own machine)", () => {
       expect(existsSync(join(bundle.dir, "manifest.json"))).toBe(true);
       expect(existsSync(join(bundle.dir, "report.json"))).toBe(true);
       expect(evidence[0]).toContain("### Visual evidence");
+      // the default-flip notice lands once for a repo whose config never chose e2e
+      expect(readFileSync(join(w.stateDir, "laps.log"), "utf8")).toContain("e2e gate is ON by default");
     } finally {
       delete process.env.PDF_E2E_BOX_TOOLCHAIN_DIR;
       delete process.env.PDF_SECURITY_SCAN_OFF;

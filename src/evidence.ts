@@ -14,9 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { sh } from "./sh";
 
 /**
  * E2E evidence: the screenshots the authored browser suite already captures,
@@ -260,47 +258,6 @@ export function collectArtifacts(opts: {
     out.push({ ...a, size: bytes.length, storedPath: `artifacts/${name}` });
   }
   return { artifacts: out, skipped };
-}
-
-/** Remove anything that is not a real directory/regular file from an
- *  extracted tree (symlinks, devices, fifos) — defense in depth after the
- *  tar member check above. */
-function sanitizeTree(dir: string): void {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isSymbolicLink()) {
-      rmSync(p, { force: true });
-      continue;
-    }
-    if (e.isDirectory()) sanitizeTree(p);
-    else if (!e.isFile()) rmSync(p, { force: true });
-  }
-}
-
-/** Unpack a tar the box lane produced. Refuses archives containing anything
- *  but regular files/directories (a symlink member could point at a factory
- *  key), then sweeps the extracted tree for anything non-regular. */
-export async function extractTarBytes(bytes: Uint8Array, destDir: string): Promise<void> {
-  mkdirSync(destDir, { recursive: true });
-  const tmp = join(tmpdir(), `pdf-evidence-${process.pid}-${Date.now()}.tar.gz`);
-  writeFileSync(tmp, bytes, { mode: 0o600 });
-  try {
-    const listing = await sh(["tar", "-tvzf", tmp], { timeoutMs: 60_000 });
-    if (listing.code !== 0) throw new Error(`tar listing failed (${listing.code}): ${listing.stderr.trim().slice(0, 200)}`);
-    for (const line of listing.stdout.split("\n")) {
-      if (!line.trim()) continue;
-      const kind = line[0];
-      if (kind !== "-" && kind !== "d")
-        throw new Error(`tar contains a non-regular member (${kind}): ${line.trim().slice(0, 160)}`);
-    }
-    // --no-same-owner: the box's uids are meaningless here; GNU tar already
-    // refuses `..` members, and the member check above rejects links/devices.
-    const res = await sh(["tar", "--no-same-owner", "-xzf", tmp, "-C", destDir], { timeoutMs: 60_000 });
-    if (res.code !== 0) throw new Error(`tar extract failed (${res.code}): ${res.stderr.trim().slice(0, 200)}`);
-    sanitizeTree(destDir);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
 }
 
 export function finalizeEvidence(runDir: string, manifest: EvidenceManifest): void {

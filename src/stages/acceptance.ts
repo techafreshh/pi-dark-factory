@@ -251,27 +251,10 @@ export function e2eRunCommand(opts: { suiteDir: string; toolchainDir: string; in
   ].join("\n");
 }
 
-/** Parse the framed output of e2eRunCommand (rc line + report b64 + the
- *  artifact tar + log tail). The report b64 is read from the segment BEFORE
- *  the artifact frame so the (possibly much larger) tar can never be mistaken
- *  for it. */
-export function parseE2eRunOutput(stdout: string): { rc: number | null; report: E2eSummary | null; logTail: string; artifactsTar: Uint8Array | null } {
-  const artBegin = stdout.indexOf("PDFE2EARTIFACTSBEGIN");
-  const artEnd = stdout.indexOf("PDFE2EARTIFACTSEND");
-  let artifactsTar: Uint8Array | null = null;
-  if (artBegin !== -1 && artEnd > artBegin) {
-    const b64 = stdout.slice(artBegin + "PDFE2EARTIFACTSBEGIN".length, artEnd).replace(/\s+/g, "");
-    if (b64) {
-      try {
-        artifactsTar = new Uint8Array(Buffer.from(b64, "base64"));
-      } catch {
-        artifactsTar = null;
-      }
-    }
-  }
+/** Parse the framed output of e2eRunCommand (rc line + report b64 + log tail). */
+export function parseE2eRunOutput(stdout: string): { rc: number | null; report: E2eSummary | null; logTail: string } {
   const logIdx = stdout.indexOf("PDFE2ELOGBEGIN");
-  const reportEnd = artBegin !== -1 ? artBegin : logIdx === -1 ? stdout.length : logIdx;
-  const head = stdout.slice(0, reportEnd);
+  const head = logIdx === -1 ? stdout : stdout.slice(0, logIdx);
   const lines = head.split("\n");
   const rcLine = lines.find((l) => l.startsWith("PDFE2ERC="));
   const rc = rcLine ? Number(rcLine.slice("PDFE2ERC=".length)) : null;
@@ -287,7 +270,7 @@ export function parseE2eRunOutput(stdout: string): { rc: number | null; report: 
           .replace(/\x1b\[[0-9;]*m/g, "")
           .replace(/\s+/g, " ")
           .trim();
-  return { rc, report, logTail, artifactsTar };
+  return { rc, report, logTail };
 }
 
 export function summarizeE2e(report: E2eSummary | null, rc: number | null, logTail = ""): string {

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { GhApi, } from "../gh";
 import { waitChecks } from "../gh";
@@ -203,6 +203,26 @@ export async function runVerify(
     evidence?: EvidenceBundle;
   } = {};
   const gateApplies = !!cfg.acceptance?.e2e && e2eSuiteExists(opts.stateDir, cfg.slug) && !!cfg.scenario.runtime;
+  if (gateApplies) {
+    // one-time notice for the 2026-12-11 default flip: a repo whose stored
+    // config never chose e2e is now gated because the default changed
+    try {
+      const raw = JSON.parse(readFileSync(join(opts.stateDir, "repos", cfg.slug, "config.json"), "utf8"));
+      if (raw?.acceptance?.e2e === undefined) {
+        const marker = join(opts.stateDir, "repos", cfg.slug, "e2e-default-on.receipt");
+        if (!existsSync(marker)) {
+          writeFileSync(marker, `${new Date().toISOString()} e2e gate default-on\n`);
+          receipt(
+            opts.stateDir,
+            `e2e gate is ON by default for ${cfg.slug} (an authored suite exists); patch {"acceptance":{"e2e":false}} to opt out`,
+            cfg.slug
+          );
+        }
+      }
+    } catch {
+      // a missing/unreadable config is not this check's problem
+    }
+  }
   // one evidence run per verify attempt; screenshots land outside the repo
   const evidenceRun = gateApplies ? newEvidenceRun("verify", { lap: opts.lapId ?? 0, attempt: opts.attempt ?? 1 }) : "";
   const evidenceRunDir = gateApplies ? evidenceDir(opts.stateDir, cfg.slug, evidenceRun) : "";

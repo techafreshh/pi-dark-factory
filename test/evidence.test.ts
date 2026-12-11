@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +8,11 @@ import {
   evidenceRoot,
   evidenceStoreFromEnv,
   evidenceTtlSeconds,
-  extractTarBytes,
   finalizeEvidence,
   newEvidenceRun,
   pruneEvidence,
   publishEvidence,
   safeRelPath,
-  sha256,
   type EvidenceArtifact,
   type EvidenceManifest,
   type EvidenceStore,
@@ -131,34 +128,6 @@ describe("collectArtifacts (screenshots out of .e2e)", () => {
     const r = collectArtifacts({ sourceRoot: src, artifacts: [artifact({ path: "a/fake.png" })], runDir });
     expect(r.artifacts).toEqual([]);
     expect(r.skipped.join("\n")).toContain("not a PNG/JPEG/WebP image");
-  });
-});
-
-describe("extractTarBytes (the box's artifact archive)", () => {
-  test("unpacks a tar.gz onto the host", async () => {
-    const src = tmp();
-    mkdirSync(join(src, "tour"), { recursive: true });
-    writeFileSync(join(src, "tour", "01-home.png"), png());
-    const tgz = join(tmp(), "a.tgz");
-    execSync(`tar czf ${JSON.stringify(tgz)} -C ${JSON.stringify(src)} .`);
-    const dest = join(tmp(), "dest");
-    await extractTarBytes(new Uint8Array(readFileSync(tgz)), dest);
-    expect(existsSync(join(dest, "tour", "01-home.png"))).toBe(true);
-    expect(sha256(readFileSync(join(dest, "tour", "01-home.png")))).toBe(sha256(png()));
-  });
-
-  test("a corrupt archive throws (the caller receipts it)", async () => {
-    await expect(extractTarBytes(new Uint8Array([1, 2, 3]), join(tmp(), "x"))).rejects.toThrow();
-  });
-
-  test("a tar with a symlink member is refused before extraction", async () => {
-    const src = tmp();
-    symlinkSync("/etc/passwd", join(src, "link.png"));
-    const tgz = join(tmp(), "link.tgz");
-    execSync(`tar czf ${JSON.stringify(tgz)} -C ${JSON.stringify(src)} link.png`);
-    const dest = join(tmp(), "dest");
-    await expect(extractTarBytes(new Uint8Array(readFileSync(tgz)), dest)).rejects.toThrow(/non-regular member/);
-    expect(existsSync(join(dest, "link.png"))).toBe(false);
   });
 });
 
