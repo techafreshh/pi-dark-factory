@@ -44,7 +44,7 @@ import { isMachineMode, type RepoConfig } from "./types";
 
 // the model-admin write verbs live in models-admin.ts; re-exported here so the
 // daemon and CLI keep one import surface for ops
-export { ModelAdminError, modelsOverview as opsModels, opsModelDelete, opsModelSmoke, opsModelUpsert } from "./models-admin";
+export { ModelAdminError, modelsOverview as opsModels, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert } from "./models-admin";
 
 const repoCfgDir = (stateDir: string, slug: string) => join(stateDir, "repos", slug);
 const wtRoot = (stateDir: string, slug: string) => join(stateDir, "worktrees", slug);

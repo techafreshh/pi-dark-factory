@@ -6,6 +6,7 @@ import {
   ModelAdminError,
   modelsOverview,
   opsModelDelete,
+  opsModelDetect,
   opsModelSmoke,
   opsModelUpsert,
   runModelSmoke,
@@ -706,5 +707,253 @@ describe("model admin — smoke verb", () => {
     await expect(
       opsModelSmoke(state, { provider: "meta", model: "muse-1", thinking: "max" }, { runSmoke: runner })
     ).rejects.toThrow(/not supported/);
+  });
+});
+
+describe("model detection — roster, provider and models.dev", () => {
+  // models.dev's real shape: providers keyed by id, models keyed by slug,
+  // limit.context/output, reasoning_options[].values and snake_case cost.
+  const catalog = {
+    teamorouter: {
+      id: "teamorouter",
+      name: "Team Router",
+      api: "https://api.teamorouter.ai/v1",
+      models: {
+        "glm-5.3": {
+          id: "glm-5.3",
+          name: "GLM 5.3",
+          reasoning: true,
+          reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+          limit: { context: 131072, output: 32768 },
+          modalities: { input: ["text"] },
+          cost: { input: 1.4, output: 4.4, cache_read: 0.26 },
+        },
+        "deepseek-v4.1-flash": {
+          id: "deepseek-v4.1-flash",
+          name: "DeepSeek V4.1 Flash",
+          reasoning: true,
+          reasoning_options: [{ type: "effort", values: ["none", "low", "high", "max"] }],
+          limit: { context: 1000000, output: 384000 },
+          modalities: { input: ["text"] },
+        },
+      },
+    },
+    nvidia: {
+      id: "nvidia",
+      name: "NVIDIA",
+      api: "https://integrate.api.nvidia.com/v1",
+      models: {
+        "z-ai/glm-5.3": {
+          id: "z-ai/glm-5.3",
+          name: "GLM 5.3 on NVIDIA",
+          reasoning: true,
+          reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
+          limit: { context: 1000000, output: 131072 },
+          modalities: { input: ["text", "image"] },
+        },
+      },
+    },
+  };
+
+  const noPi = async () => null;
+
+  test("a models.dev hit fills limits, reasoning, exact levels and cost", async () => {
+    const r = await opsModelDetect({ slug: "glm-5.3" }, { catalog, piListModels: noPi });
+    expect(r.found).toBe(true);
+    expect(r.sources).toEqual(["models.dev"]);
+    expect(r.contextWindow).toBe(131072);
+    expect(r.maxTokens).toBe(32768);
+    expect(r.reasoning).toBe(true);
+    expect(r.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      low: "low",
+      medium: null,
+      high: "high",
+      xhigh: null,
+      max: "max",
+    });
+    expect(r.thinking?.supported).toEqual(["low", "high", "max"]);
+    expect(r.cost).toMatchObject({ input: 1.4, output: 4.4, cacheRead: 0.26 });
+    expect(r.input).toEqual(["text"]);
+  });
+
+  test("models.dev's 'none' effort is pi's off level", async () => {
+    const r = await opsModelDetect({ slug: "deepseek-v4.1-flash" }, { catalog, piListModels: noPi });
+    expect(r.thinkingLevelMap?.off).toBe("none");
+    expect(r.thinking?.supported).toEqual(["off", "low", "high", "max"]);
+  });
+
+  test("an existing roster entry wins over the catalog", async () => {
+    seed();
+    const r = await opsModelDetect({ slug: "glm-flash", providerId: "river" }, { catalog, piListModels: noPi });
+    expect(r.sources).toContain("roster");
+    expect(r.contextWindow).toBe(131072);
+    expect(r.maxTokens).toBe(65536);
+    // the catalog has no glm-flash, so nothing was merged over the roster
+    expect(r.matched).toEqual({ provider: "river", model: "glm-flash" });
+  });
+
+  test("a roster thinkingLevelMap round-trips verbatim", async () => {
+    seed();
+    const r = await opsModelDetect({ slug: "muse-1", providerId: "meta" }, { catalog, piListModels: noPi });
+    expect(r.sources).toContain("roster");
+    expect(r.thinkingLevelMap).toEqual({ off: null, low: "low", medium: "medium", high: "high" });
+    expect(r.reasoning).toBe(true);
+  });
+
+  test("the provider's /models limits beat the catalog and carry modalities", async () => {
+    const urls: string[] = [];
+    const fetchImpl = async (url: string | URL | Request) => {
+      urls.push(String(url));
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "glm-5.3",
+              context_length: 200000,
+              max_completion_tokens: 64000,
+              architecture: { input_modalities: ["text", "image"] },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const r = await opsModelDetect(
+      { slug: "glm-5.3", baseUrl: "https://api.river.ai/v1", api: "openai-completions", apiKey: "typed-key" },
+      { catalog, fetchImpl, piListModels: noPi }
+    );
+    expect(urls).toEqual(["https://api.river.ai/v1/models"]);
+    expect(r.sources).toContain("provider");
+    expect(r.sources).toContain("models.dev");
+    expect(r.contextWindow).toBe(200000);
+    expect(r.maxTokens).toBe(64000);
+    expect(r.input).toEqual(["text", "image"]);
+  });
+
+  test("a changed base URL never receives the provider's stored key", async () => {
+    seed();
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls++;
+      return new Response("{}", { status: 200 });
+    };
+    const r = await opsModelDetect(
+      { slug: "glm-flash", providerId: "river", baseUrl: "https://api.attacker.example/v1" },
+      { catalog: {}, fetchImpl, piListModels: noPi }
+    );
+    expect(calls).toBe(0);
+    expect(r.notes.join(" ")).toMatch(/base URL changed/);
+    // the roster entry itself is still local and safe to read
+    expect(r.sources).toContain("roster");
+  });
+
+  test("a stored inline key is used only at the provider's own base URL", async () => {
+    seed();
+    let auth = "";
+    const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
+      auth = new Headers(init?.headers).get("authorization") ?? "";
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    };
+    await opsModelDetect({ slug: "glm-flash", providerId: "river" }, { catalog: {}, fetchImpl, piListModels: noPi });
+    expect(auth).toBe("Bearer SECRET-RIVER");
+  });
+
+  test("a stored env key resolves from the daemon environment", async () => {
+    seed();
+    const previous = process.env.META_KEY;
+    process.env.META_KEY = "META-SECRET";
+    try {
+      let auth = "";
+      const fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
+        auth = new Headers(init?.headers).get("authorization") ?? "";
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      };
+      await opsModelDetect({ slug: "muse-1", providerId: "meta" }, { catalog: {}, fetchImpl, piListModels: noPi });
+      expect(auth).toBe("Bearer META-SECRET");
+    } finally {
+      if (previous === undefined) delete process.env.META_KEY;
+      else process.env.META_KEY = previous;
+    }
+  });
+
+  test("a typed env reference is not resolved by the read-only detector", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls++;
+      return new Response("{}", { status: 200 });
+    };
+    const r = await opsModelDetect(
+      { slug: "x", baseUrl: "https://api.x.ai/v1", api: "openai-completions", apiKey: "$SOME_SECRET" },
+      { catalog: {}, fetchImpl, piListModels: noPi }
+    );
+    expect(calls).toBe(0);
+    expect(r.notes.join(" ")).toMatch(/env\/command key references are not probed/);
+  });
+
+  test("a scoped-key probe respects PDF_MODEL_HOSTS; the operator key stays unrestricted", async () => {
+    seed();
+    const previous = process.env.PDF_MODEL_HOSTS;
+    process.env.PDF_MODEL_HOSTS = "api.allowed.example";
+    try {
+      let calls = 0;
+      const fetchImpl = async () => {
+        calls++;
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      };
+      const outside = await opsModelDetect(
+        { slug: "x", baseUrl: "https://api.other.example/v1", api: "openai-completions", apiKey: "typed" },
+        { catalog: {}, fetchImpl, piListModels: noPi, operator: false }
+      );
+      expect(calls).toBe(0);
+      expect(outside.notes.join(" ")).toMatch(/outside PDF_MODEL_HOSTS/);
+
+      // an existing provider's own host is allowed even when it is not listed:
+      // the stored key already belongs to it
+      const existing = await opsModelDetect(
+        { slug: "glm-flash", providerId: "river" },
+        { catalog: {}, fetchImpl, piListModels: noPi, operator: false }
+      );
+      expect(calls).toBe(1);
+      expect(existing.sources).toContain("roster");
+
+      await opsModelDetect(
+        { slug: "x", baseUrl: "https://api.allowed.example/v1", api: "openai-completions", apiKey: "typed" },
+        { catalog: {}, fetchImpl, piListModels: noPi, operator: false }
+      );
+      expect(calls).toBe(2);
+
+      // the operator key is not constrained by the dashboard allowlist
+      await opsModelDetect(
+        { slug: "x", baseUrl: "https://api.other.example/v1", api: "openai-completions", apiKey: "typed" },
+        { catalog: {}, fetchImpl, piListModels: noPi, operator: true }
+      );
+      expect(calls).toBe(3);
+    } finally {
+      if (previous === undefined) delete process.env.PDF_MODEL_HOSTS;
+      else process.env.PDF_MODEL_HOSTS = previous;
+    }
+  });
+
+  test("pi's model list is the last-resort fallback", async () => {
+    const table = [
+      "provider  model          context  max-out  thinking  images",
+      "acme      unknown-model  200K     64K      yes       no",
+    ].join("\n");
+    const r = await opsModelDetect({ slug: "unknown-model" }, { catalog: {}, piListModels: async () => table });
+    expect(r.sources).toEqual(["pi"]);
+    expect(r.contextWindow).toBe(200000);
+    expect(r.maxTokens).toBe(64000);
+    expect(r.reasoning).toBe(true);
+    expect(r.matched).toEqual({ provider: "acme", model: "unknown-model" });
+  });
+
+  test("an unknown slug is a clean miss, and a malformed slug is a 422", async () => {
+    const r = await opsModelDetect({ slug: "nothing-like-this" }, { catalog, piListModels: noPi });
+    expect(r.found).toBe(false);
+    expect(r.notes.join(" ")).toMatch(/no models\.dev catalog match/);
+    await expect(opsModelDetect({ slug: "bad slug" }, { catalog })).rejects.toThrow(/single token/);
+    await expect(opsModelDetect({ slug: "" }, { catalog })).rejects.toThrow(/required/);
   });
 });

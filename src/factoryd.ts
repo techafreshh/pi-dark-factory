@@ -11,7 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
-import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
+import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
 import { repoLockHeld, RepoBusyError } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
@@ -338,6 +338,13 @@ export function startFactoryd(opts: FactorydOpts) {
           // keys stripped) — model discovery for remote agents; the config
           // write path validates against this same file
           return respond(opsModels());
+        }
+        if (req.method === "POST" && path === "/models/detect") {
+          // paste-a-slug metadata: the live roster, the provider's own
+          // /models (only with a key that belongs to that host) and the
+          // models.dev catalog. Read-only; a stored key is never sent to a
+          // baseUrl the provider did not already own.
+          return respond(await opsModelDetect(await readJson(req), { operator: !scopedDashboardKey }));
         }
         if (req.method === "POST" && path === "/models/providers") {
           // add/update one provider. smoke defaults ON: every model is

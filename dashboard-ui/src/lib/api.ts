@@ -122,6 +122,22 @@ export interface ModelProvider {
   models: ModelEntry[];
 }
 export interface ModelsResponse { providers: ModelProvider[]; note?: string }
+export type ModelDetectSource = "roster" | "provider" | "models.dev" | "pi";
+/** POST /models/detect — metadata for a pasted model slug. */
+export interface ModelDetectResult {
+  slug: string;
+  found: boolean;
+  sources: ModelDetectSource[];
+  matched?: { provider: string; model: string; name?: string };
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: string[];
+  cost?: Record<string, number>;
+  thinkingLevelMap?: Record<string, string | null>;
+  thinking?: { supported: string[]; unsupported: string[] };
+  notes: string[];
+}
 export interface ModelSmokeResult {
   ok: boolean;
   provider: string;

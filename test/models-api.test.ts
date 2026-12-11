@@ -3,13 +3,16 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startFactoryd } from "../src/factoryd";
+import { resetModelDetectionCache } from "../src/models-admin";
 
 const realModelsEnv = process.env.PDF_MODELS_JSON;
 const realBinary = process.env.PDF_PI_BINARY;
+const realCatalogUrl = process.env.PDF_MODELS_CATALOG_URL;
 const home = mkdtempSync(join(tmpdir(), "pdfmodelsapi-"));
 const state = mkdtempSync(join(tmpdir(), "pdfmodelsapi-state-"));
 const modelsPath = join(home, ".pi", "agent", "models.json");
 let srv: ReturnType<typeof startFactoryd>;
+let catalogSrv: ReturnType<typeof Bun.serve>;
 let base = "";
 
 const H = { "x-api-key": "test-key", "content-type": "application/json" };
@@ -55,12 +58,41 @@ beforeAll(() => {
   );
   chmodSync(fakePi, 0o755);
   process.env.PDF_PI_BINARY = fakePi;
+  // a local models.dev-shaped catalog: detection must not hit the network in
+  // tests, and the route reads PDF_MODELS_CATALOG_URL at call time
+  catalogSrv = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        teamorouter: {
+          id: "teamorouter",
+          name: "Team Router",
+          api: "https://api.teamorouter.ai/v1",
+          models: {
+            "catalog-model": {
+              id: "catalog-model",
+              name: "Catalog Model",
+              reasoning: true,
+              reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
+              limit: { context: 200000, output: 64000 },
+              modalities: { input: ["text"] },
+            },
+          },
+        },
+      }),
+  });
+  process.env.PDF_MODELS_CATALOG_URL = `http://127.0.0.1:${catalogSrv.port}/api.json`;
+  resetModelDetectionCache();
   srv = startFactoryd({ stateDir: state, port: 0, key: "test-key" });
   base = `http://127.0.0.1:${srv.port}/`;
 });
 
 afterAll(() => {
   srv.stop(true);
+  catalogSrv.stop(true);
+  resetModelDetectionCache();
+  if (realCatalogUrl === undefined) delete process.env.PDF_MODELS_CATALOG_URL;
+  else process.env.PDF_MODELS_CATALOG_URL = realCatalogUrl;
   if (realModelsEnv === undefined) delete process.env.PDF_MODELS_JSON;
   else process.env.PDF_MODELS_JSON = realModelsEnv;
   if (realBinary === undefined) delete process.env.PDF_PI_BINARY;
@@ -175,6 +207,50 @@ describe("factoryd model-admin routes", () => {
   });
 });
 
+describe("factoryd model detection", () => {
+  test("POST /models/detect fills a pasted slug from models.dev", async () => {
+    const r = await fetch(base + "models/detect", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ slug: "catalog-model" }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.found).toBe(true);
+    expect(body.sources).toContain("models.dev");
+    expect(body.contextWindow).toBe(200000);
+    expect(body.maxTokens).toBe(64000);
+    expect(body.reasoning).toBe(true);
+    expect(body.thinking.supported).toEqual(["low", "high", "max"]);
+    expect(body.thinkingLevelMap).toMatchObject({ low: "low", high: "high", max: "max", medium: null });
+    expect(JSON.stringify(body)).not.toContain("SECRET-RIVER");
+  });
+
+  test("the live roster is the first source and never echoes a key", async () => {
+    const r = await fetch(base + "models/detect", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ slug: "glm-flash", providerId: "river" }),
+    });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as any;
+    expect(body.sources).toContain("roster");
+    expect(body.contextWindow).toBe(131072);
+    expect(body.maxTokens).toBe(65536);
+    expect(JSON.stringify(body)).not.toContain("SECRET-RIVER");
+  });
+
+  test("a malformed slug is a 422", async () => {
+    const r = await fetch(base + "models/detect", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ slug: "two words" }),
+    });
+    expect(r.status).toBe(422);
+    expect(((await r.json()) as any).error).toMatch(/single token/);
+  });
+});
+
 describe("factoryd dashboard key scope", () => {
   test("the dashboard key may reach models, secrets, safe settings, actions and config/scenario reads", async () => {
     const dash = startFactoryd({ stateDir: state, port: 0, key: "primary-key", dashboardKey: "dash-key" });
@@ -182,6 +258,14 @@ describe("factoryd dashboard key scope", () => {
     try {
       const models = await fetch(b + "models", { headers: { "x-api-key": "dash-key" } });
       expect(models.status).toBe(200);
+      // the control-plane Models page detects through the same scoped key
+      const detect = await fetch(b + "models/detect", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "catalog-model" }),
+      });
+      expect(detect.status).toBe(200);
+      expect(((await detect.json()) as any).sources).toContain("models.dev");
       const status = await fetch(b + "status", { headers: { "x-api-key": "dash-key" } });
       expect(status.status).toBe(403);
       const primary = await fetch(b + "status", { headers: { "x-api-key": "primary-key" } });
