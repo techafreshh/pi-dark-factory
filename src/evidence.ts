@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import {
-  copyFileSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -99,6 +103,9 @@ export interface EvidenceBundle {
 
 const DAY_MS = 86_400_000;
 export const EVIDENCE_MAX_BYTES = 20 * 1024 * 1024;
+/** one image fetch over a machine exec channel must fit its stdout cap
+ *  (4 MB on every driver) even after base64 inflation (×4/3) */
+export const MAX_BOX_IMAGE_BYTES = 2_000_000;
 
 export const evidenceRoot = (stateDir: string, slug: string) => join(stateDir, "repos", slug, "evidence");
 
@@ -129,6 +136,58 @@ export function safeRelPath(p: string): string | null {
 }
 
 const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "shot";
+
+/** Sniff the image type from its bytes — a `.png` name proves nothing, and
+ *  the evidence pipeline must never publish arbitrary content. */
+export function imageTypeOf(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  )
+    return "image/webp";
+  return null;
+}
+
+/**
+ * Read a REGULAR file without following a symlink (O_NOFOLLOW + fstat).
+ * Returns null for symlinks, dirs, devices, special files, or anything over
+ * maxBytes. This is the one gate every artifact/tour/publish read goes
+ * through: the `.e2e` tree and the box tar are agent-influenced, and a
+ * symlink to a factory key must never become a published image.
+ */
+export function readRegularFile(path: string, maxBytes = EVIDENCE_MAX_BYTES): Uint8Array | null {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch {
+    return null;
+  }
+  if (!st.isFile() || st.size > maxBytes) return null;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.size > maxBytes) return null;
+    return new Uint8Array(readFileSync(fd));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
 
 export function sha256(data: Uint8Array | string): string {
   return createHash("sha256").update(data).digest("hex");
@@ -161,39 +220,84 @@ export function collectArtifacts(opts: {
       continue;
     }
     const src = join(opts.sourceRoot, rel);
-    if (!existsSync(src)) {
+    let st;
+    try {
+      st = lstatSync(src);
+    } catch {
       skipped.push(`${a.testId}: missing artifact ${rel}`);
       continue;
     }
-    const size = statSync(src).size;
-    if (total + size > maxBytes) {
+    if (st.isSymbolicLink()) {
+      skipped.push(`${a.testId}: ${rel} is a symlink — refused`);
+      continue;
+    }
+    if (!st.isFile()) {
+      skipped.push(`${a.testId}: ${rel} is not a regular file`);
+      continue;
+    }
+    if (total + st.size > maxBytes) {
       skipped.push(`${a.testId}: artifact ${rel} exceeds the ${Math.round(maxBytes / 1024 / 1024)}MB evidence cap`);
+      continue;
+    }
+    const bytes = readRegularFile(src, Math.min(maxBytes - total, EVIDENCE_MAX_BYTES));
+    if (!bytes || bytes.length === 0) {
+      skipped.push(`${a.testId}: ${rel} is not a regular readable image file`);
+      continue;
+    }
+    if (a.kind === "screenshot" && !imageTypeOf(bytes)) {
+      skipped.push(`${a.testId}: ${rel} is not a PNG/JPEG/WebP image (magic bytes)`);
       continue;
     }
     const name = `${String(i + 1).padStart(3, "0")}-${safeName(basename(rel))}`;
     const dst = join(destDir, name);
     try {
-      copyFileSync(src, dst);
+      writeFileSync(dst, bytes);
     } catch (e) {
-      skipped.push(`${a.testId}: could not copy ${rel}: ${e instanceof Error ? e.message : e}`);
+      skipped.push(`${a.testId}: could not store ${rel}: ${e instanceof Error ? e.message : e}`);
       continue;
     }
-    total += size;
-    out.push({ ...a, size, storedPath: `artifacts/${name}` });
+    total += bytes.length;
+    out.push({ ...a, size: bytes.length, storedPath: `artifacts/${name}` });
   }
   return { artifacts: out, skipped };
 }
 
-/** Unpack the framed tar the box lane prints (the `.e2e` tree). */
+/** Remove anything that is not a real directory/regular file from an
+ *  extracted tree (symlinks, devices, fifos) — defense in depth after the
+ *  tar member check above. */
+function sanitizeTree(dir: string): void {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isSymbolicLink()) {
+      rmSync(p, { force: true });
+      continue;
+    }
+    if (e.isDirectory()) sanitizeTree(p);
+    else if (!e.isFile()) rmSync(p, { force: true });
+  }
+}
+
+/** Unpack a tar the box lane produced. Refuses archives containing anything
+ *  but regular files/directories (a symlink member could point at a factory
+ *  key), then sweeps the extracted tree for anything non-regular. */
 export async function extractTarBytes(bytes: Uint8Array, destDir: string): Promise<void> {
   mkdirSync(destDir, { recursive: true });
   const tmp = join(tmpdir(), `pdf-evidence-${process.pid}-${Date.now()}.tar.gz`);
-  writeFileSync(tmp, bytes);
+  writeFileSync(tmp, bytes, { mode: 0o600 });
   try {
+    const listing = await sh(["tar", "-tvzf", tmp], { timeoutMs: 60_000 });
+    if (listing.code !== 0) throw new Error(`tar listing failed (${listing.code}): ${listing.stderr.trim().slice(0, 200)}`);
+    for (const line of listing.stdout.split("\n")) {
+      if (!line.trim()) continue;
+      const kind = line[0];
+      if (kind !== "-" && kind !== "d")
+        throw new Error(`tar contains a non-regular member (${kind}): ${line.trim().slice(0, 160)}`);
+    }
     // --no-same-owner: the box's uids are meaningless here; GNU tar already
-    // refuses `..` members, and the tree comes from our own runner command.
+    // refuses `..` members, and the member check above rejects links/devices.
     const res = await sh(["tar", "--no-same-owner", "-xzf", tmp, "-C", destDir], { timeoutMs: 60_000 });
     if (res.code !== 0) throw new Error(`tar extract failed (${res.code}): ${res.stderr.trim().slice(0, 200)}`);
+    sanitizeTree(destDir);
   } finally {
     rmSync(tmp, { force: true });
   }
@@ -290,11 +394,13 @@ export function evidenceStoreFromEnv(env: NodeJS.ProcessEnv = process.env): Evid
 export async function publishEvidence(
   runDir: string,
   manifest: EvidenceManifest,
-  opts: { store?: EvidenceStore | null; ttlSeconds?: number } = {}
+  opts: { store?: EvidenceStore | null; ttlSeconds?: number; deadlineMs?: number; perFileMs?: number } = {}
 ): Promise<{ urls: Record<string, string>; note?: string }> {
   const store = opts.store === undefined ? evidenceStoreFromEnv() : opts.store;
   if (!store) return { urls: {}, note: "no evidence bucket configured (EVIDENCE_S3_* or PDF_EVIDENCE_USE_S3_FALLBACK=1 with S3_*)" };
   const ttl = opts.ttlSeconds ?? evidenceTtlSeconds();
+  const deadline = opts.deadlineMs ? Date.now() + opts.deadlineMs : Infinity;
+  const perFileMs = opts.perFileMs ?? 20_000;
   const files: { rel: string; kind: string }[] = [
     ...manifest.tour.map((t) => ({ rel: t.path, kind: "screenshot" })),
     ...manifest.artifacts.filter((a) => a.kind === "screenshot" && a.storedPath).map((a) => ({ rel: a.storedPath!, kind: "screenshot" })),
@@ -302,16 +408,37 @@ export async function publishEvidence(
   const urls: Record<string, string> = {};
   const failures: string[] = [];
   for (const f of files) {
+    if (Date.now() >= deadline) {
+      failures.push("publishing deadline reached before every image was uploaded");
+      break;
+    }
     const rel = safeRelPath(f.rel);
     if (!rel) continue;
+    const bytes = readRegularFile(join(runDir, rel));
+    if (!bytes || bytes.length === 0) {
+      failures.push(`${rel}: not a regular readable image file`);
+      continue;
+    }
+    const type = imageTypeOf(bytes);
+    if (!type) {
+      failures.push(`${rel}: not a PNG/JPEG/WebP image (magic bytes)`);
+      continue;
+    }
+    const key = `${store.prefix}/${manifest.slug}/${manifest.run}/${rel}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.min(perFileMs, Math.max(0, deadline - Date.now())));
+    });
+    const ok = await Promise.race([store.write(key, bytes, type).then(() => true, () => false), timeout]);
+    if (timer) clearTimeout(timer);
+    if (!ok) {
+      failures.push(`${rel}: upload failed or timed out`);
+      continue;
+    }
     try {
-      const bytes = new Uint8Array(readFileSync(join(runDir, rel)));
-      const key = `${store.prefix}/${manifest.slug}/${manifest.run}/${rel}`;
-      const type = /\.webp$/i.test(rel) ? "image/webp" : /\.jpe?g$/i.test(rel) ? "image/jpeg" : "image/png";
-      await store.write(key, bytes, type);
       urls[rel] = store.presign(key, ttl);
     } catch (e) {
-      failures.push(`${rel}: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
+      failures.push(`${rel}: could not sign the URL: ${e instanceof Error ? e.message.slice(0, 120) : e}`);
     }
   }
   const note = failures.length > 0 ? `some images could not be published (${failures.slice(0, 3).join("; ")})` : undefined;

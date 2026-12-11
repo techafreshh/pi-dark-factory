@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { ShRes } from "../sh";
@@ -18,10 +18,13 @@ import {
 import {
   collectArtifacts,
   evidenceDir,
-  extractTarBytes,
   finalizeEvidence,
+  imageTypeOf,
+  MAX_BOX_IMAGE_BYTES,
   newEvidenceRun,
   pruneEvidence,
+  readRegularFile,
+  safeRelPath,
   type EvidenceArtifact,
   type EvidenceBundle,
   type EvidenceManifest,
@@ -237,12 +240,6 @@ export function e2eRunCommand(opts: { suiteDir: string; toolchainDir: string; in
     `RC=$?`,
     `echo "PDFE2ERC=$RC"`,
     `if [ -f .e2e/report.json ]; then base64 -w0 .e2e/report.json; else echo PDFE2ENOREPORT; fi`,
-    // The runner writes screenshots into .e2e on failed attempts. Ship the
-    // images (never video/trace) home over the same exec channel, framed and
-    // size-capped; a null-separated find keeps spaces in artifact names safe.
-    `echo "PDFE2EARTIFACTSBEGIN"`,
-    `if [ -d .e2e ]; then __pdf_tar=$(mktemp); ( cd .e2e && find . -type f \\( -name '*.png' -o -name '*.webp' -o -name '*.jpg' -o -name '*.jpeg' \\) -print0 2>/dev/null | tar --null -T - -czf "$__pdf_tar" 2>/dev/null ); if [ -s "$__pdf_tar" ] && [ "$(wc -c < "$__pdf_tar")" -le 20971520 ]; then base64 -w0 "$__pdf_tar"; fi; rm -f "$__pdf_tar"; fi`,
-    `echo "PDFE2EARTIFACTSEND"`,
     // collection errors (NO_TESTS, bad config) write NO report and rc != 0 —
     // without the run log the receipt can only say "unparsable", which sent
     // the 2026-11-15 rollout to a full debug box to learn the test glob was
@@ -489,6 +486,66 @@ function readLogTailSafe(suiteDir: string): string {
   }
 }
 
+/** Fetch ONE image from the box over the exec channel. Per-file is deliberate:
+ *  every driver caps stdout at 4 MB, so a tar of eight full-page screenshots
+ *  cannot ride one call. The script prints the size first; only files at or
+ *  below MAX_BOX_IMAGE_BYTES (base64 stays under the cap) are read. Symlinks
+ *  are refused in-box and the magic bytes are checked here. */
+async function fetchBoxFile(
+  machineBash: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>,
+  path: string,
+  maxBytes = MAX_BOX_IMAGE_BYTES
+): Promise<Uint8Array | null> {
+  const script = `f=${shQuote(path)}; if [ -f "$f" ] && [ ! -L "$f" ]; then s=$(stat -c %s "$f" 2>/dev/null) || s=; if [ -n "$s" ] && [ "$s" -le ${maxBytes} ]; then echo "SIZE:$s"; base64 -w0 "$f"; fi; fi`;
+  const res = await machineBash(script, { timeoutMs: 60_000 });
+  const lines = res.stdout.split("\n");
+  const sizeLine = lines.find((l) => l.startsWith("SIZE:"));
+  if (!sizeLine) return null;
+  const size = Number(sizeLine.slice("SIZE:".length));
+  if (!Number.isFinite(size) || size <= 0 || size > maxBytes) return null;
+  const b64 = lines.filter((l) => l.trim() && !l.startsWith("SIZE:")).join("").trim();
+  if (!b64) return null;
+  try {
+    const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+    return bytes.length === size ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Stage the box's reported screenshots into a regular-file tree the shared
+ *  collector can read (the collector re-checks every file). */
+async function fetchBoxArtifacts(
+  machineBash: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>,
+  artifacts: EvidenceArtifact[],
+  destRoot: string
+): Promise<{ fetched: number; notes: string[] }> {
+  const notes: string[] = [];
+  let fetched = 0;
+  for (const a of artifacts) {
+    if (a.kind !== "screenshot") continue;
+    const rel = safeRelPath(a.path);
+    if (!rel) {
+      notes.push(`${a.testId}: unsafe artifact path ${a.path}`);
+      continue;
+    }
+    const bytes = await fetchBoxFile(machineBash, join(BOX_SUITE_DIR, ".e2e", rel));
+    if (!bytes) {
+      notes.push(`${a.testId}: ${rel} missing/symlinked/oversized in the box`);
+      continue;
+    }
+    if (!imageTypeOf(bytes)) {
+      notes.push(`${a.testId}: ${rel} is not a PNG/JPEG/WebP image (magic bytes)`);
+      continue;
+    }
+    const dest = join(destRoot, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, bytes);
+    fetched++;
+  }
+  return { fetched, notes };
+}
+
 /** Run the authored suite against a product that is ALREADY serving, in
  *  whichever lane the caller is in — the verify gate's afterProbes (the lap's
  *  runtime scenario window, both lanes) and the drain walk's window body.
@@ -522,7 +579,6 @@ export async function runSuiteInLane(opts: {
   let rc: number | null;
   let report: E2eSummary | null;
   let logTail = "";
-  let artifactsTar: Uint8Array | null = null;
   if (opts.lane === "box") {
     // fullCmd, not cmd: the in-box runner has no env channel of its own, so
     // the repo's secrets ride the script prefix (a suite that hits the
@@ -532,7 +588,6 @@ export async function runSuiteInLane(opts: {
     rc = parsed.rc;
     report = parsed.report;
     logTail = parsed.logTail;
-    artifactsTar = parsed.artifactsTar;
   } else {
     const res = await sh(["bash", "-c", cmd], {
       cwd: opts.suiteDir,
@@ -549,22 +604,24 @@ export async function runSuiteInLane(opts: {
   const evidenceNotes: string[] = [];
   if (opts.evidence && report && report.artifacts.length > 0) {
     let sourceRoot = join(opts.suiteDir, ".e2e");
+    let boxDir = "";
     if (opts.lane === "box") {
-      if (artifactsTar) {
-        const boxDir = join(opts.evidence.runDir, "box-e2e");
-        try {
-          await extractTarBytes(artifactsTar, boxDir);
-          sourceRoot = boxDir;
-        } catch (e) {
-          evidenceNotes.push(`could not unpack box artifacts: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
-        }
-      } else {
-        evidenceNotes.push("the box returned no artifact archive");
+      // per-file fetch: the drivers' 4 MB stdout cap makes a tar of images
+      // unreliable, and a symlink must never ride home
+      boxDir = join(opts.evidence.runDir, "box-e2e");
+      try {
+        const staged = await fetchBoxArtifacts(opts.machineBash!, report.artifacts, boxDir);
+        evidenceNotes.push(...staged.notes);
+        sourceRoot = boxDir;
+        if (staged.fetched === 0) evidenceNotes.push("the box returned no usable artifact images");
+      } catch (e) {
+        evidenceNotes.push(`could not fetch box artifacts: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
       }
     }
     const collected = collectArtifacts({ sourceRoot, artifacts: report.artifacts, runDir: opts.evidence.runDir });
     evidenceArtifacts.push(...collected.artifacts);
     evidenceNotes.push(...collected.skipped);
+    if (boxDir) rmSync(boxDir, { recursive: true, force: true });
   }
   // green requires the suite's OWN exit code too: a nonzero rc with a
   // "passed" report (the runner died after the tests) is infra, not green
@@ -609,7 +666,10 @@ export function loadScreens(stateDir: string, slug: string): TourRoute[] {
         {
           name: typeof r?.name === "string" && r.name.trim() ? r.name.trim() : nameForPath(path),
           path,
-          wait_for: typeof r?.wait_for === "string" && r.wait_for.trim() ? r.wait_for.trim() : undefined,
+          wait_for:
+            typeof r?.wait_for === "string" && r.wait_for.trim() && !r.wait_for.trim().startsWith("-")
+              ? r.wait_for.trim()
+              : undefined,
           full_page: typeof r?.full_page === "boolean" ? r.full_page : undefined,
         },
       ];
@@ -725,14 +785,15 @@ export async function captureTour(opts: {
       const res = await opts.machineBash!(script, { timeoutMs: opts.timeoutMs ?? 180_000 });
       stdout = res.stdout;
       if (!stdout.includes("TOUR_NO_BROWSER")) {
-        const pack = await opts.machineBash!(
-          `if [ -d ${shQuote(BOX_TOUR_DIR)} ]; then tar czf - -C ${shQuote(BOX_TOUR_DIR)} . 2>/dev/null | base64 -w0; fi`,
-          { timeoutMs: 120_000 }
-        );
-        const b64 = pack.stdout.replace(/\s+/g, "");
-        if (b64) {
-          mkdirSync(opts.outDir, { recursive: true });
-          await extractTarBytes(new Uint8Array(Buffer.from(b64, "base64")), opts.outDir);
+        // per-file fetch: the 4 MB stdout cap cannot carry a tar of full-page
+        // shots, and readRegularFile refuses anything but a real image
+        mkdirSync(opts.outDir, { recursive: true });
+        for (const p of planned) {
+          const bytes = await fetchBoxFile(opts.machineBash!, join(BOX_TOUR_DIR, p.file));
+          if (!bytes || !imageTypeOf(bytes)) continue;
+          const dest = join(opts.outDir, p.file);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, bytes);
         }
       }
     } else {
@@ -754,7 +815,8 @@ export async function captureTour(opts: {
   const skipped: string[] = [];
   for (const p of planned) {
     const file = join(opts.outDir, p.file);
-    if (!existsSync(file)) {
+    const bytes = readRegularFile(file);
+    if (!bytes || !imageTypeOf(bytes)) {
       skipped.push(`${p.route.path} (${p.viewport})`);
       continue;
     }
@@ -763,7 +825,7 @@ export async function captureTour(opts: {
       name: p.route.name,
       path: `tour/${p.file}`,
       viewport: p.viewport,
-      bytes: statSync(file).size,
+      bytes: bytes.length,
     });
   }
   const note = skipped.length > 0 ? `some tour shots failed: ${skipped.slice(0, 4).join(", ")}` : undefined;

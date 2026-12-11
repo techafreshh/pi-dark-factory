@@ -23,7 +23,9 @@ function renderEvidence(e: EvidenceBundle): string[] {
 
   lines.push("", `### Visual evidence`, "");
   if (e.publishNote) {
-    lines.push(`_${esc(e.publishNote)}. Local copies: \`${esc(e.dir)}\`._`, "");
+    // never print the factory host's filesystem path in a PR comment (public
+    // repos); the run id is enough to find it in laps.log/state
+    lines.push(`_${esc(e.publishNote)}. Evidence run \`${esc(e.run)}\`._`, "");
   }
 
   // failing tests first, each with the screenshot the runner attached
@@ -33,7 +35,7 @@ function renderEvidence(e: EvidenceBundle): string[] {
     const url = shot?.storedPath ? e.urls[shot.storedPath] : undefined;
     lines.push(`<details><summary>❌ <code>${esc(t.file)} :: ${esc(t.testId)}</code> (${esc(t.status)})</summary>`, "");
     if (url) lines.push(`<img src="${esc(url)}" width="720" alt="${esc(t.testId)}">`, "");
-    if (t.error) lines.push("```", t.error.slice(0, 800), "```", "");
+    if (t.error) lines.push("````", t.error.replace(/`{3,}/g, "'''").slice(0, 800), "````", "");
     lines.push("</details>", "");
   }
 
@@ -41,7 +43,7 @@ function renderEvidence(e: EvidenceBundle): string[] {
     const shown = tour.filter((t) => e.urls[t.path]);
     lines.push(`<details><summary>🖼️ UI tour — ${tour.length} screenshot${tour.length === 1 ? "" : "s"}</summary>`, "");
     if (shown.length === 0) {
-      lines.push(`_No published tour images; the captures are under \`${esc(e.dir)}/tour\`._`, "");
+      lines.push(`_No published tour images for this run._`, "");
     } else {
       lines.push("<table><tr>");
       shown.forEach((t, i) => {
@@ -72,7 +74,7 @@ function renderEvidence(e: EvidenceBundle): string[] {
       lines.push("", "</details>", "");
     }
   }
-  lines.push(`<sub>Evidence run \`${esc(e.run)}\` · stored at \`${esc(e.dir)}\`</sub>`, "");
+  lines.push(`<sub>Evidence run \`${esc(e.run)}\`</sub>`, "");
   return lines;
 }
 

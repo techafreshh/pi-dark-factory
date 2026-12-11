@@ -206,7 +206,15 @@ renders the images in the same PR evidence comment:
 GitHub's API cannot attach image files to a comment (the body is markdown
 only); the images render inline because the comment embeds a URL — the
 presigned bucket URL is the supported path. Signed URLs are bearer tokens
-with a short expiry: screenshots are treated as non-secret product UI.
+with a short expiry: screenshots are treated as non-secret product UI. They
+are captured exactly as the product renders them, so a build whose UI shows
+real credentials or customer data will publish that content — use synthetic
+test data for the suite and tour, and shorten `EVIDENCE_URL_TTL_SECONDS` if
+the product's UI is sensitive.
+
+The e2e gate is on by default since 2026-12-11. A repo onboarded earlier
+whose stored config has no explicit `acceptance.e2e` key starts enforcing its
+suite on the next tick; set `{"acceptance":{"e2e":false}}` to opt out.
 
 ## 5. Provisioning the toolchain
 

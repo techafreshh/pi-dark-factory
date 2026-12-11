@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -109,6 +109,29 @@ describe("collectArtifacts (screenshots out of .e2e)", () => {
     const included = collectArtifacts({ sourceRoot: src, artifacts: [artifact({ kind: "video", path: "clip.webm" })], runDir, includeKinds: ["video"] });
     expect(included.artifacts.length).toBe(1);
   });
+
+  test("a symlink is refused — the evidence pipeline never follows it", () => {
+    const src = tmp();
+    const secret = join(tmp(), "secret.env");
+    writeFileSync(secret, "SECRET=1");
+    mkdirSync(join(src, "a"), { recursive: true });
+    symlinkSync(secret, join(src, "a", "shot.png"));
+    const runDir = join(tmp(), "run");
+    const r = collectArtifacts({ sourceRoot: src, artifacts: [artifact({ path: "a/shot.png" })], runDir });
+    expect(r.artifacts).toEqual([]);
+    expect(r.skipped.join("\n")).toContain("symlink");
+    expect(existsSync(join(runDir, "artifacts", "001-shot.png"))).toBe(false);
+  });
+
+  test("a non-image named .png is rejected on magic bytes", () => {
+    const src = tmp();
+    mkdirSync(join(src, "a"), { recursive: true });
+    writeFileSync(join(src, "a", "fake.png"), "not an image at all");
+    const runDir = join(tmp(), "run");
+    const r = collectArtifacts({ sourceRoot: src, artifacts: [artifact({ path: "a/fake.png" })], runDir });
+    expect(r.artifacts).toEqual([]);
+    expect(r.skipped.join("\n")).toContain("not a PNG/JPEG/WebP image");
+  });
 });
 
 describe("extractTarBytes (the box's artifact archive)", () => {
@@ -126,6 +149,16 @@ describe("extractTarBytes (the box's artifact archive)", () => {
 
   test("a corrupt archive throws (the caller receipts it)", async () => {
     await expect(extractTarBytes(new Uint8Array([1, 2, 3]), join(tmp(), "x"))).rejects.toThrow();
+  });
+
+  test("a tar with a symlink member is refused before extraction", async () => {
+    const src = tmp();
+    symlinkSync("/etc/passwd", join(src, "link.png"));
+    const tgz = join(tmp(), "link.tgz");
+    execSync(`tar czf ${JSON.stringify(tgz)} -C ${JSON.stringify(src)} link.png`);
+    const dest = join(tmp(), "dest");
+    await expect(extractTarBytes(new Uint8Array(readFileSync(tgz)), dest)).rejects.toThrow(/non-regular member/);
+    expect(existsSync(join(dest, "link.png"))).toBe(false);
   });
 });
 
@@ -216,6 +249,44 @@ describe("publishEvidence (S3-compatible store, best effort)", () => {
     const r = await publishEvidence(runDir, manifest({ tour: [{ route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop" }] }), { store });
     expect(r.urls).toEqual({});
     expect(r.note).toContain("could not be published");
+  });
+
+  test("a non-image file is never uploaded", async () => {
+    const runDir = tmp();
+    mkdirSync(join(runDir, "tour"), { recursive: true });
+    writeFileSync(join(runDir, "tour", "01-home.png"), "not an image");
+    const writes: string[] = [];
+    const store: EvidenceStore = {
+      prefix: "evidence",
+      async write(key) {
+        writes.push(key);
+      },
+      presign: () => "https://cdn.example/x",
+    };
+    const r = await publishEvidence(runDir, manifest({ tour: [{ route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop" }] }), { store });
+    expect(writes).toEqual([]);
+    expect(r.urls).toEqual({});
+    expect(r.note).toContain("not a PNG/JPEG/WebP image");
+  });
+
+  test("a hung upload is bounded by the deadline", async () => {
+    const runDir = tmp();
+    mkdirSync(join(runDir, "tour"), { recursive: true });
+    writeFileSync(join(runDir, "tour", "01-home.png"), png());
+    const store: EvidenceStore = {
+      prefix: "evidence",
+      write: () => new Promise<void>(() => {}),
+      presign: () => "https://cdn.example/x",
+    };
+    const started = Date.now();
+    const r = await publishEvidence(runDir, manifest({ tour: [{ route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop" }] }), {
+      store,
+      deadlineMs: 50,
+      perFileMs: 20,
+    });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(r.urls).toEqual({});
+    expect(r.note).toContain("timed out");
   });
 });
 

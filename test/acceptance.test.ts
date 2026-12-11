@@ -219,12 +219,11 @@ describe("e2eRunCommand (the suite runner both lanes share)", () => {
     const cmd = e2eRunCommand({ suiteDir: "/tmp/pdf-e2e-suite", toolchainDir: boxToolchainDir(), inBox: true });
     expect(cmd).toContain(`PLAYWRIGHT_BROWSERS_PATH=${boxToolchainDir()}-browsers`);
   });
-  test("both lanes carry the artifact frame (screenshots ride home)", () => {
+  test("both lanes read the report and log frames; images are fetched per-file, never as a stdout tar", () => {
     const cmd = e2eRunCommand({ suiteDir: "/s", toolchainDir: "/t", inBox: false });
-    expect(cmd).toContain("PDFE2EARTIFACTSBEGIN");
-    expect(cmd).toContain("PDFE2EARTIFACTSEND");
-    expect(cmd).toContain("find . -type f");
-    expect(cmd).toContain("20971520");
+    expect(cmd).toContain("PDFE2ERC=");
+    expect(cmd).toContain("PDFE2ELOGBEGIN");
+    expect(cmd).not.toContain("PDFE2EARTIFACTS");
   });
 });
 
@@ -284,7 +283,8 @@ describe("captureTour (evidence only, never a gate)", () => {
       p,
       [
         "#!/bin/bash",
-        'if [ "$1" = "screenshot" ]; then mkdir -p "$(dirname "$2")"; printf PNG > "$2"; fi',
+        // a real PNG signature: the evidence gate sniffs magic bytes
+        'if [ "$1" = "screenshot" ]; then mkdir -p "$(dirname "$2")"; printf "\\x89PNG\\r\\n\\x1a\\n" > "$2"; fi',
         "exit 0",
       ].join("\n")
     );
@@ -1475,7 +1475,7 @@ describe("evidenceComment (the PR's acceptance evidence)", () => {
       security: cleanScan,
     });
     expect(c).toContain("no evidence bucket configured (EVIDENCE_S3_*)");
-    expect(c).toContain("Local copies:");
+    expect(c).toContain("Evidence run `verify-7-2-");
     expect(c).toContain("No published tour images");
     expect(c).not.toContain("<img src=");
   });

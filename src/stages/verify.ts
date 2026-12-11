@@ -196,7 +196,12 @@ export async function runVerify(
 
   // the e2e gate rides the runtime scenario's window via afterProbes; the
   // holder harvests the lane result across the loop below
-  const e2eHolder: { result?: SuiteRunResult; infra?: string } = {};
+  const e2eHolder: {
+    result?: SuiteRunResult;
+    infra?: string;
+    evidenceMeta?: { run: string; dir: string; manifest: EvidenceManifest };
+    evidence?: EvidenceBundle;
+  } = {};
   const gateApplies = !!cfg.acceptance?.e2e && e2eSuiteExists(opts.stateDir, cfg.slug) && !!cfg.scenario.runtime;
   // one evidence run per verify attempt; screenshots land outside the repo
   const evidenceRun = gateApplies ? newEvidenceRun("verify", { lap: opts.lapId ?? 0, attempt: opts.attempt ?? 1 }) : "";
@@ -270,16 +275,9 @@ export async function runVerify(
           };
           finalizeEvidence(evidenceRunDir, manifest);
           for (const pruned of pruneEvidence(opts.stateDir, cfg.slug)) receipt(opts.stateDir, `evidence pruned: ${pruned}`, cfg.slug);
-          const published = await publishEvidence(evidenceRunDir, manifest);
-          const bundle: EvidenceBundle = {
-            run: evidenceRun,
-            dir: evidenceRunDir,
-            manifest,
-            urls: published.urls,
-            publishNote: published.note,
-          };
-          result.evidence = bundle;
-          if (published.note) receipt(opts.stateDir, `evidence publish: ${published.note}`, cfg.slug);
+          // publishing waits until the scenario window closes (below): a slow
+          // bucket must never hold the product up
+          e2eHolder.evidenceMeta = { run: evidenceRun, dir: evidenceRunDir, manifest };
           for (const n of notes.slice(0, 4)) receipt(opts.stateDir, `evidence note: ${n}`, cfg.slug);
         } catch (e) {
           receipt(opts.stateDir, `evidence write failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
@@ -358,6 +356,32 @@ export async function runVerify(
     }
   }
 
+  // the product window is closed — publish the evidence now, bounded so a slow
+  // bucket cannot stretch the lap. The comment is posted later anyway.
+  if (e2eHolder.evidenceMeta) {
+    const meta = e2eHolder.evidenceMeta;
+    try {
+      const published = await publishEvidence(meta.dir, meta.manifest, { deadlineMs: 60_000 });
+      e2eHolder.evidence = {
+        run: meta.run,
+        dir: meta.dir,
+        manifest: meta.manifest,
+        urls: published.urls,
+        publishNote: published.note,
+      };
+      if (published.note) receipt(opts.stateDir, `evidence publish: ${published.note}`, cfg.slug);
+    } catch (e) {
+      e2eHolder.evidence = {
+        run: meta.run,
+        dir: meta.dir,
+        manifest: meta.manifest,
+        urls: {},
+        publishNote: `publishing failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`,
+      };
+      receipt(opts.stateDir, `evidence publish failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
+    }
+  }
+
   // 4. the e2e verdict, harvested from the runtime window's afterProbes seam
   // (docs/acceptance.md): the suite ran in the SAME product-up window as the
   // probes — the product starts once per lap, no separate box per merge. A
@@ -371,6 +395,7 @@ export async function runVerify(
     receipt(opts.stateDir, `e2e gate skipped (infra, not a product failure — the next lap retries): ${e2eHolder.infra}`, cfg.slug);
   } else if (e2eHolder.result) {
     e2e = e2eHolder.result;
+    if (e2eHolder.evidence) e2e.evidence = e2eHolder.evidence;
     // a product failure is one the implementer can ACT on: the report lists
     // actual test failures. Everything else — no report, a passed report
     // with a nonzero runner rc (it died after the tests), a non-passed
