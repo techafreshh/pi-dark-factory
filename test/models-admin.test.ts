@@ -572,7 +572,7 @@ describe("model admin — provider upsert", () => {
         baseUrl: "https://api.costed.ai/v1",
         api: "openai-completions",
         apiKey: "k",
-        models: [{ id: "m", cost: { input: 1, output: 2 } }],
+        models: [{ id: "m", input: ["text", "video"], cost: { input: 1, output: 2 } }],
       },
       { runSmoke: async (req) => okSmoke(req) }
     );
@@ -583,6 +583,9 @@ describe("model admin — provider upsert", () => {
       cacheRead: 0,
       cacheWrite: 0,
     });
+    // pi only knows text/image; an unsupported modality must not poison the
+    // roster (it would surface as Unknown provider on the next smoke)
+    expect(rawModels().providers.costed.models[0].input).toEqual(["text"]);
   });
 
   test("a passing smoke writes the provider and picks a supported thinking level", async () => {
@@ -804,6 +807,56 @@ describe("model admin — smoke verb", () => {
       else process.env.PDF_PI_BINARY = saved;
     }
   });
+
+  test("an Unknown provider failure asks the registry for the schema warning", async () => {
+    const candidate = join(home, "candidate-schema.json");
+    writeFileSync(
+      candidate,
+      JSON.stringify({
+        providers: {
+          logits: {
+            baseUrl: "https://api.logits.ai/v1",
+            api: "openai-completions",
+            models: [{ id: "deepseek/deepseek-v4.1-flash" }],
+          },
+        },
+      })
+    );
+    const fake = join(home, "fake-pi-schema");
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        'case "$1" in',
+        "  --list-models)",
+        "    echo 'Warning: errors loading models.json:' >&2",
+        "    echo '  - providers.logits.models.0.input.1: must be equal to one of the allowed values' >&2",
+        "    exit 0",
+        "    ;;",
+        "esac",
+        "cat >/dev/null",
+        'echo \'Error: Unknown provider "logits". Use --list-models to see available providers/models.\' >&2',
+        "exit 1",
+      ].join("\n")
+    );
+    chmodSync(fake, 0o755);
+    const saved = process.env.PDF_PI_BINARY;
+    process.env.PDF_PI_BINARY = fake;
+    try {
+      const r = await runModelSmoke({
+        spec: { provider: "logits", model: "deepseek/deepseek-v4.1-flash" },
+        modelsPath: candidate,
+        timeoutMs: 2000,
+      });
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain("candidate providers: logits");
+      expect(r.error).toContain("providers.logits.models.0.input.1");
+      expect(r.error).toContain("must be equal to one of the allowed values");
+    } finally {
+      if (saved === undefined) delete process.env.PDF_PI_BINARY;
+      else process.env.PDF_PI_BINARY = saved;
+    }
+  });
 });
 
 describe("model detection — roster, provider and models.dev", () => {
@@ -821,7 +874,7 @@ describe("model detection — roster, provider and models.dev", () => {
           reasoning: true,
           reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
           limit: { context: 131072, output: 32768 },
-          modalities: { input: ["text"] },
+          modalities: { input: ["text", "video"] },
           cost: { input: 1.4, output: 4.4, cache_read: 0.26, reasoning: 0.9 },
         },
         "deepseek-v4.1-flash": {
@@ -914,7 +967,7 @@ describe("model detection — roster, provider and models.dev", () => {
               id: "glm-5.3",
               context_length: 200000,
               max_completion_tokens: 64000,
-              architecture: { input_modalities: ["text", "image"] },
+              architecture: { input_modalities: ["text", "image", "video"] },
             },
           ],
         }),

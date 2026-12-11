@@ -48,6 +48,16 @@ export function modelsJsonPath(): string {
 }
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** pi 1.3.0's models.json accepts only these input modalities; any other value
+ *  makes pi reject the whole file, which a smoke reports as Unknown provider. */
+const PI_INPUT_MODALITIES = ["text", "image"] as const;
+function piInputModalities(input: unknown): string[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  const out = input.filter(
+    (v): v is string => typeof v === "string" && (PI_INPUT_MODALITIES as readonly string[]).includes(v)
+  );
+  return [...new Set(out)];
+}
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const API_RE = /^[A-Za-z][A-Za-z0-9._-]{0,40}$/;
 
@@ -431,8 +441,14 @@ function validateModel(raw: any, i: number): ModelFileEntry {
     throw new ModelAdminError(`models[${i}].name must be a non-empty string`, 422);
   if (raw.reasoning !== undefined && typeof raw.reasoning !== "boolean")
     throw new ModelAdminError(`models[${i}].reasoning must be true or false`, 422);
-  if (raw.input !== undefined && (!Array.isArray(raw.input) || raw.input.some((v: unknown) => typeof v !== "string")))
-    throw new ModelAdminError(`models[${i}].input must be an array of strings (e.g. ["text","image"])`, 422);
+  let input: string[] | undefined;
+  if (raw.input !== undefined) {
+    if (!Array.isArray(raw.input) || raw.input.some((v: unknown) => typeof v !== "string"))
+      throw new ModelAdminError(`models[${i}].input must be an array of strings (e.g. ["text","image"])`, 422);
+    // pi rejects the entire roster on a modality it does not know; keep only
+    // the ones it supports instead of writing a file the next smoke cannot load
+    input = piInputModalities(raw.input) ?? [];
+  }
   for (const k of ["contextWindow", "maxTokens"] as const) {
     if (raw[k] !== undefined && (!Number.isInteger(raw[k]) || raw[k] <= 0))
       throw new ModelAdminError(`models[${i}].${k} must be a whole number above 0`, 422);
@@ -468,7 +484,7 @@ function validateModel(raw: any, i: number): ModelFileEntry {
         throw new ModelAdminError(`models[${i}].thinkingLevelMap.${level} must be a string or null`, 422);
     }
   }
-  return { ...raw, id, ...(cost ? { cost } : {}) };
+  return { ...raw, id, ...(input !== undefined ? { input } : {}), ...(cost ? { cost } : {}) };
 }
 
 function validateProviderPatch(
@@ -734,6 +750,24 @@ export async function runModelSmoke(req: ModelSmokeRequest): Promise<ModelSmokeR
           const roster = JSON.parse(readFileSync(req.modelsPath, "utf8"));
           const providers = Object.keys(roster?.providers ?? {}).slice(0, 12);
           detail += ` (candidate providers: ${providers.join(", ") || "none"})`;
+        } catch {}
+        // `--mode json` suppresses the registry's models.json warning, so ask
+        // the registry directly. A schema error here names the exact field
+        // instead of leaving a bare "Unknown provider".
+        try {
+          const diag = await sh([binary, "--list-models"], {
+            timeoutMs: 10_000,
+            env: smokeEnv,
+            inheritEnv: false,
+            killGroup: true,
+          });
+          const schema = `${diag.stdout}\n${diag.stderr}`
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => /^-\s/.test(l) || /Invalid models\.json|errors loading models\.json/i.test(l))
+            .slice(0, 6)
+            .join(" | ");
+          if (schema && !detail.includes(schema)) detail += ` — ${schema}`;
         } catch {}
       }
       error = redact(detail.slice(0, 900));
@@ -1255,8 +1289,7 @@ function applyRosterModel(result: ModelDetectResult, m: ModelFileEntry) {
   result.contextWindow ??= tokenCount(m.contextWindow);
   result.maxTokens ??= tokenCount(m.maxTokens);
   if (typeof m.reasoning === "boolean") result.reasoning ??= m.reasoning;
-  if (!result.input && Array.isArray(m.input))
-    result.input = m.input.filter((v): v is string => typeof v === "string");
+  if (!result.input && Array.isArray(m.input)) result.input = piInputModalities(m.input) ?? [];
   const cost = catalogCost(m.cost);
   if (cost) result.cost ??= cost;
   const map = normalizeThinkingMap(m.thinkingLevelMap);
@@ -1272,8 +1305,7 @@ function applyCatalogModel(result: ModelDetectResult, m: any) {
   result.maxTokens ??= tokenCount(limit.output);
   if (typeof m?.reasoning === "boolean") result.reasoning ??= m.reasoning;
   const input = m?.modalities?.input;
-  if (!result.input && Array.isArray(input))
-    result.input = input.filter((v): v is string => typeof v === "string");
+  if (!result.input && Array.isArray(input)) result.input = piInputModalities(input) ?? [];
   const cost = catalogCost(m?.cost);
   if (cost) result.cost ??= cost;
   // a roster entry that explicitly says reasoning:false is authoritative:
@@ -1300,8 +1332,7 @@ function applyProviderEntry(result: ModelDetectResult, entry: any) {
     tokenCount(entry.max_completion_tokens) ??
     tokenCount(entry.top_provider?.max_completion_tokens);
   const input = entry.architecture?.input_modalities ?? entry.input_modalities ?? entry.modalities?.input;
-  if (!result.input && Array.isArray(input))
-    result.input = input.filter((v: unknown): v is string => typeof v === "string");
+  if (!result.input && Array.isArray(input)) result.input = piInputModalities(input) ?? [];
   if (result.reasoning === undefined) {
     const params = Array.isArray(entry.supported_parameters) ? entry.supported_parameters : [];
     if (typeof entry.reasoning === "boolean") result.reasoning = entry.reasoning;
