@@ -564,6 +564,27 @@ describe("model admin — provider upsert", () => {
     expect(readFileSync(modelsPath, "utf8")).toBe(before);
   });
 
+  test("a partial cost is completed with zeroes before the candidate is written", async () => {
+    const r = await opsModelUpsert(
+      state,
+      {
+        id: "costed",
+        baseUrl: "https://api.costed.ai/v1",
+        api: "openai-completions",
+        apiKey: "k",
+        models: [{ id: "m", cost: { input: 1, output: 2 } }],
+      },
+      { runSmoke: async (req) => okSmoke(req) }
+    );
+    expect(r.ok).toBe(true);
+    expect(rawModels().providers.costed.models[0].cost).toEqual({
+      input: 1,
+      output: 2,
+      cacheRead: 0,
+      cacheWrite: 0,
+    });
+  });
+
   test("a passing smoke writes the provider and picks a supported thinking level", async () => {
     const calls: ModelSmokeRequest[] = [];
     const r = await opsModelUpsert(
@@ -709,6 +730,80 @@ describe("model admin — smoke verb", () => {
       opsModelSmoke(state, { provider: "meta", model: "muse-1", thinking: "max" }, { runSmoke: runner })
     ).rejects.toThrow(/not supported/);
   });
+
+  test("a candidate that never contained the provider fails before spawning pi", async () => {
+    const marker = join(home, "spawned");
+    const fake = join(home, "fake-pi-marker");
+    writeFileSync(fake, `#!/bin/sh\ntouch '${marker}'\nexit 0\n`);
+    chmodSync(fake, 0o755);
+    const candidate = join(home, "candidate-missing.json");
+    writeFileSync(
+      candidate,
+      JSON.stringify({
+        providers: { other: { baseUrl: "https://api.other.ai/v1", api: "openai-completions", models: [{ id: "m" }] } },
+      })
+    );
+    const saved = process.env.PDF_PI_BINARY;
+    process.env.PDF_PI_BINARY = fake;
+    try {
+      const r = await runModelSmoke({ spec: { provider: "logits", model: "m" }, modelsPath: candidate, timeoutMs: 1000 });
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain('candidate roster has no provider "logits"');
+      expect(r.error).toContain("other");
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.PDF_PI_BINARY;
+      else process.env.PDF_PI_BINARY = saved;
+    }
+  });
+
+  test("a models.json load warning is surfaced beside pi's Unknown provider error", async () => {
+    const candidate = join(home, "candidate-logits.json");
+    writeFileSync(
+      candidate,
+      JSON.stringify({
+        providers: {
+          logits: {
+            baseUrl: "https://api.logits.ai/v1",
+            api: "openai-completions",
+            apiKey: "sk-test",
+            models: [{ id: "deepseek/deepseek-v4.1-flash" }],
+          },
+        },
+      })
+    );
+    const fake = join(home, "fake-pi-warning");
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        "cat >/dev/null",
+        "echo 'Warning: errors loading models.json:' >&2",
+        "echo '  - providers.logits.models.0.cost.cacheWrite: must have required properties cacheWrite' >&2",
+        "echo 'Error: Unknown provider \"logits\". Use --list-models to see available providers/models.' >&2",
+        "exit 1",
+      ].join("\n")
+    );
+    chmodSync(fake, 0o755);
+    const saved = process.env.PDF_PI_BINARY;
+    process.env.PDF_PI_BINARY = fake;
+    try {
+      const r = await runModelSmoke({
+        spec: { provider: "logits", model: "deepseek/deepseek-v4.1-flash" },
+        modelsPath: candidate,
+        timeoutMs: 2000,
+      });
+      expect(r.ok).toBe(false);
+      expect(r.error).toContain("errors loading models.json");
+      expect(r.error).toContain("cacheWrite");
+      expect(r.error).toContain("Unknown provider");
+      expect(r.error).toContain("candidate providers: logits");
+      expect(r.error).not.toContain("sk-test");
+    } finally {
+      if (saved === undefined) delete process.env.PDF_PI_BINARY;
+      else process.env.PDF_PI_BINARY = saved;
+    }
+  });
 });
 
 describe("model detection — roster, provider and models.dev", () => {
@@ -775,7 +870,9 @@ describe("model detection — roster, provider and models.dev", () => {
       max: "max",
     });
     expect(r.thinking?.supported).toEqual(["low", "high", "max"]);
-    expect(r.cost).toMatchObject({ input: 1.4, output: 4.4, cacheRead: 0.26 });
+    // pi requires all four cost keys whenever cost is present; a catalog that
+    // omits cache_write must become cacheWrite: 0, not a partial object
+    expect(r.cost).toEqual({ input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 });
     // only the four cost keys pi validates are copied; a provider's extra
     // numeric price (reasoning) must not ride into the roster
     expect(r.cost).not.toHaveProperty("reasoning");

@@ -437,13 +437,19 @@ function validateModel(raw: any, i: number): ModelFileEntry {
     if (raw[k] !== undefined && (!Number.isInteger(raw[k]) || raw[k] <= 0))
       throw new ModelAdminError(`models[${i}].${k} must be a whole number above 0`, 422);
   }
+  let cost: Record<string, number> | undefined;
   if (raw.cost !== undefined) {
     if (!raw.cost || typeof raw.cost !== "object" || Array.isArray(raw.cost))
       throw new ModelAdminError(`models[${i}].cost must be an object {input, output, cacheRead, cacheWrite}`, 422);
+    // pi 1.3.0 rejects a models.json whose cost object omits any of the four
+    // keys, and a rejected file makes every provider unknown to a smoke. Fill
+    // the missing keys with 0 instead of writing a roster pi cannot load.
+    cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
       const v = raw.cost[k];
       if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v) || v < 0))
         throw new ModelAdminError(`models[${i}].cost.${k} must be a non-negative number`, 422);
+      if (typeof v === "number") cost[k] = v;
     }
   }
   if (raw.thinkingLevelMap !== undefined) {
@@ -462,7 +468,7 @@ function validateModel(raw: any, i: number): ModelFileEntry {
         throw new ModelAdminError(`models[${i}].thinkingLevelMap.${level} must be a string or null`, 422);
     }
   }
-  return { ...raw, id };
+  return { ...raw, id, ...(cost ? { cost } : {}) };
 }
 
 function validateProviderPatch(
@@ -636,6 +642,40 @@ export async function runModelSmoke(req: ModelSmokeRequest): Promise<ModelSmokeR
     model: req.spec.model,
     ...(req.spec.thinking ? { thinking: req.spec.thinking } : {}),
   };
+  // preflight: pi's "Unknown provider" is otherwise indistinguishable from a
+  // candidate that never contained the provider at all. The candidate is
+  // written by this process, so check it before spending a subprocess.
+  try {
+    const roster = JSON.parse(readFileSync(req.modelsPath, "utf8"));
+    const providers = roster?.providers && typeof roster.providers === "object" ? roster.providers : {};
+    const provider = Object.hasOwn(providers, req.spec.provider) ? providers[req.spec.provider] : undefined;
+    if (!provider)
+      return {
+        ok: false,
+        ...base,
+        latency_ms: 0,
+        error: `candidate roster has no provider "${req.spec.provider}" (has: ${Object.keys(providers).slice(0, 12).join(", ") || "none"})`,
+      };
+    const model = Array.isArray(provider.models) ? provider.models.find((m: any) => m?.id === req.spec.model) : undefined;
+    if (!model)
+      return {
+        ok: false,
+        ...base,
+        latency_ms: 0,
+        error: `provider "${req.spec.provider}" has no model "${req.spec.model}" (has: ${(provider.models ?? [])
+          .map((m: any) => m?.id)
+          .filter(Boolean)
+          .slice(0, 12)
+          .join(", ")})`,
+      };
+  } catch (e: any) {
+    return {
+      ok: false,
+      ...base,
+      latency_ms: 0,
+      error: `candidate roster is unreadable: ${String(e?.message ?? e).slice(0, 200)}`,
+    };
+  }
   const tempHome = mkdtempSync(join(tmpdir(), "pdf-model-smoke-"));
   try {
     const agentDir = join(tempHome, ".pi", "agent");
@@ -673,12 +713,30 @@ export async function runModelSmoke(req: ModelSmokeRequest): Promise<ModelSmokeR
     const redact = (s: string) => redactKnownSecrets(s, req.modelsPath);
     let error: string | undefined;
     if (!ok) {
-      const detail = res.timedOut
+      const stderr = res.stderr.trim();
+      // pi logs a "Warning: errors loading models.json" line and then falls
+      // back to built-ins; without it the CLI's "Unknown provider" is
+      // misleading. Surface the warning next to the error.
+      const warning = stderr
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /models\.json/i.test(l));
+      let detail = res.timedOut
         ? `timed out after ${Math.round(req.timeoutMs / 1000)}s`
         : res.code !== 0
-          ? `pi exited ${res.code}: ${(parsed.errorHint ?? res.stderr.trim().split("\n").slice(-5).join("\n")).slice(0, 500)}`
-          : `no assistant message (${parsed.errorHint ?? res.stderr.trim().slice(0, 300)})`;
-      error = redact(detail);
+          ? `pi exited ${res.code}: ${(parsed.errorHint ?? stderr.split("\n").slice(-5).join("\n")).slice(0, 500)}`
+          : `no assistant message (${parsed.errorHint ?? stderr.slice(0, 300)})`;
+      if (warning && !detail.includes(warning)) detail += ` — ${warning}`;
+      if (/Unknown provider/i.test(detail)) {
+        // the candidate is written by us, so its provider list is the first
+        // thing to check when pi claims not to know the requested provider
+        try {
+          const roster = JSON.parse(readFileSync(req.modelsPath, "utf8"));
+          const providers = Object.keys(roster?.providers ?? {}).slice(0, 12);
+          detail += ` (candidate providers: ${providers.join(", ") || "none"})`;
+        } catch {}
+      }
+      error = redact(detail.slice(0, 900));
     }
     return {
       ok,
@@ -1168,23 +1226,19 @@ function catalogThinking(m: any): Record<string, string | null> | undefined {
   return map;
 }
 
-/** models.dev uses snake_case cost keys; pi's model entries use camelCase.
- *  Only the four keys validateModel knows are copied — a numeric extra such
- *  as `reasoning` must not ride into the roster. */
+/** models.dev uses snake_case cost keys; pi's model entries use camelCase and
+ *  require ALL FOUR keys when cost is present. Fill missing prices with 0 so a
+ *  partial catalog entry cannot write a models.json pi refuses to load (which
+ *  surfaces as a misleading "Unknown provider" from the smoke). */
 function catalogCost(c: any): Record<string, number> | undefined {
   if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
-  const out: Record<string, number> = {};
-  const pick = (from: string, to: string) => {
-    const v = c[from];
-    if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[to] = v;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+  return {
+    input: num(c.input),
+    output: num(c.output),
+    cacheRead: num(c.cacheRead ?? c.cache_read),
+    cacheWrite: num(c.cacheWrite ?? c.cache_write),
   };
-  pick("input", "input");
-  pick("output", "output");
-  pick("cacheRead", "cacheRead");
-  pick("cache_read", "cacheRead");
-  pick("cacheWrite", "cacheWrite");
-  pick("cache_write", "cacheWrite");
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function rosterModelFor(models: any, slug: string): ModelFileEntry | undefined {
