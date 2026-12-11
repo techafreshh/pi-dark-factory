@@ -53,6 +53,26 @@ a flow truly needs judgment. Never delete a test to make a run pass.
 The suite lives OUTSIDE the repo (factory state) on purpose: it is acceptance,
 and the implementing agent can never tune against its own gate.
 
+## The success tour (screens.json)
+
+After a GREEN suite run the factory screenshots the product's key routes with
+agent-browser for the PR evidence. Scenario probes cover API paths; for the
+PRD's pages, write `screens.json` into the output directory the prompt names:
+
+```json
+[
+  {"name": "home", "path": "/", "wait_for": "main"},
+  {"name": "checkout", "path": "/checkout", "full_page": true}
+]
+```
+
+`path` must start with `/`; `wait_for` (a CSS selector to wait for) and
+`full_page` are optional. The factory stores it at
+`state/repos/<slug>/screens.json` and tours those routes on every green run
+(capped by `acceptance.screens_max`, default 8; mobile shots are opt-in).
+Failure screenshots are collected automatically from the e2e report — you do
+not author them.
+
 ## The output contract
 
 Your final message must end EXACTLY with:

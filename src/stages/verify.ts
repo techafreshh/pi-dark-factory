@@ -10,7 +10,8 @@ import { loadScenario, resolveScenarioPort, runScenario, runScenarioInMachine, t
 import { repoDirFor, escapeSh } from "../machine";
 import { findSecretValuesInAddedLines, readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { e2eSuiteExists } from "../acceptance-state";
-import { runSuiteInLane, shipSuiteInBox, BOX_SUITE_DIR, type E2eSummary, type SuiteRunResult } from "./acceptance";
+import { runSuiteInLane, shipSuiteInBox, captureTour, tourRoutesFor, BOX_SUITE_DIR, acceptanceSuiteEnv, type E2eSummary, type SuiteRunResult } from "./acceptance";
+import { evidenceDir, finalizeEvidence, newEvidenceRun, pruneEvidence, publishEvidence, type EvidenceBundle, type EvidenceManifest, type EvidenceShot } from "../evidence";
 import { runSecurityScan, mayFileSecurityFindings, type SecurityScanResult } from "../security";
 import { repoVisibility } from "../gh";
 import { evidenceComment } from "../notify";
@@ -67,7 +68,7 @@ export function writeVerifyEvidence(
     prHead: string | null;
     failures: GateFailure[];
     scenarios: ScenarioResult[];
-    e2e?: { pass: boolean; summary: string };
+    e2e?: { pass: boolean; summary: string; evidence?: { run: string; dir: string; images: number } };
     security?: { pass: boolean; summary: string };
   }
 ): string {
@@ -120,6 +121,8 @@ export async function runVerify(
     machine?: { bash(script: string, opts?: { timeoutMs?: number }): Promise<import("../machine").ShRes> };
     pr: number | null;
     attempt?: number;
+    /** lap id: names the evidence run dir (verify-<lap>-<attempt>-<stamp>) */
+    lapId?: number;
   }
 ): Promise<VerifyOutcome> {
   const failures: GateFailure[] = [];
@@ -195,6 +198,11 @@ export async function runVerify(
   // holder harvests the lane result across the loop below
   const e2eHolder: { result?: SuiteRunResult; infra?: string } = {};
   const gateApplies = !!cfg.acceptance?.e2e && e2eSuiteExists(opts.stateDir, cfg.slug) && !!cfg.scenario.runtime;
+  // one evidence run per verify attempt; screenshots land outside the repo
+  const evidenceRun = gateApplies ? newEvidenceRun("verify", { lap: opts.lapId ?? 0, attempt: opts.attempt ?? 1 }) : "";
+  const evidenceRunDir = gateApplies ? evidenceDir(opts.stateDir, cfg.slug, evidenceRun) : "";
+  // computed inside the runtime scenario loop, consumed by afterProbes
+  let runtimeTourRoutes: ReturnType<typeof tourRoutesFor> = [];
   if (gateApplies && opts.machine) {
     // the box needs the suite before the runtime window opens; a shipping
     // failure is INFRA (the infra rule, not the lap error path)
@@ -211,7 +219,7 @@ export async function runVerify(
       return;
     }
     try {
-      e2eHolder.result = await runSuiteInLane({
+      const result = await runSuiteInLane({
         lane: opts.machine ? "box" : "host",
         port: ctx.port,
         suiteDir: opts.machine ? BOX_SUITE_DIR : e2eSuiteDir(opts.stateDir, cfg.slug),
@@ -219,7 +227,64 @@ export async function runVerify(
         env: ctx.env,
         machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
         secretsExports: opts.machine ? renderSecretExports(readDeclaredRepoSecrets(opts.stateDir, cfg), escapeSh) : undefined,
+        evidence: evidenceRunDir ? { runDir: evidenceRunDir } : undefined,
       });
+      e2eHolder.result = result;
+      // the visual evidence layer: runner artifacts + (on green) the tour.
+      // Every step is best-effort; a screenshot problem is a receipt.
+      if (evidenceRunDir) {
+        const notes = [...(result.evidenceNotes ?? [])];
+        let shots: EvidenceShot[] = [];
+        if (result.pass && cfg.acceptance?.screens !== false) {
+          try {
+            const tour = await captureTour({
+              routes: runtimeTourRoutes,
+              baseUrl: `http://127.0.0.1:${ctx.port}`,
+              outDir: join(evidenceRunDir, "tour"),
+              lane: opts.machine ? "box" : "host",
+              machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
+              env: opts.machine ? undefined : acceptanceSuiteEnv(cfg, opts.stateDir),
+              fullPage: cfg.acceptance?.screens_full_page !== false,
+              mobile: !!cfg.acceptance?.screens_mobile,
+            });
+            shots = tour.shots;
+            if (tour.note) notes.push(tour.note);
+          } catch (e) {
+            notes.push(`tour failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
+          }
+        }
+        try {
+          const manifest: EvidenceManifest = {
+            schema: 1,
+            slug: cfg.slug,
+            run: evidenceRun,
+            kind: "verify",
+            issue: opts.issue,
+            attempt: opts.attempt,
+            head: prHead ?? worktreeHead ?? undefined,
+            at: new Date().toISOString(),
+            suite: result.report,
+            artifacts: result.evidenceArtifacts ?? [],
+            tour: shots,
+            notes,
+          };
+          finalizeEvidence(evidenceRunDir, manifest);
+          for (const pruned of pruneEvidence(opts.stateDir, cfg.slug)) receipt(opts.stateDir, `evidence pruned: ${pruned}`, cfg.slug);
+          const published = await publishEvidence(evidenceRunDir, manifest);
+          const bundle: EvidenceBundle = {
+            run: evidenceRun,
+            dir: evidenceRunDir,
+            manifest,
+            urls: published.urls,
+            publishNote: published.note,
+          };
+          result.evidence = bundle;
+          if (published.note) receipt(opts.stateDir, `evidence publish: ${published.note}`, cfg.slug);
+          for (const n of notes.slice(0, 4)) receipt(opts.stateDir, `evidence note: ${n}`, cfg.slug);
+        } catch (e) {
+          receipt(opts.stateDir, `evidence write failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
+        }
+      }
     } catch (e) {
       e2eHolder.infra = `transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
     }
@@ -239,6 +304,7 @@ export async function runVerify(
     try {
       spec = loadScenario(path);
       spec.port = resolveScenarioPort(spec, cfg.scenario.ports);
+      if (key === "runtime" && gateApplies) runtimeTourRoutes = tourRoutesFor(cfg, opts.stateDir, spec);
     } catch (e: any) {
       failures.push({ gate: key, detail: `bad scenario file ${path}: ${e.message}` });
       continue;
@@ -354,7 +420,15 @@ export async function runVerify(
     prHead,
     failures,
     scenarios,
-    e2e: e2e ? { pass: e2e.pass, summary: e2e.summary } : undefined,
+    e2e: e2e
+      ? {
+          pass: e2e.pass,
+          summary: e2e.summary,
+          evidence: e2e.evidence
+            ? { run: e2e.evidence.run, dir: e2e.evidence.dir, images: Object.keys(e2e.evidence.urls).length }
+            : undefined,
+        }
+      : undefined,
     security: security ? { pass: security.pass, summary: security.summary } : undefined,
   });
 
@@ -373,7 +447,7 @@ export async function runVerify(
         attempt: opts.attempt,
         floor: cfg.acceptance?.severity_floor ?? "medium",
         mayDetailSecurity: mayFileSecurityFindings(visibility, cfg),
-        e2e: e2e ? { pass: e2e.pass, summary: e2e.summary, failures: e2e.report?.failures } : null,
+        e2e: e2e ? { pass: e2e.pass, summary: e2e.summary, failures: e2e.report?.failures, evidence: e2e.evidence } : null,
         security: security ? { pass: security.pass, summary: security.summary, note: security.note, kind: security.kind } : null,
       });
       // only OUR comment is updated — a same-marker comment by someone else

@@ -65,14 +65,18 @@
     "max_lanes": 3
   },
   "acceptance": {
-    "_readme": "PRD-delivery acceptance (docs/acceptance.md), all opt-in. e2e: the verify-stage gate \u2014 run the repo's authored browser suite (state/repos/<slug>/e2e/) in the lap's product-up window and block the merge on a real test failure (an infra skip retries next lap); prd_check: when the backlog drains, walk the stored PRD (prd.md, written at backlog slice time) against the live product with agent-browser and file [prd-gap] issues; security: scan merged main with penthera after every merge and file [security] findings at or above severity_floor. security_public (default true) files and shows those findings on PUBLIC repos too \u2014 a repo with a sensitive tracker opts out with false (the scan still runs and receipts). e2e and prd_check need a browser toolchain: host/compose repos install it with `foreman host-tools`, machine repos on the shared dev base (`foreman base bake`) already carry it; a per-repo snapshot gets it via a re-`foreman bake <slug>`.",
-    "e2e": false,
+    "_readme": "PRD-delivery acceptance (docs/acceptance.md). e2e is ON by default: the verify-stage gate runs the repo's authored browser suite (state/repos/<slug>/e2e/) in the lap's product-up window and blocks the merge on a real test failure (an infra skip retries next lap); it skips safely until a suite exists, and the first PRD walk authors one. prd_check (opt-in): when the backlog drains, walk the stored PRD (prd.md, written at backlog slice time) against the live product with agent-browser and file [prd-gap] issues. security (opt-in): scan merged main with penthera after every merge and file [security] findings at or above severity_floor. security_public (default true) files and shows those findings on PUBLIC repos too \u2014 a repo with a sensitive tracker opts out with false (the scan still runs and receipts). e2e and prd_check need a browser toolchain: host/compose repos install it with `foreman host-tools`, machine repos on the shared dev base (`foreman base bake`) already carry it; a per-repo snapshot gets it via a re-`foreman bake <slug>`. screens (default true) adds a success tour to every GREEN suite run: agent-browser screenshots the runtime scenario's GET probes, the readiness path, `/`, and any routes in state/repos/<slug>/screens.json (max screens_max, 8 default; screens_mobile adds a 390x844 shot; screens_full_page default true), stored under state/repos/<slug>/evidence/ and rendered inline in the PR evidence comment when EVIDENCE_S3_* (or S3_*) is configured.",
+    "e2e": true,
     "prd_check": false,
     "security": false,
     "security_public": true,
     "severity_floor": "medium",
     "e2e_minutes": 10,
-    "prd_minutes": 25
+    "prd_minutes": 25,
+    "screens": true,
+    "screens_max": 8,
+    "screens_mobile": false,
+    "screens_full_page": true
   },
   "env": {
     "mode": "host",

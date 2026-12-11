@@ -27,21 +27,32 @@ const DEFAULTS = {
   // serial, normal priority, own platform only: parallel mode and spill-over
   // are opt-in per repo (docs/parallel-mode.md)
   scheduling: { priority: "normal" as const, spill_over: false, parallel: false, max_lanes: 3 },
-  // PRD-delivery acceptance (docs/acceptance.md): every capability opt-in,
-  // default off — an autonomous factory must not start spending acceptance
-  // tokens or filing issues because a config was half-written. The caps are
-  // shared defaults so a repo enabling e2e/prd_check without tuning them is
-  // still bounded. security_public defaults TRUE (operator call, 2026-11-16):
-  // penthera findings are visible on public repos too; a repo that treats
-  // its tracker as sensitive opts OUT with an explicit false.
+  // PRD-delivery acceptance (docs/acceptance.md): the e2e gate is ON by
+  // default — it skips safely until a suite exists (the first PRD walk
+  // authors one), so a fresh repo pays nothing, and a repo that HAS a suite
+  // gets it enforced without an opt-in. prd_check (an agent walk that spends
+  // tokens) and security (files issues) stay opt-in; an autonomous factory
+  // must not start spending acceptance tokens or filing findings because a
+  // config was half-written. The caps are shared defaults so a repo relying
+  // on e2e (or enabling prd_check) without tuning them is still bounded. security_public
+  // defaults TRUE (operator call, 2026-11-16): penthera findings are visible
+  // on public repos too; a repo that treats its tracker as sensitive opts OUT
+  // with an explicit false.
   acceptance: {
-    e2e: false,
+    e2e: true,
     prd_check: false,
     security: false,
     security_public: true,
     severity_floor: "medium" as const,
     e2e_minutes: 10,
     prd_minutes: 25,
+    // success-tour screenshots (evidence only, never a gate): on by default
+    // because a green lap with no picture proves less to a reviewer than one
+    // with the product's key routes visible
+    screens: true,
+    screens_max: 8,
+    screens_mobile: false,
+    screens_full_page: true,
   },
   skip_labels: [] as string[],
   env: {
@@ -336,7 +347,7 @@ function validateScheduling(cfg: RepoConfig) {
  *  here instead of turning a hung run into a stuck tick. */
 function validateAcceptance(cfg: RepoConfig) {
   const a = cfg.acceptance!;
-  for (const k of ["e2e", "prd_check", "security", "security_public"] as const) {
+  for (const k of ["e2e", "prd_check", "security", "security_public", "screens", "screens_mobile", "screens_full_page"] as const) {
     if (a[k] !== undefined && typeof a[k] !== "boolean")
       throw new Error(`config acceptance.${k} must be true or false (got ${JSON.stringify(a[k])})`);
   }
@@ -346,4 +357,6 @@ function validateAcceptance(cfg: RepoConfig) {
     if (a[k] !== undefined && (!Number.isInteger(a[k]) || a[k]! < 1))
       throw new Error(`config acceptance.${k} must be a whole number of minutes, at least 1 (got ${JSON.stringify(a[k])})`);
   }
+  if (a.screens_max !== undefined && (!Number.isInteger(a.screens_max) || a.screens_max < 1 || a.screens_max > 20))
+    throw new Error(`config acceptance.screens_max must be a whole number from 1 to 20 (got ${JSON.stringify(a.screens_max)})`);
 }

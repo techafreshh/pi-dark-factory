@@ -1,4 +1,80 @@
 import type { RepoConfig } from "./types";
+import type { EvidenceBundle } from "./evidence";
+
+const esc = (s: string) =>
+  String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const statusMark = (s: string) =>
+  s === "passed" ? "✅" : s === "skipped" ? "⏭️" : s === "flaky" ? "⚠️" : "❌";
+
+const dur = (ms?: number) => (typeof ms === "number" ? `${(ms / 1000).toFixed(1)}s` : "—");
+
+/** The visual evidence block: failing-test screenshots inline, the success
+ *  tour in a collapsible grid, and a per-test table. Published images are
+ *  short-lived signed URLs; when no bucket is configured the block names the
+ *  on-host directory instead of pretending the images are available. */
+function renderEvidence(e: EvidenceBundle): string[] {
+  const lines: string[] = [];
+  const suite = e.manifest.suite;
+  const tour = e.manifest.tour ?? [];
+  const artifacts = e.manifest.artifacts ?? [];
+  const hasImages = tour.length > 0 || artifacts.some((a) => a.kind === "screenshot");
+  if (!hasImages && !suite) return lines;
+
+  lines.push("", `### Visual evidence`, "");
+  if (e.publishNote) {
+    lines.push(`_${esc(e.publishNote)}. Local copies: \`${esc(e.dir)}\`._`, "");
+  }
+
+  // failing tests first, each with the screenshot the runner attached
+  const failing = (suite?.tests ?? []).filter((t) => t.status !== "passed" && t.status !== "skipped");
+  for (const t of failing.slice(0, 5)) {
+    const shot = artifacts.find((a) => a.kind === "screenshot" && a.testId === t.testId && a.storedPath);
+    const url = shot?.storedPath ? e.urls[shot.storedPath] : undefined;
+    lines.push(`<details><summary>❌ <code>${esc(t.file)} :: ${esc(t.testId)}</code> (${esc(t.status)})</summary>`, "");
+    if (url) lines.push(`<img src="${esc(url)}" width="720" alt="${esc(t.testId)}">`, "");
+    if (t.error) lines.push("```", t.error.slice(0, 800), "```", "");
+    lines.push("</details>", "");
+  }
+
+  if (tour.length > 0) {
+    const shown = tour.filter((t) => e.urls[t.path]);
+    lines.push(`<details><summary>🖼️ UI tour — ${tour.length} screenshot${tour.length === 1 ? "" : "s"}</summary>`, "");
+    if (shown.length === 0) {
+      lines.push(`_No published tour images; the captures are under \`${esc(e.dir)}/tour\`._`, "");
+    } else {
+      lines.push("<table><tr>");
+      shown.forEach((t, i) => {
+        if (i > 0 && i % 2 === 0) lines.push("</tr><tr>");
+        lines.push(
+          `<td align="center"><img src="${esc(e.urls[t.path])}" width="360" alt="${esc(t.name)}"><br><sub>${esc(t.route)} · ${esc(t.viewport)}</sub></td>`
+        );
+      });
+      lines.push("</tr></table>", "");
+    }
+    lines.push("</details>", "");
+  }
+
+  if (suite) {
+    if (suite.flaky > 0) lines.push(`⚠️ **${suite.flaky} flaky** — the suite needed retries; fix the flake (retries are not a gate).`, "");
+    if (suite.tests.length > 0) {
+      const ordered = [...suite.tests].sort((a, b) => {
+        const rank = (s: string) => (s === "passed" ? 2 : s === "skipped" ? 3 : 1);
+        return rank(a.status) - rank(b.status) || a.testId.localeCompare(b.testId);
+      });
+      lines.push(`<details><summary>Per-test results — ${suite.tests.length} test${suite.tests.length === 1 ? "" : "s"}</summary>`, "");
+      lines.push("| test | status | duration |", "|---|---|---|");
+      const cell = (s: string) => esc(s).replace(/\|/g, "\\|");
+      for (const t of ordered.slice(0, 40)) {
+        lines.push(`| \`${cell(t.file)} :: ${cell(t.testId)}\` | ${statusMark(t.status)} ${cell(t.status)} | ${dur(t.durationMs)} |`);
+      }
+      if (ordered.length > 40) lines.push(`| … and ${ordered.length - 40} more | | |`);
+      lines.push("", "</details>", "");
+    }
+  }
+  lines.push(`<sub>Evidence run \`${esc(e.run)}\` · stored at \`${esc(e.dir)}\`</sub>`, "");
+  return lines;
+}
 
 export function noActionComment(reason: string): string {
   return [
@@ -136,7 +212,13 @@ export function evidenceComment(o: {
   floor: string;
   /** security_public !== false, or a private/internal repo */
   mayDetailSecurity: boolean;
-  e2e?: { pass: boolean; summary: string; failures?: { file: string; testId: string; status: string }[] } | null;
+  e2e?: {
+    pass: boolean;
+    summary: string;
+    failures?: { file: string; testId: string; status: string }[];
+    /** stored + published screenshots for this attempt */
+    evidence?: EvidenceBundle;
+  } | null;
   security?: { pass: boolean; summary: string; note?: string; kind?: "findings" | "error" } | null;
 }): string {
   const lines: string[] = [`## Acceptance evidence — verify${o.attempt ? ` (attempt ${o.attempt})` : ""}`, ""];
@@ -167,6 +249,7 @@ export function evidenceComment(o: {
   } else {
     lines.push(`🔒 **penthera** (branch): ⚠️ ${s.summary} — details withheld (this repo sets \`security_public: false\`)`);
   }
+  if (o.e2e?.evidence) lines.push(...renderEvidence(o.e2e.evidence));
   lines.push("", "_Report-only evidence posted at verify time by pi-dark-factory. The post-merge audit on merged main files issue(s); nothing here gates the merge._");
   return lines.join("\n");
 }

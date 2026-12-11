@@ -256,14 +256,16 @@ export interface RepoConfig {
     parallel?: boolean;
     max_lanes?: number;
   };
-  /** PRD-delivery acceptance (docs/acceptance.md). All opt-in, default off:
-   *  e2e is the verify-stage gate: the authored browser suite runs in the
-   *  lap's product-up window and blocks the merge on real test failures;
-   *  prd_check walks the whole stored PRD against the live product when the
-   *  backlog drains (gaps become issues the laps fix); security scans merged
-   *  main with penthera per merge. e2e and prd_check need a browser
-   *  toolchain — host/compose repos via `foreman host-tools`, machine repos
-   *  via a re-`bake` (the toolchain rides into the snapshot). */
+  /** PRD-delivery acceptance (docs/acceptance.md). The e2e gate is ON by
+   *  default: the authored browser suite runs in the lap's product-up window
+   *  and blocks the merge on real test failures; it skips safely while no
+   *  suite exists yet (the first PRD walk authors one). prd_check walks the
+   *  whole stored PRD against the live product when the backlog drains (gaps
+   *  become issues the laps fix) and security scans merged main with penthera
+   *  per merge — both opt-in, because they spend tokens or file issues.
+   *  e2e and prd_check need a browser toolchain — host/compose repos via
+   *  `foreman host-tools`, machine repos via a re-`bake` (the toolchain rides
+   *  into the snapshot). */
   acceptance?: {
     /** verify-stage e2e gate (blocks the merge on real test failures) */
     e2e?: boolean;
@@ -281,6 +283,16 @@ export interface RepoConfig {
     severity_floor?: SecuritySeverity;
     /** wall-clock cap of one e2e suite run (default 10) */
     e2e_minutes?: number;
+    /** success tour: after a GREEN suite, screenshot the product's key routes
+     *  with agent-browser and attach them to the PR evidence comment. Default
+     *  true; a host/box without agent-browser skips with a receipt. */
+    screens?: boolean;
+    /** max routes captured per tour (default 8, 1..20) */
+    screens_max?: number;
+    /** also capture a 390x844 mobile viewport per route (default false) */
+    screens_mobile?: boolean;
+    /** full-page captures (default true); false = viewport only */
+    screens_full_page?: boolean;
     /** wall-clock cap of the drain-time acceptance walk (default 25) */
     prd_minutes?: number;
   };
