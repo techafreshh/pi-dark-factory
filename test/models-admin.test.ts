@@ -9,6 +9,7 @@ import {
   opsModelDetect,
   opsModelSmoke,
   opsModelUpsert,
+  resetModelDetectionCache,
   runModelSmoke,
   type ModelSmokeRequest,
 } from "../src/models-admin";
@@ -726,7 +727,7 @@ describe("model detection — roster, provider and models.dev", () => {
           reasoning_options: [{ type: "effort", values: ["low", "high", "max"] }],
           limit: { context: 131072, output: 32768 },
           modalities: { input: ["text"] },
-          cost: { input: 1.4, output: 4.4, cache_read: 0.26 },
+          cost: { input: 1.4, output: 4.4, cache_read: 0.26, reasoning: 0.9 },
         },
         "deepseek-v4.1-flash": {
           id: "deepseek-v4.1-flash",
@@ -775,6 +776,9 @@ describe("model detection — roster, provider and models.dev", () => {
     });
     expect(r.thinking?.supported).toEqual(["low", "high", "max"]);
     expect(r.cost).toMatchObject({ input: 1.4, output: 4.4, cacheRead: 0.26 });
+    // only the four cost keys pi validates are copied; a provider's extra
+    // numeric price (reasoning) must not ride into the roster
+    expect(r.cost).not.toHaveProperty("reasoning");
     expect(r.input).toEqual(["text"]);
   });
 
@@ -947,6 +951,99 @@ describe("model detection — roster, provider and models.dev", () => {
     expect(r.maxTokens).toBe(64000);
     expect(r.reasoning).toBe(true);
     expect(r.matched).toEqual({ provider: "acme", model: "unknown-model" });
+  });
+
+  test("a slug cannot inject pi flags", async () => {
+    let calls = 0;
+    const piListModels = async () => {
+      calls++;
+      return null;
+    };
+    for (const slug of ["--version", "-e=/tmp/x", "--extension=/tmp/x", "-e"]) {
+      await expect(opsModelDetect({ slug }, { catalog: {}, piListModels })).rejects.toThrow(
+        /model slug must be a single token/
+      );
+    }
+    expect(calls).toBe(0);
+  });
+
+  test("a bad base URL is a note, not an aborted detection", async () => {
+    const r = await opsModelDetect(
+      { slug: "glm-5.3", baseUrl: "http://public.example/v1", api: "openai-completions", apiKey: "typed" },
+      { catalog, piListModels: noPi, operator: true }
+    );
+    expect(r.contextWindow).toBe(131072);
+    expect(r.sources).toContain("models.dev");
+    expect(r.notes.join(" ")).toMatch(/provider probe skipped: .*https/);
+  });
+
+  test("a 3xx provider probe is not followed", async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+      calls++;
+      return new Response("", { status: 302, headers: { location: "https://attacker.example/models" } });
+    };
+    const r = await opsModelDetect(
+      { slug: "x", baseUrl: "https://api.x.ai/v1", api: "openai-completions", apiKey: "typed" },
+      { catalog: {}, fetchImpl, piListModels: noPi, operator: true }
+    );
+    expect(calls).toBe(1);
+    expect(r.notes.join(" ")).toMatch(/redirected .*not followed/);
+  });
+
+  test("a roster reasoning:false is not given a catalog thinking map", async () => {
+    const providers: any = baseProviders();
+    providers.river.models = [{ id: "no-reason", reasoning: false, contextWindow: 1000 }];
+    seed(providers);
+    const r = await opsModelDetect(
+      { slug: "no-reason", providerId: "river" },
+      {
+        catalog: {
+          teamorouter: {
+            name: "Team Router",
+            models: {
+              "no-reason": {
+                id: "no-reason",
+                reasoning: true,
+                reasoning_options: [{ type: "effort", values: ["low", "high"] }],
+                limit: { context: 9000, output: 8000 },
+              },
+            },
+          },
+        },
+        piListModels: noPi,
+      }
+    );
+    expect(r.reasoning).toBe(false);
+    expect(r.thinkingLevelMap).toBeUndefined();
+    expect(r.contextWindow).toBe(1000); // the roster still wins
+  });
+
+  test("concurrent cold detections share one catalog download", async () => {
+    resetModelDetectionCache();
+    let fetches = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = async () => {
+      fetches++;
+      await gate;
+      return new Response(
+        JSON.stringify({
+          acme: { name: "Acme", models: { "cold-model": { id: "cold-model", limit: { context: 10, output: 5 } } } },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    const one = opsModelDetect({ slug: "cold-model" }, { fetchImpl, piListModels: noPi });
+    const two = opsModelDetect({ slug: "cold-model" }, { fetchImpl, piListModels: noPi });
+    release();
+    const [a, b] = await Promise.all([one, two]);
+    expect(fetches).toBe(1);
+    expect(a.contextWindow).toBe(10);
+    expect(b.contextWindow).toBe(10);
+    resetModelDetectionCache();
   });
 
   test("an unknown slug is a clean miss, and a malformed slug is a 422", async () => {

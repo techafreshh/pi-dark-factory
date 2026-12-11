@@ -1093,8 +1093,10 @@ export interface ModelDetectOpts {
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
   /** injected `pi --list-models` output (tests); null = no pi fallback */
   piListModels?: (slug: string) => Promise<string | null>;
-  /** false = scoped dashboard key: a probe with a caller-supplied key must
-   *  respect PDF_MODEL_HOSTS exactly like a dashboard-created provider */
+  /** true = operator key, unrestricted; omitted/false = scoped dashboard
+   *  key, so a probe with a caller-supplied key must respect PDF_MODEL_HOSTS
+   *  exactly like a dashboard-created provider. Defaults to the restricted
+   *  path so a caller that forgets the flag cannot gain the privileged one. */
   operator?: boolean;
   now?: () => number;
 }
@@ -1104,12 +1106,16 @@ const CATALOG_TTL_MS = 6 * 3_600_000;
 const CATALOG_RETRY_MS = 5 * 60_000;
 let catalogCache: { at: number; data: any } | null = null;
 let catalogError: { at: number; message: string } | null = null;
+/** a cold daemon can receive several detections at once; they all wait on
+ *  the same download instead of each pulling the ~7 MB catalog */
+let catalogInflight: Promise<{ data: any | null; error?: string }> | null = null;
 
 /** tests run in one process: a cached catalog (or failure) must not leak
  *  between suites that inject different fixtures */
 export function resetModelDetectionCache() {
   catalogCache = null;
   catalogError = null;
+  catalogInflight = null;
 }
 
 const tokenCount = (v: unknown): number | undefined =>
@@ -1162,15 +1168,22 @@ function catalogThinking(m: any): Record<string, string | null> | undefined {
   return map;
 }
 
-/** models.dev uses snake_case cost keys; pi's model entries use camelCase. */
+/** models.dev uses snake_case cost keys; pi's model entries use camelCase.
+ *  Only the four keys validateModel knows are copied — a numeric extra such
+ *  as `reasoning` must not ride into the roster. */
 function catalogCost(c: any): Record<string, number> | undefined {
   if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
-  const names: Record<string, string> = { cache_read: "cacheRead", cache_write: "cacheWrite" };
   const out: Record<string, number> = {};
-  for (const [k, v] of Object.entries(c)) {
-    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) continue;
-    out[names[k] ?? k] = v;
-  }
+  const pick = (from: string, to: string) => {
+    const v = c[from];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[to] = v;
+  };
+  pick("input", "input");
+  pick("output", "output");
+  pick("cacheRead", "cacheRead");
+  pick("cache_read", "cacheRead");
+  pick("cacheWrite", "cacheWrite");
+  pick("cache_write", "cacheWrite");
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -1209,10 +1222,14 @@ function applyCatalogModel(result: ModelDetectResult, m: any) {
     result.input = input.filter((v): v is string => typeof v === "string");
   const cost = catalogCost(m?.cost);
   if (cost) result.cost ??= cost;
-  const map = catalogThinking(m);
-  if (map) {
-    result.thinkingLevelMap ??= map;
-    result.reasoning ??= true;
+  // a roster entry that explicitly says reasoning:false is authoritative:
+  // never attach a catalog level map to a model the roster says cannot think
+  if (result.reasoning !== false) {
+    const map = catalogThinking(m);
+    if (map) {
+      result.thinkingLevelMap ??= map;
+      result.reasoning ??= true;
+    }
   }
 }
 
@@ -1295,34 +1312,42 @@ function catalogLookup(data: any, slug: string, hints: { providerId?: string; ba
 
 /** One catalog fetch per process (6h) and a short negative cache: the paste
  *  detector must not hammer models.dev, and an offline factory must still get
- *  the roster/provider sources without waiting 10s per keystroke. */
+ *  the roster/provider sources without waiting 10s per keystroke. A cold
+ *  process with several concurrent detections shares one in-flight download. */
 async function loadCatalog(opts: ModelDetectOpts): Promise<{ data: any | null; error?: string }> {
   if (opts.catalog !== undefined) return { data: opts.catalog };
   const now = opts.now?.() ?? Date.now();
   if (catalogCache && now - catalogCache.at < CATALOG_TTL_MS) return { data: catalogCache.data };
   if (catalogError && now - catalogError.at < CATALOG_RETRY_MS) return { data: null, error: catalogError.message };
+  if (catalogInflight) return catalogInflight;
   const url = process.env.PDF_MODELS_CATALOG_URL || MODELS_DEV_URL;
   const fetchImpl = opts.fetchImpl ?? fetch;
-  try {
-    const res = await fetchImpl(url, {
-      headers: { accept: "application/json" },
-      // a hard cap on the network wait; the catalog is ~7 MB
-      signal: AbortSignal.timeout(10_000),
-      redirect: "follow",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const text = await res.text();
-    if (text.length > 40_000_000) throw new Error("catalog larger than 40 MB");
-    const data = JSON.parse(text);
-    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("catalog is not an object");
-    catalogCache = { at: now, data };
-    catalogError = null;
-    return { data };
-  } catch (e: any) {
-    const message = `models.dev catalog unavailable (${String(e?.message ?? e).slice(0, 160)})`;
-    catalogError = { at: now, message };
-    return { data: null, error: message };
-  }
+  const download = (async (): Promise<{ data: any | null; error?: string }> => {
+    try {
+      const res = await fetchImpl(url, {
+        headers: { accept: "application/json" },
+        // a hard cap on the network wait; the catalog is ~7 MB
+        signal: AbortSignal.timeout(10_000),
+        redirect: "follow",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      if (text.length > 40_000_000) throw new Error("catalog larger than 40 MB");
+      const data = JSON.parse(text);
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("catalog is not an object");
+      catalogCache = { at: now, data };
+      catalogError = null;
+      return { data };
+    } catch (e: any) {
+      const message = `models.dev catalog unavailable (${String(e?.message ?? e).slice(0, 160)})`;
+      catalogError = { at: now, message };
+      return { data: null, error: message };
+    }
+  })();
+  catalogInflight = download.finally(() => {
+    catalogInflight = null;
+  });
+  return catalogInflight;
 }
 
 function probeKeyFor(
@@ -1477,9 +1502,14 @@ async function piProbe(
 export async function opsModelDetect(input: ModelDetectInput, opts: ModelDetectOpts = {}): Promise<ModelDetectResult> {
   const slug = typeof input?.slug === "string" ? input.slug.trim() : "";
   if (!slug) throw new ModelAdminError("model slug is required", 422);
-  if (slug.length > 200 || /\s/.test(slug))
+  // The slug reaches `pi --list-models <slug>` as an argv element. A leading
+  // "-" would be parsed as a pi flag (--version, --extension=<path>, ...),
+  // which is host code execution on the daemon's environment — exactly what
+  // the scoped dashboard key must never reach. Keep the charset conservative;
+  // no whitespace, no colon (pi's provider/model:thinking reserves it).
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/@+-]{0,199}$/.test(slug))
     throw new ModelAdminError(
-      `model slug must be a single token without whitespace (got ${JSON.stringify(slug.slice(0, 80))})`,
+      `model slug must be a single token starting with a letter or digit and containing only A-Z a-z 0-9 . _ / @ + - (got ${JSON.stringify(slug.slice(0, 80))})`,
       422
     );
 
@@ -1526,12 +1556,13 @@ export async function opsModelDetect(input: ModelDetectInput, opts: ModelDetectO
   // 2. the provider's own /models endpoint — its limits win over the catalog.
   //    A scoped dashboard key may send a literal key only to a host the
   //    dashboard could create a provider on (PDF_MODEL_HOSTS when set) or to
-  //    the existing provider's own host; the operator key is unrestricted.
-  const sameHostAsExisting = !!existing && normBase(String(existing.baseUrl ?? "")) === normBase(baseUrl ?? "");
+  //    the existing provider's own base URL; the operator key is unrestricted.
+  //    `operator` defaults to restricted: only the operator route opts in.
+  const sameBaseAsExisting = !!existing && normBase(String(existing.baseUrl ?? "")) === normBase(baseUrl ?? "");
   let probeBlocked = false;
-  if (baseUrl && api && opts.operator === false) {
+  if (baseUrl && api && opts.operator !== true) {
     const typed = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
-    if (typed && !typed.startsWith("$") && !typed.startsWith("!") && !sameHostAsExisting) {
+    if (typed && !typed.startsWith("$") && !typed.startsWith("!") && !sameBaseAsExisting) {
       const allow = allowedModelHosts();
       let host = "";
       try {
@@ -1548,13 +1579,23 @@ export async function opsModelDetect(input: ModelDetectInput, opts: ModelDetectO
   if (baseUrl && api && !probeBlocked) {
     const probe = probeKeyFor(input, existing, baseUrl);
     if (probe.key) {
-      validateBaseUrl(baseUrl);
-      const r = await probeProvider({ baseUrl, api, key: probe.key, slug }, opts);
-      if (r.entry) {
-        applyProviderEntry(result, r.entry);
-        result.sources.push("provider");
-        result.matched ??= { provider: providerId ?? "provider", model: slug };
-      } else if (r.note) result.notes.push(r.note);
+      // a half-typed or public-http base URL must not abort the whole
+      // detection: the roster and models.dev results do not need it
+      let validBase = true;
+      try {
+        validateBaseUrl(baseUrl);
+      } catch (e: any) {
+        validBase = false;
+        result.notes.push(`provider probe skipped: ${String(e?.message ?? e).slice(0, 200)}`);
+      }
+      if (validBase) {
+        const r = await probeProvider({ baseUrl, api, key: probe.key, slug }, opts);
+        if (r.entry) {
+          applyProviderEntry(result, r.entry);
+          result.sources.push("provider");
+          result.matched ??= { provider: providerId ?? "provider", model: slug };
+        } else if (r.note) result.notes.push(r.note);
+      }
     } else if (probe.note) result.notes.push(probe.note);
   } else if (baseUrl && !api) {
     result.notes.push("no API dialect in the form — provider probe skipped");

@@ -47,6 +47,10 @@ interface DraftModel {
   /** pi's raw thinkingLevelMap; undefined = no map (provider default). A
    *  level mapped to null is explicitly unsupported. */
   thinkingLevelMap?: Record<string, string | null>;
+  /** provider-specific values a roster map used for a level (for example
+   *  high → "xhigh"); toggling a level off and on restores this instead of
+   *  normalizing it away */
+  thinkingCustom?: Record<string, string>;
   /** fields the form doesn't edit (cost, input, display name, future knobs) —
    *  kept so an edit never silently drops them */
   extra: Record<string, unknown>;
@@ -78,12 +82,22 @@ const valueForLevel = (level: ThinkingLevel) => (level === "off" ? "none" : leve
 
 function toggleThinking(
   map: Record<string, string | null> | undefined,
-  level: ThinkingLevel
-): Record<string, string | null> {
+  level: ThinkingLevel,
+  custom: Record<string, string> = {}
+): { map: Record<string, string | null>; custom: Record<string, string> } {
   const next = { ...(map ?? emptyThinkingMap()) };
+  const nextCustom = { ...custom };
   const active = next[level] !== null && next[level] !== undefined;
-  next[level] = active ? null : valueForLevel(level);
-  return next;
+  if (active) {
+    const value = next[level]!;
+    // remember a provider-specific value so turning the level back on does
+    // not silently replace it with the level's own name
+    if (value !== valueForLevel(level)) nextCustom[level] = value;
+    next[level] = null;
+  } else {
+    next[level] = nextCustom[level] ?? valueForLevel(level);
+  }
+  return { map: next, custom: nextCustom };
 }
 
 const apiLabel = (api: string) => API_DIALECTS.find((d) => d.value === api)?.label ?? api;
@@ -94,6 +108,7 @@ const emptyModel = (): DraftModel => ({
   maxTokens: "",
   reasoning: false,
   thinkingLevelMap: undefined,
+  thinkingCustom: {},
   extra: {},
   detection: { phase: "idle" },
 });
@@ -124,12 +139,18 @@ function draftFor(p: ModelProvider): Draft {
       const extra: Record<string, unknown> = { ...m };
       // the raw map is edited directly now; `thinking` is only the read view
       for (const k of ["id", "contextWindow", "maxTokens", "reasoning", "thinking", "thinkingLevelMap"]) delete extra[k];
+      const thinkingCustom: Record<string, string> = {};
+      for (const level of THINKING_LEVELS) {
+        const value = m.thinkingLevelMap?.[level];
+        if (typeof value === "string" && value !== valueForLevel(level)) thinkingCustom[level] = value;
+      }
       return {
         id: m.id,
         contextWindow: m.contextWindow !== undefined ? String(m.contextWindow) : "",
         maxTokens: m.maxTokens !== undefined ? String(m.maxTokens) : "",
         reasoning: m.reasoning,
         thinkingLevelMap: m.thinkingLevelMap ? { ...m.thinkingLevelMap } : undefined,
+        thinkingCustom,
         extra,
         detection: { phase: "idle" },
       };
@@ -142,8 +163,10 @@ function applyDetection(row: DraftModel, d: ModelDetectResult, force: boolean): 
   if (d.contextWindow !== undefined && (force || !row.contextWindow.trim())) next.contextWindow = String(d.contextWindow);
   if (d.maxTokens !== undefined && (force || !row.maxTokens.trim())) next.maxTokens = String(d.maxTokens);
   if (d.reasoning !== undefined && (force || !row.reasoning)) next.reasoning = d.reasoning;
-  if (d.thinkingLevelMap && (force || !hasThinking(row.thinkingLevelMap)))
+  if (d.thinkingLevelMap && (force || !hasThinking(row.thinkingLevelMap))) {
     next.thinkingLevelMap = { ...d.thinkingLevelMap };
+    next.thinkingCustom = {};
+  }
   // modalities/cost/display name live in `extra`: fill only what the row does
   // not already carry, so a hand-tuned value is never silently replaced
   const extra = { ...row.extra };
@@ -181,10 +204,12 @@ async function post<T>(url: string, body: unknown): Promise<T> {
  *  from models.dev; anything it gets wrong is one click away from fixed. */
 function ThinkingEditor({
   map,
+  custom,
   onChange,
 }: {
   map?: Record<string, string | null>;
-  onChange: (next?: Record<string, string | null>) => void;
+  custom?: Record<string, string>;
+  onChange: (next?: Record<string, string | null>, custom?: Record<string, string>) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Thinking levels">
@@ -196,7 +221,10 @@ function ThinkingEditor({
             type="button"
             aria-pressed={active}
             title={active ? `${level} is supported — click to mark it unsupported` : `${level} is unsupported — click to support it`}
-            onClick={() => onChange(toggleThinking(map, level))}
+            onClick={() => {
+              const toggled = toggleThinking(map, level, custom);
+              onChange(toggled.map, toggled.custom);
+            }}
             className={cn(
               "rounded-sm border px-1.5 py-0.5 font-mono text-[10px] leading-none transition-colors",
               active
@@ -213,7 +241,7 @@ function ThinkingEditor({
         <button
           key={preset}
           type="button"
-          onClick={() => onChange({ ...THINKING_PRESETS[preset] })}
+          onClick={() => onChange({ ...THINKING_PRESETS[preset] }, {})}
           className="text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
         >
           {preset}
@@ -221,7 +249,7 @@ function ThinkingEditor({
       ))}
       <button
         type="button"
-        onClick={() => onChange(undefined)}
+        onClick={() => onChange(undefined, {})}
         className="text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
       >
         clear
@@ -530,7 +558,13 @@ export function ModelsPage() {
                       </label>
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <span className="text-[11px] text-muted-foreground">Thinking levels</span>
-                        <ThinkingEditor map={m.thinkingLevelMap} onChange={(next) => patchModel(i, { thinkingLevelMap: next })} />
+                        <ThinkingEditor
+                          map={m.thinkingLevelMap}
+                          custom={m.thinkingCustom}
+                          onChange={(next, nextCustom) =>
+                            patchModel(i, { thinkingLevelMap: next, thinkingCustom: nextCustom })
+                          }
+                        />
                       </div>
                       {m.detection.phase === "loading" && (
                         <span className="text-[11px] text-muted-foreground">detecting…</span>
