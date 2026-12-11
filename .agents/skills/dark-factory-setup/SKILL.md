@@ -430,6 +430,7 @@ heredoc with secrets passed straight in, never printed:
 | `GH_TOKEN` and `GITHUB_TOKEN` | both, same value, if the token route was chosen (machine stages read `GITHUB_TOKEN`) |
 | `INSTABOX_API_KEY` / `BOXD_API_KEY` / `DAYTONA_API_KEY` / `E2B_API_KEY` / `INSTAVM_API_KEY` / `TINYFISH_API_KEY` / `DOCKER_ID` + `DOCKER_PAT` | per Phase 0 |
 | `PDF_POOL_DOCKER_CLOUD` / `PDF_DOCKER_CLOUD_NETWORK` | optional: Docker Cloud pool cap (default 5) / inline `allow-all`\|`deny-all` policy (unset inherits the account policy) |
+| `EVIDENCE_S3_ENDPOINT` / `EVIDENCE_S3_BUCKET` / `EVIDENCE_S3_ACCESS_KEY_ID` / `EVIDENCE_S3_SECRET_ACCESS_KEY` (+ `EVIDENCE_S3_REGION=auto`) | optional: S3-compatible bucket for the PR screenshot evidence. Cloudflare R2 recommended (10 GB free, zero egress, presigned GET ≤7 days); MinIO/B2 work the same. Private bucket, no public access needed. Without it the evidence comment lists the on-host path instead of inline images. |
 
 **5b. `/etc/systemd/system/pi-factoryd.service`.** The daemon serves the API
 and schedules the ticks: every 15 minutes it starts one `foreman tick --repo`

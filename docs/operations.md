@@ -110,6 +110,8 @@ bun src/foreman.ts host-tools                   # install/verify the host browse
   repos/<slug>/holdout.json  # adversarial acceptance, second port
   repos/<slug>/revives.json  # auto-revive bookkeeping (daily count, failure signatures, inputs epoch)
   repos/<slug>/paused        # present = ticks skip the repo; "<iso> <reason>" for a billing hold
+  repos/<slug>/screens.json  # success-tour routes for the PR evidence (docs/acceptance.md)
+  repos/<slug>/evidence/     # suite screenshots + tour captures, pruned (10 runs / 30 days)
   repos/<slug>/secrets.env   # per-repo PRODUCT secrets (600; names in config.json).
                              #   git-ignored, excluded from backups/snapshots — re-add after a restore
   repos/<slug>/source/       # main checkout (fetch + hard reset each tick; agent never works here)
@@ -137,6 +139,21 @@ A shared dev base (`foreman base bake`) is recorded under
 `"snapshot": "shared-base"` and each platform resolves its own physical snapshot. The
 contents (node/python/go/pi, e2e Chromium, penthera) are summarized in the entry and shown
 by `foreman base list` / `dark-factory doctor`.
+
+### PR screenshot evidence
+
+Every e2e run stores its screenshots under `state/repos/<slug>/evidence/<run>/`
+(`artifacts/` from failed tests, `tour/` from the success tour). With an
+S3-compatible bucket configured (`EVIDENCE_S3_*`; Cloudflare R2 recommended —
+10 GB free, zero egress), the factory uploads the PNGs and embeds presigned GET
+URLs in the PR evidence comment. GitHub's API cannot attach image files, so a
+signed URL is the supported inline path; the bucket stays private and the links
+expire after `EVIDENCE_URL_TTL_SECONDS` (default and maximum 604800). MinIO and
+Backblaze B2 use the same API; `PDF_EVIDENCE_USE_S3_FALLBACK=1` reuses the
+backup `S3_*` bucket. Without a bucket the comment names the on-host directory.
+Retention: `PDF_EVIDENCE_KEEP` (10 runs) and `PDF_EVIDENCE_DAYS` (30); add a
+bucket lifecycle rule on the `evidence/` prefix so uploads expire too.
+See [acceptance.md](acceptance.md) for the tour and its route list.
 
 ### Per-repo product secrets
 

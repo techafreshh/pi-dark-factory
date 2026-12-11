@@ -1,18 +1,19 @@
 # PRD-delivery acceptance — the verify-stage e2e gate, the drain-time walk, and the security audit
 
-Status: implemented 2026-11-13, opt-in per repo. The per-issue contract (the
+Status: implemented 2026-11-13; PR screenshot evidence added 2026-12-11; the e2e gate is ON by default (prd_check and security remain opt-in). The per-issue contract (the
 scenario gates) already proves each lap did its own job; this layer proves the
 **product as a whole delivered the PRD**, and that the code does not carry
 known security problems. Every finding loops back through the normal lap
 machinery — the factory files the issue, a lap builds the fix, the gates re-run.
 
 Three capabilities, one config block (`docs/acceptance.md` config keys live in
-the repo config's `acceptance` block; the three capabilities default OFF, while
-the `security_public` sub-flag defaults ON):
+the repo config's `acceptance` block; e2e defaults ON and skips safely until a
+suite exists, while prd_check/security default OFF because they spend tokens
+or file issues; the `security_public` sub-flag defaults ON):
 
 ```jsonc
 "acceptance": {
-  "e2e": false,             // verify gate: run the authored browser suite on every lap
+  "e2e": true,              // verify gate: run the authored browser suite on every lap (on by default)
   "prd_check": false,       // drain-time: walk the whole PRD against the live product
   "security": false,        // per-merge: penthera scan of merged main
   "security_public": true,  // file/show findings on PUBLIC repos; false = sensitive tracker
@@ -42,6 +43,12 @@ the `security_public` sub-flag defaults ON):
   this gate — same rule as `runtime.json`/`holdout.json`.
 - `state/repos/<slug>/acceptance.json` — the verdicts: `{gen, last
   (PRD walk), last_security (penthera), runs (daily counters)}`.
+- `state/repos/<slug>/screens.json` — the success tour's curated routes
+  (`[{name, path, wait_for?, full_page?}]`); the acceptance agent may author
+  it during a walk.
+- `state/repos/<slug>/evidence/<run>/` — the visual evidence of one suite run:
+  `report.json`, `manifest.json`, `artifacts/**` (runner screenshots) and
+  `tour/**` (success-tour captures). Disposable, pruned by count and age.
 
 ## 1. The verify gate carries the e2e suite
 
@@ -67,9 +74,9 @@ a platform cannot carry one).
 
 **The PR sees the evidence.** After every verify, the factory posts one
 report-only comment on the PR: the e2e verdict (✅/❌ with the failing
-tests, ⏭️ infra-skip with its reason) and — when `acceptance.security` is
-on — a **branch penthera scan** (static, host-side, token-free, `ref` =
-the lap branch). The branch scan never gates and never files: inherited
+tests, ⏭️ infra-skip with its reason), the screenshots (§4), and — when
+`acceptance.security` is on — a **branch penthera scan** (static, host-side,
+token-free, `ref` = the lap branch). The branch scan never gates and never files: inherited
 findings are the post-merge scan on merged main's job, and the comment
 follows the same disclosure rule as issue filing — on a public repo it
 carries counts, never file/line/sink. A comment failure is a receipt;
@@ -156,7 +163,60 @@ at 2 automatic runs per UTC day so the loop cannot burn tokens forever;
 manual runs (`dark-factory acceptance SLUG`, `POST /repos/<slug>/acceptance/run`)
 bypass the cap.
 
-## 4. Provisioning the toolchain
+## 4. Visual evidence — screenshots in the PR
+
+The `e2e` runner already captures screenshots on failed attempts (its report
+lists `artifacts` with kind `screenshot` and a path under `.e2e/`). Verify
+now collects them, adds a success tour, stores the run outside the repo, and
+renders the images in the same PR evidence comment:
+
+- **Failure artifacts** — `runSuiteInLane` copies the reported screenshots
+  out of the host's `.e2e/` (or out of the box's framed artifact tar), capped
+  at 20 MB, screenshots only. A missing/oversized artifact is a receipt, never
+  a gate failure.
+- **Success tour** (`acceptance.screens`, default true) — after a GREEN
+  suite, agent-browser screenshots the product's key routes: the runtime
+  scenario's `127.0.0.1:$PORT/<path>` commands (best effort — probes are shell
+  commands), `readiness_path`, `/`, and any curated `screens.json` routes.
+  Knobs: `screens_max` (default 8), `screens_mobile` (390×844 second shot),
+  `screens_full_page` (default true). No agent-browser → skip with a receipt;
+  a route that fails to load skips one shot. The tour browses anonymously —
+  a route behind a login captures the login page; auth-gated flows belong in
+  the authored suite, which gets the repo's secrets.
+- **Storage and publishing** — each run lands in
+  `state/repos/<slug>/evidence/<run>/` and is pruned to the newest
+  `PDF_EVIDENCE_KEEP` runs (10) and `PDF_EVIDENCE_DAYS` (30). With an
+  S3-compatible bucket (`EVIDENCE_S3_ENDPOINT`, `EVIDENCE_S3_BUCKET`,
+  `EVIDENCE_S3_ACCESS_KEY_ID`, `EVIDENCE_S3_SECRET_ACCESS_KEY`,
+  `EVIDENCE_S3_REGION=auto`), each PNG is uploaded under
+  `evidence/<slug>/<run>/` and presigned for `EVIDENCE_URL_TTL_SECONDS`
+  (default 604800 = R2's 7-day maximum). Cloudflare R2 is the recommended
+  host (10 GB free, zero egress); MinIO and Backblaze B2 use the same API.
+  `PDF_EVIDENCE_USE_S3_FALLBACK=1` reuses the backup bucket. With no bucket
+  the comment names the on-host directory instead of pretending the images
+  are available. Local runs prune automatically; add a bucket lifecycle rule
+  expiring the `evidence/` prefix (30–60 days) so uploaded objects do not
+  accumulate forever.
+- **The comment** — the existing `## Acceptance evidence` comment gains a
+  `### Visual evidence` section: per-test table (failures first, with
+  durations and a flaky callout), the failing test's screenshot inline, and
+  the tour in a collapsible grid. It is still report-only and upserted, never
+  a gate.
+
+GitHub's API cannot attach image files to a comment (the body is markdown
+only); the images render inline because the comment embeds a URL — the
+presigned bucket URL is the supported path. Signed URLs are bearer tokens
+with a short expiry: screenshots are treated as non-secret product UI. They
+are captured exactly as the product renders them, so a build whose UI shows
+real credentials or customer data will publish that content — use synthetic
+test data for the suite and tour, and shorten `EVIDENCE_URL_TTL_SECONDS` if
+the product's UI is sensitive.
+
+The e2e gate is on by default since 2026-12-11. A repo onboarded earlier
+whose stored config has no explicit `acceptance.e2e` key starts enforcing its
+suite on the next tick; set `{"acceptance":{"e2e":false}}` to opt out.
+
+## 5. Provisioning the toolchain
 
 Browser e2e needs Chromium + node 22+ + the `e2e` package + agent-browser.
 One canonical script per lane (src/browserbake.ts) so every lane installs the
@@ -214,6 +274,9 @@ create never loses the batch.
 ## Cost model
 
 - The per-merge penthera scan is token-free (static tool).
+- The success tour and artifact collection are local browser/file work — no
+  model tokens. Uploads are a few hundred KB per run, pruned by count and age;
+  a private R2/B2 free tier holds months of laps.
 - Per-merge e2e runs mostly replay cached `agent.act` steps; the suite's
   model calls ride the repo's `pass_env` provider keys (OpenRouter etc.).
 - The drain walk is one agent stage per run (`acceptance.prd_minutes`, 25
@@ -223,15 +286,23 @@ create never loses the batch.
 
 ## Rollout checklist (per repo)
 
-1. Patch the config: `dark-factory config SLUG --json '{"acceptance":{"e2e":true,"prd_check":true,"security":true}}'`
+1. The e2e gate is already on by default (it skips until a suite exists).
+   Turn on the opt-in loops: `dark-factory config SLUG --json '{"acceptance":{"prd_check":true,"security":true}}'`
 2. Provision: `dark-factory host-tools` (host/compose), or use the shared dev
    base / re-`bake` a per-repo snapshot (machine repos — the verify gate's
    in-box suite and the walk's machine both need the browser in the base).
-3. Store/refresh the contract: slicing a backlog does it; otherwise
+3. Optional but recommended — inline PR screenshots: set
+   `EVIDENCE_S3_ENDPOINT/BUCKET/ACCESS_KEY_ID/SECRET_ACCESS_KEY` in
+   `factoryd.env` (R2 recommended; no public bucket needed). Without it the
+   evidence comment names the on-host directory. Tune
+   `EVIDENCE_URL_TTL_SECONDS`, `PDF_EVIDENCE_KEEP`, `PDF_EVIDENCE_DAYS`.
+4. Store/refresh the contract: slicing a backlog does it; otherwise
    `dark-factory prd SLUG --prd-file PRD.md`.
-4. Walk once by hand: `dark-factory acceptance SLUG` — expect either a PASS
-   or the first `[prd-gap]` issues. Both manual verbs take the repo lock for
-   the whole run (the walk can hold it for `prd_minutes` plus machine boot),
-   so ticks for that repo answer "a tick is live" until it finishes — run
-   them when the repo is idle.
-5. Watch `laps.log` for the per-merge `post-merge extras:` receipts.
+5. Walk once by hand: `dark-factory acceptance SLUG` — expect either a PASS
+   or the first `[prd-gap]` issues. The walk also authors the suite and
+   `screens.json` (the success-tour routes). Both manual verbs take the repo
+   lock for the whole run (the walk can hold it for `prd_minutes` plus machine
+   boot), so ticks for that repo answer "a tick is live" until it finishes —
+   run them when the repo is idle.
+6. Watch `laps.log` for the per-merge `post-merge extras:` receipts and for
+   `evidence note:` / `evidence publish:` lines from the visual pipeline.

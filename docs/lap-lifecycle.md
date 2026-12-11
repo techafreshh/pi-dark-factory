@@ -42,7 +42,9 @@ dependencies are closed, longest chain first, and lands them through a merge que
    Actions workflow must produce a check-run within `merge.ci_grace_seconds` (default 600) or
    the lap fails; only a repo with no active workflows passes ungated. `[]` disables the gate.
    The workflow count is repo-level (default branch), so a PR that introduces the repo's first
-   workflow stays ungated for that lap; the next lap sees it.
+   workflow stays ungated for that lap; the next lap sees it. The authored suite's screenshots
+   (failed-test artifacts plus the green-run success tour) are stored outside the repo and
+   rendered in the PR evidence comment ([acceptance.md](acceptance.md), visual evidence).
 5. **Review** (reviewer model, read-only) — `VERDICT: APPROVE|REJECT` with an evidence bar:
    unproven findings are silence, one unmet acceptance criterion is a reject. Rejection routes
    the findings back into the next implement attempt (repair loop, bounded by the attempt cap;

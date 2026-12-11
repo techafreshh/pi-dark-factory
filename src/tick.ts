@@ -707,7 +707,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
 
     // ---- VERIFY (all deterministic)
     phase = "verify";
-    const v = await runVerify(cfg, deps.gh, { stateDir, issue: n, worktree: worktree ?? undefined, machine: machine ?? undefined, pr, attempt });
+    const v = await runVerify(cfg, deps.gh, { stateDir, issue: n, worktree: worktree ?? undefined, machine: machine ?? undefined, pr, attempt, lapId });
     if (!v.pass) {
       // receipt/ledger get the one-line summary; the repair round gets FULL
       // reproduction evidence (failing probe's command, expect, and the
@@ -850,7 +850,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       // time, each on a branch that contains the CURRENT main and was
       // verified there (docs/parallel-mode.md, "Merge queue")
       const landing = await opts.lane.mergeQueue.run(n, lapId, (set) =>
-        landViaQueue({ cfg, stateDir, deps, n, pr: pr!, machine: machine!, verified: v, attempt, set })
+        landViaQueue({ cfg, stateDir, deps, n, pr: pr!, machine: machine!, verified: v, attempt, lapId, set })
       );
       if (landing.kind === "merged") {
         opts.lane.mergeQueue.noteMerged(n, issue.title);
@@ -1122,6 +1122,7 @@ async function landViaQueue(a: {
   machine: LapMachineLike;
   verified: VerifyOutcome;
   attempt: number;
+  lapId: number;
   set: (state: MergeQueueState, detail?: string) => void;
 }): Promise<Landing> {
   const { cfg, stateDir, deps, n, pr, machine, set } = a;
@@ -1163,7 +1164,7 @@ async function landViaQueue(a: {
       return { kind: "refused", error: `merge refused: PR #${pr} never showed the rebased head ${sha.slice(0, 10)}` };
     }
     set("reverifying");
-    const v2 = await runVerify(cfg, deps.gh, { stateDir, issue: n, machine, pr, attempt: a.attempt });
+    const v2 = await runVerify(cfg, deps.gh, { stateDir, issue: n, machine, pr, attempt: a.attempt, lapId: a.lapId });
     if (!v2.pass) {
       const summary = v2.failures.map((f) => `[${f.gate}] ${f.detail}`).join("\n");
       set("bounced", `re-verify failed: ${summary.slice(0, 300)}`);

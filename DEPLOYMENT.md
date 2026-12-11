@@ -137,6 +137,18 @@ DAYTONA_API_KEY=…         # daytona repos
 E2B_API_KEY=…             # e2b repos
 INSTAVM_API_KEY=…         # instavm repos
 TINYFISH_API_KEY=…        # web grounding
+# E2E screenshot evidence (optional, docs/acceptance.md) — any S3-compatible
+# store; Cloudflare R2 is recommended (10 GB free, zero egress). The bucket
+# stays private; the PR comment embeds presigned GET URLs (max 7 days).
+# EVIDENCE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+# EVIDENCE_S3_BUCKET=pdf-evidence
+# EVIDENCE_S3_ACCESS_KEY_ID=…
+# EVIDENCE_S3_SECRET_ACCESS_KEY=…
+# EVIDENCE_S3_REGION=auto
+# EVIDENCE_URL_TTL_SECONDS=604800
+# PDF_EVIDENCE_KEEP=10
+# PDF_EVIDENCE_DAYS=30
+# PDF_EVIDENCE_USE_S3_FALLBACK=1   # reuse the backup S3_* bucket instead
 # machine-slot pools (optional; defaults shown) — docs/parallel-mode.md
 # PDF_POOL_INSTABOX=5
 # PDF_POOL_BOXD=10

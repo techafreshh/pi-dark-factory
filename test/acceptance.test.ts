@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, captureTour, runSuiteInLane } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -18,6 +18,7 @@ import { parseRepoConfig } from "../src/config";
 import { ensureSource, uncommitted } from "../src/gitws";
 import { GIT_ID } from "./world";
 import type { CallStageFn } from "../src/tick";
+import type { EvidenceBundle } from "../src/evidence";
 
 /* Real captured shapes (docs/development.md boundary rule): penthera 2.4.0's
  * -o report and e2e 0.23.1's report.json, captured live on 2026-11-13 — the
@@ -101,6 +102,25 @@ describe("parseE2eReport (captured e2e 0.23.1 shapes)", () => {
     expect(parseE2eReport("not json")).toBeNull();
     expect(parseE2eReport(JSON.stringify({ run: {} }))).toBeNull();
   });
+  test("the failed attempt's screenshot artifact survives parsing (evidence layer)", () => {
+    const r = parseE2eReport(e2eFailFixture)!;
+    expect(r.tests.length).toBe(1);
+    expect(r.tests[0].status).toBe("failed");
+    expect(r.tests[0].attempts).toBe(1);
+    expect(r.tests[0].durationMs).toBeGreaterThan(0);
+    expect(r.artifacts.length).toBe(1);
+    expect(r.artifacts[0].kind).toBe("screenshot");
+    expect(r.artifacts[0].path).toContain("screenshots/001-failure.png");
+    expect(r.artifacts[0].testId).toContain("app%20opens");
+    expect(r.artifacts[0].size).toBeGreaterThan(0);
+    expect(r.artifacts[0].sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+  test("the passing report still yields per-test rows (the PR table)", () => {
+    const r = parseE2eReport(e2ePassFixture)!;
+    expect(r.tests.length).toBe(1);
+    expect(r.tests[0].status).toBe("passed");
+    expect(r.artifacts).toEqual([]);
+  });
 });
 
 describe("parseE2eRunOutput (the framed in-box report)", () => {
@@ -148,6 +168,63 @@ describe("parseE2eRunOutput (the framed in-box report)", () => {
   });
 });
 
+describe("runSuiteInLane box lane (per-file image fetch, not a stdout tar)", () => {
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const frame = () => `PDFE2ERC=0\n${Buffer.from(e2eFailFixture).toString("base64")}\nPDFE2ELOGBEGIN\nok\nPDFE2ELOGEND`;
+
+  test("fetches each reported screenshot with its own call and stores it", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "pdfboxev-"));
+    try {
+      let fetches = 0;
+      const machineBash = async (script: string) => {
+        if (script.includes("npx --no-install e2e run")) return { code: 0, stdout: frame(), stderr: "", timedOut: false };
+        if (script.includes("SIZE:")) {
+          fetches++;
+          return { code: 0, stdout: `SIZE:${png.length}\n${png.toString("base64")}`, stderr: "", timedOut: false };
+        }
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      };
+      const r = await runSuiteInLane({
+        lane: "box",
+        port: 1,
+        suiteDir: "/tmp/pdf-e2e-suite",
+        timeoutMs: 1_000,
+        machineBash: machineBash as any,
+        evidence: { runDir },
+      });
+      expect(fetches).toBe(1);
+      expect(r.evidenceArtifacts?.length).toBe(1);
+      expect(r.evidenceArtifacts![0].storedPath).toContain("001-001-failure.png");
+      expect(existsSync(join(runDir, r.evidenceArtifacts![0].storedPath!))).toBe(true);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an oversized box image is skipped with a note, not a transport error", async () => {
+    const runDir = mkdtempSync(join(tmpdir(), "pdfboxev-"));
+    try {
+      const machineBash = async (script: string) => {
+        if (script.includes("npx --no-install e2e run")) return { code: 0, stdout: frame(), stderr: "", timedOut: false };
+        if (script.includes("SIZE:")) return { code: 0, stdout: "SIZE:9999999\n", stderr: "", timedOut: false };
+        return { code: 0, stdout: "", stderr: "", timedOut: false };
+      };
+      const r = await runSuiteInLane({
+        lane: "box",
+        port: 1,
+        suiteDir: "/tmp/pdf-e2e-suite",
+        timeoutMs: 1_000,
+        machineBash: machineBash as any,
+        evidence: { runDir },
+      });
+      expect(r.evidenceArtifacts).toEqual([]);
+      expect(r.evidenceNotes?.join("\n")).toContain("oversized");
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("e2eRunCommand (the suite runner both lanes share)", () => {
   test("host lane: APP_URL from $PORT, toolchain symlink, browsers beside the toolchain", () => {
     const cmd = e2eRunCommand({ suiteDir: "/state/repos/t/e2e", toolchainDir: hostToolchainDir(), inBox: false });
@@ -162,6 +239,141 @@ describe("e2eRunCommand (the suite runner both lanes share)", () => {
   test("in-box lane: the box toolchain path rides explicitly", () => {
     const cmd = e2eRunCommand({ suiteDir: "/tmp/pdf-e2e-suite", toolchainDir: boxToolchainDir(), inBox: true });
     expect(cmd).toContain(`PLAYWRIGHT_BROWSERS_PATH=${boxToolchainDir()}-browsers`);
+  });
+  test("both lanes read the report and log frames; images are fetched per-file, never as a stdout tar", () => {
+    const cmd = e2eRunCommand({ suiteDir: "/s", toolchainDir: "/t", inBox: false });
+    expect(cmd).toContain("PDFE2ERC=");
+    expect(cmd).toContain("PDFE2ELOGBEGIN");
+    expect(cmd).not.toContain("PDFE2EARTIFACTS");
+  });
+});
+
+describe("success tour (curated routes + probe paths)", () => {
+  test("curated first, probe paths and readiness after, `/` last, deduped", () => {
+    const state = mkdtempSync(join(tmpdir(), "pdftour-"));
+    try {
+      mkdirSync(join(state, "repos", "toy"), { recursive: true });
+      writeFileSync(
+        join(state, "repos", "toy", "screens.json"),
+        JSON.stringify([{ name: "checkout", path: "/checkout", wait_for: "main" }])
+      );
+      const cfg = parseRepoConfig({ repo: "acme/toy", models: { default: { provider: "x", model: "y" } } }, "t");
+      const spec = {
+        name: "runtime",
+        port: 1,
+        start: "true",
+        probes: [
+          { id: "h", description: "", command: "curl -s http://127.0.0.1:$PORT/health", expect: "200" },
+          { id: "c", description: "", command: "curl -s http://127.0.0.1:${PORT}/checkout", expect: "200" },
+        ],
+        readiness_path: "/ready",
+      };
+      const routes = tourRoutesFor(cfg, state, spec as any);
+      expect(routes.map((r) => r.path)).toEqual(["/checkout", "/health", "/ready", "/"]);
+      expect(routes[0].wait_for).toBe("main");
+
+      const capped = parseRepoConfig(
+        { repo: "acme/toy", models: { default: { provider: "x", model: "y" } }, acceptance: { screens_max: 2 } },
+        "t"
+      );
+      expect(tourRoutesFor(capped, state, spec as any).length).toBe(2);
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+
+  test("a curated path outside `/` is ignored; `/` is always present", () => {
+    const state = mkdtempSync(join(tmpdir(), "pdftour-"));
+    try {
+      mkdirSync(join(state, "repos", "toy"), { recursive: true });
+      writeFileSync(join(state, "repos", "toy", "screens.json"), JSON.stringify([{ path: "https://evil.example/x" }]));
+      const cfg = parseRepoConfig({ repo: "acme/toy", models: { default: { provider: "x", model: "y" } } }, "t");
+      expect(tourRoutesFor(cfg, state).map((r) => r.path)).toEqual(["/"]);
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("captureTour (evidence only, never a gate)", () => {
+  const fakeBrowser = (dir: string) => {
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const p = join(bin, "agent-browser");
+    writeFileSync(
+      p,
+      [
+        "#!/bin/bash",
+        // a real PNG signature: the evidence gate sniffs magic bytes
+        'if [ "$1" = "screenshot" ]; then mkdir -p "$(dirname "$2")"; printf "\\x89PNG\\r\\n\\x1a\\n" > "$2"; fi',
+        "exit 0",
+      ].join("\n")
+    );
+    chmodSync(p, 0o755);
+    return bin;
+  };
+
+  test("host lane writes one file per route through agent-browser", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const bin = fakeBrowser(dir);
+      const outDir = join(dir, "tour");
+      const r = await captureTour({
+        routes: [
+          { name: "home", path: "/" },
+          { name: "health", path: "/health" },
+        ],
+        baseUrl: "http://127.0.0.1:3000",
+        outDir,
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        fullPage: true,
+      });
+      expect(r.note).toBeUndefined();
+      expect(r.shots.map((s) => s.path)).toEqual(["tour/01-home.png", "tour/02-health.png"]);
+      // outDir IS the tour dir; manifest paths are run-relative ("tour/…")
+      expect(r.shots.every((s) => existsSync(join(outDir, s.path.replace(/^tour\//, ""))))).toBe(true);
+      expect(r.shots[0].bytes).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("mobile adds a second shot per route", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const bin = fakeBrowser(dir);
+      const outDir = join(dir, "tour");
+      const r = await captureTour({
+        routes: [{ name: "home", path: "/" }],
+        baseUrl: "http://127.0.0.1:3000",
+        outDir,
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        mobile: true,
+      });
+      expect(r.shots.map((s) => s.viewport)).toEqual(["desktop", "mobile"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no agent-browser → a note, never a throw", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const r = await captureTour({
+        routes: [{ name: "home", path: "/" }],
+        baseUrl: "http://127.0.0.1:3000",
+        outDir: join(dir, "tour"),
+        lane: "host",
+        // a PATH that finds bash/coreutils but not agent-browser
+        env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp" },
+      });
+      expect(r.shots).toEqual([]);
+      expect(r.note).toContain("agent-browser is not installed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -340,15 +552,19 @@ describe("fileFactoryIssues (the generic filer)", () => {
 
 describe("acceptance config block", () => {
   const base = { repo: "acme/toy", models: { default: { provider: "x", model: "y" } } };
-  test("defaults: every capability off, caps present", () => {
+  test("defaults: e2e on, the opt-in loops off, caps present", () => {
     const cfg = parseRepoConfig(base, "t");
-    expect(cfg.acceptance!.e2e).toBe(false);
+    expect(cfg.acceptance!.e2e).toBe(true);
     expect(cfg.acceptance!.prd_check).toBe(false);
     expect(cfg.acceptance!.security).toBe(false);
     expect(cfg.acceptance!.security_public).toBe(true);
     expect(cfg.acceptance!.severity_floor).toBe("medium");
     expect(cfg.acceptance!.e2e_minutes).toBe(10);
     expect(cfg.acceptance!.prd_minutes).toBe(25);
+    expect(cfg.acceptance!.screens).toBe(true);
+    expect(cfg.acceptance!.screens_max).toBe(8);
+    expect(cfg.acceptance!.screens_mobile).toBe(false);
+    expect(cfg.acceptance!.screens_full_page).toBe(true);
   });
   test("a string flag from a hand edit is rejected at parse time", () => {
     expect(() => parseRepoConfig({ ...base, acceptance: { e2e: "yes" } }, "t")).toThrow(/acceptance\.e2e must be true or false/);
@@ -360,8 +576,17 @@ describe("acceptance config block", () => {
   test("a valid patch keeps sibling defaults (nested merge)", () => {
     const cfg = parseRepoConfig({ ...base, acceptance: { security: true } }, "t");
     expect(cfg.acceptance!.security).toBe(true);
-    expect(cfg.acceptance!.e2e).toBe(false);
+    expect(cfg.acceptance!.e2e).toBe(true);
     expect(cfg.acceptance!.severity_floor).toBe("medium");
+  });
+  test("the success-tour flags validate like every other acceptance toggle", () => {
+    expect(() => parseRepoConfig({ ...base, acceptance: { screens: "yes" } }, "t")).toThrow(/acceptance\.screens must be true or false/);
+    expect(() => parseRepoConfig({ ...base, acceptance: { screens_max: 0 } }, "t")).toThrow(/screens_max/);
+    expect(() => parseRepoConfig({ ...base, acceptance: { screens_max: 21 } }, "t")).toThrow(/screens_max/);
+    expect(() => parseRepoConfig({ ...base, acceptance: { screens_mobile: "no" } }, "t")).toThrow(/screens_mobile/);
+    const cfg = parseRepoConfig({ ...base, acceptance: { screens: false } }, "t");
+    expect(cfg.acceptance!.screens).toBe(false);
+    expect(cfg.acceptance!.screens_max).toBe(8);
   });
 });
 
@@ -687,10 +912,18 @@ describe("runVerify's e2e gate (the suite rides the lap's own machine)", () => {
       const { w, machine, issue } = await gateWorld({ suite: true, e2eFlag: true });
       w.cfg.acceptance = { e2e: true, prd_check: true, security: true };
       await runVerify(w.cfg, w.gh, { stateDir: w.stateDir, issue, machine, pr: 42, attempt: 1 });
-      await runVerify(w.cfg, w.gh, { stateDir: w.stateDir, issue, machine, pr: 42, attempt: 2 });
+      const v2 = await runVerify(w.cfg, w.gh, { stateDir: w.stateDir, issue, machine, pr: 42, attempt: 2 });
       const evidence = w.gh.comments.filter((c) => c.startsWith("#42:") && c.includes("Acceptance evidence"));
       expect(evidence.length).toBe(1); // one comment, updated — not one per attempt
       expect(evidence[0]).toContain("(attempt 2)");
+      // the evidence run is stored per attempt (manifest + report on disk)
+      const bundle = v2.e2e?.evidence!;
+      expect(bundle.run).toContain("verify-0-2-");
+      expect(existsSync(join(bundle.dir, "manifest.json"))).toBe(true);
+      expect(existsSync(join(bundle.dir, "report.json"))).toBe(true);
+      expect(evidence[0]).toContain("### Visual evidence");
+      // the default-flip notice lands once for a repo whose config never chose e2e
+      expect(readFileSync(join(w.stateDir, "laps.log"), "utf8")).toContain("e2e gate is ON by default");
     } finally {
       delete process.env.PDF_E2E_BOX_TOOLCHAIN_DIR;
       delete process.env.PDF_SECURITY_SCAN_OFF;
@@ -1200,6 +1433,75 @@ describe("evidenceComment (the PR's acceptance evidence)", () => {
     const c = evidenceComment({ floor: "medium", mayDetailSecurity: true, e2e: null, security: null });
     expect(c).toContain("or another gate already failed this lap");
   });
+
+  const bundle = (urls: Record<string, string>, publishNote?: string): EvidenceBundle => ({
+    run: "verify-7-2-2026-12-11T00-00-00-000Z",
+    dir: "/state/repos/toy/evidence/verify-7-2-2026-12-11T00-00-00-000Z",
+    urls,
+    publishNote,
+    manifest: {
+      schema: 1,
+      slug: "toy",
+      run: "verify-7-2-2026-12-11T00-00-00-000Z",
+      kind: "verify",
+      issue: 7,
+      attempt: 2,
+      at: "2026-12-11T00:00:00.000Z",
+      suite: {
+        status: "failed",
+        passed: 1,
+        failed: 1,
+        flaky: 0,
+        skipped: 0,
+        tests: [
+          { file: "tests/a.e2e.ts", testId: "opens", status: "passed", durationMs: 1200 },
+          { file: "tests/a.e2e.ts", testId: "checks out", status: "failed", durationMs: 800, error: "expected 200" },
+        ],
+        failures: [{ file: "tests/a.e2e.ts", testId: "checks out", status: "failed", error: "expected 200" }],
+        artifacts: [{ kind: "screenshot", path: "x/001-failure.png", testId: "checks out", status: "failed", storedPath: "artifacts/001-failure.png" }],
+      },
+      artifacts: [{ kind: "screenshot", path: "x/001-failure.png", testId: "checks out", status: "failed", storedPath: "artifacts/001-failure.png" }],
+      tour: [{ route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop", bytes: 123 }],
+      notes: [],
+    },
+  });
+
+  test("visual evidence: inline failure screenshot, tour grid, per-test table", () => {
+    const c = evidenceComment({
+      floor: "medium",
+      mayDetailSecurity: true,
+      e2e: {
+        pass: false,
+        summary: "suite failed: 1 passed, 1 failed",
+        evidence: bundle({
+          "artifacts/001-failure.png": "https://cdn.example/evidence/toy/run/artifacts/001-failure.png?sig=abc",
+          "tour/01-home.png": "https://cdn.example/evidence/toy/run/tour/01-home.png?sig=1",
+        }),
+      },
+      security: cleanScan,
+    });
+    expect(c).toContain("### Visual evidence");
+    expect(c).toContain('<img src="https://cdn.example/evidence/toy/run/artifacts/001-failure.png');
+    expect(c).toContain("expected 200");
+    expect(c).toContain("UI tour — 1 screenshot");
+    expect(c).toContain('<img src="https://cdn.example/evidence/toy/run/tour/01-home.png');
+    expect(c).toContain("Per-test results — 2 tests");
+    expect(c).toContain("checks out");
+    expect(c).toContain("Evidence run `verify-7-2-");
+  });
+
+  test("no bucket: names the host directory instead of pretending the images exist", () => {
+    const c = evidenceComment({
+      floor: "medium",
+      mayDetailSecurity: true,
+      e2e: { pass: true, summary: "suite passed: 1 passed, 0 failed", evidence: bundle({}, "no evidence bucket configured (EVIDENCE_S3_*)") },
+      security: cleanScan,
+    });
+    expect(c).toContain("no evidence bucket configured (EVIDENCE_S3_*)");
+    expect(c).toContain("Evidence run `verify-7-2-");
+    expect(c).toContain("No published tour images");
+    expect(c).not.toContain("<img src=");
+  });
 });
 
 // ── boxd bake ───────────────────────────────────────────────────────────────
@@ -1295,7 +1597,10 @@ describe("bakeBoxd (fake boxd org, real bootstrap over the exec wrapper)", () =>
       origin_url: origin, // a local bare repo: the clone runs for real, no network
       models: { default: { provider: "meta", model: "muse-spark-1.3-contributor", fallback: [] } },
       env: { mode: "boxd", boxd: { repo_dir: join(dir, "repo"), ...(o.snapshot ? { snapshot: o.snapshot } : {}) } },
-      ...(o.acceptance === false ? {} : { acceptance: { e2e: true, prd_check: true, security: false } }),
+      // e2e is ON by default now, so "acceptance off" must say so explicitly
+      ...(o.acceptance === false
+        ? { acceptance: { e2e: false, prd_check: false, security: false } }
+        : { acceptance: { e2e: true, prd_check: true, security: false } }),
     };
     writeFileSync(join(stateDir, "repos", "boxy", "config.json"), JSON.stringify(cfg, null, 2));
     return { stateDir, origin, dir };

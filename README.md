@@ -130,7 +130,7 @@ bun src/foreman.ts base list                    # aliases → per-platform snaps
 bun src/foreman.ts unblock <slug> <issue>        # [--prune] drop the ledger row (± PR/branch/worktree)
 bun src/foreman.ts cleanup                      # dep caches, stale pi workers, orphaned machines, disk
 bun src/foreman.ts prd <slug> --prd <path>      # store/replace the PRD the acceptance walks judge
-bun src/foreman.ts acceptance <slug>            # run the drain-time PRD acceptance walk now (opt-in)
+bun src/foreman.ts acceptance <slug>            # run the drain-time PRD acceptance walk now
 bun src/foreman.ts security-scan <slug>         # penthera scan of merged main; findings file issues
 bun src/foreman.ts host-tools                   # install/verify the host browser + scanner toolchain
 ```
@@ -176,7 +176,7 @@ docs/                deep dives (below)
 | [Discoveries](docs/discoveries.md) | severity, deferral, and the recursion gate |
 | [Key router](docs/keyrouter.md) | multi-key provider failover |
 | [Parallel mode](docs/parallel-mode.md) | machine-slot allocator, parallel lanes, merge queue |
-| [Acceptance](docs/acceptance.md) | the verify-stage browser e2e gate, the drain-time PRD walk, the penthera security audit |
+| [Acceptance](docs/acceptance.md) | the verify-stage browser e2e gate, the drain-time PRD walk, the penthera security audit, and the PR's screenshot evidence |
 | [Development](docs/development.md) | tests, and why boundary stubs must use recorded real shapes |
 
 ## Limitations
@@ -203,3 +203,7 @@ docs/                deep dives (below)
   until 00:00 UTC. When every model a stage tries answers `402`
   (out of credit) or `401` (bad key), the attempt is refunded and the repo pauses until someone
   runs `unpause`.
+- PR screenshot evidence needs an S3-compatible bucket (`EVIDENCE_S3_*`, R2 recommended):
+  GitHub's API cannot attach images, so the evidence comment embeds presigned URLs that
+  expire (7 days max). Without a bucket the screenshots stay on the factory host and the
+  comment names their directory.

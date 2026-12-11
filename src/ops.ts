@@ -285,10 +285,11 @@ export async function opsOnboard(
     // limits is intentionally omitted: the loader defaults host/compose to 60
     // and docker-cloud to a cloud-priced 10, so a later mode switch inherits
     // the right ceiling without an operator edit
-    // PRD-delivery acceptance (docs/acceptance.md): every capability opt-in —
-    // a repo turns on e2e / prd_check / security through a config patch after
-    // onboarding, once it has a runtime scenario the product can serve from
-    acceptance: { e2e: false, prd_check: false, security: false },
+    // PRD-delivery acceptance (docs/acceptance.md): e2e ON by default (it
+    // skips until a suite exists); prd_check and security turn on through a
+    // config patch after onboarding, once it has a runtime scenario the
+    // product can serve from, because they spend tokens / file issues
+    acceptance: { e2e: true, prd_check: false, security: false },
     env: {
       mode: "host",
       compose_file: "docker-compose.yml",

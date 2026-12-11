@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { ShRes } from "../sh";
 import type { Ledger } from "../ledger";
 import {
@@ -15,6 +15,23 @@ import {
   writeAcceptanceState,
   type AcceptanceLast,
 } from "../acceptance-state";
+import {
+  collectArtifacts,
+  evidenceDir,
+  finalizeEvidence,
+  imageTypeOf,
+  MAX_BOX_IMAGE_BYTES,
+  newEvidenceRun,
+  pruneEvidence,
+  readRegularFile,
+  safeRelPath,
+  type EvidenceArtifact,
+  type EvidenceBundle,
+  type EvidenceManifest,
+  type EvidenceShot,
+  type EvidenceSuite,
+  type EvidenceTest,
+} from "../evidence";
 import { resolveScenarioPort, runScenario, runScenarioInMachine, loadScenario, type ScenarioSpec } from "../scenario";
 import { agentEnv } from "../agentenv";
 import { fileFactoryIssues, WONTFIX_LABEL } from "../fileissues";
@@ -109,14 +126,15 @@ export function parseAcceptanceVerdict(text: string): { delivered: boolean | nul
 
 /** The e2e run's machine-readable contract, typed from the captured fixture
  *  (test/fixtures/e2e-report-pass.json — e2e 0.23.1). Defensive: fields may
- *  be absent on odd exits; everything read is optional. */
-export interface E2eSummary {
-  status: string;
-  passed: number;
-  failed: number;
-  flaky: number;
-  skipped: number;
-  failures: { file: string; testId: string; status: string; error?: string }[];
+ *  be absent on odd exits; everything read is optional. `tests`/`artifacts`
+ *  are the evidence layer: per-test statuses and the screenshots the runner
+ *  already attaches to failed attempts. */
+export interface E2eSummary extends EvidenceSuite {}
+
+function attemptError(attempt: any): string | undefined {
+  if (attempt?.error?.message) return String(attempt.error.message).slice(0, 400);
+  if (attempt?.failure) return String(JSON.stringify(attempt.failure)).slice(0, 400);
+  return undefined;
 }
 
 export function parseE2eReport(text: string): E2eSummary | null {
@@ -125,19 +143,50 @@ export function parseE2eReport(text: string): E2eSummary | null {
     const run = j?.run;
     if (!run || typeof run !== "object" || typeof run.status !== "string") return null;
     const s = run.summary ?? {};
-    const failures = (Array.isArray(run.results) ? run.results : [])
+    const results: any[] = Array.isArray(run.results) ? run.results : [];
+    const testIdOf = (r: any) => String(r.testId ?? r.titlePath?.join(" > ") ?? "?");
+    const tests: EvidenceTest[] = results.map((r: any) => {
+      const attempts = Array.isArray(r.attempts) ? r.attempts : [];
+      const last = attempts[attempts.length - 1];
+      return {
+        file: String(r.file ?? "?"),
+        testId: testIdOf(r),
+        status: String(r.status ?? "?"),
+        durationMs: typeof last?.durationMs === "number" ? last.durationMs : undefined,
+        attempts: attempts.length || undefined,
+        error: attemptError(last),
+      };
+    });
+    // the runner records artifacts per attempt (and occasionally per step);
+    // their `path` is relative to the run's `.e2e` directory
+    const artifacts: EvidenceArtifact[] = [];
+    for (const r of results) {
+      const attempts = Array.isArray(r.attempts) ? r.attempts : [];
+      for (const att of attempts) {
+        const steps = Array.isArray(att?.steps) ? att.steps : [];
+        const found = [...(Array.isArray(att?.artifacts) ? att.artifacts : []), ...steps.flatMap((st: any) => st?.artifacts ?? [])];
+        for (const a of found) {
+          if (!a?.path || !a?.kind) continue;
+          artifacts.push({
+            kind: String(a.kind),
+            path: String(a.path),
+            size: typeof a.size === "number" ? a.size : undefined,
+            sha256: a.sha256 ? String(a.sha256) : undefined,
+            testId: testIdOf(r),
+            status: String(att?.status ?? r.status ?? "?"),
+          });
+        }
+      }
+    }
+    const failures = results
       .filter((r: any) => r?.status && r.status !== "passed")
       .map((r: any) => {
         const att = Array.isArray(r.attempts) ? r.attempts[r.attempts.length - 1] : undefined;
         return {
           file: String(r.file ?? "?"),
-          testId: String(r.testId ?? r.titlePath?.join(" > ") ?? "?"),
+          testId: testIdOf(r),
           status: String(r.status),
-          error: att?.error?.message
-            ? String(att.error.message).slice(0, 400)
-            : att?.failure
-              ? String(JSON.stringify(att.failure)).slice(0, 400)
-              : undefined,
+          error: attemptError(att),
         };
       });
     return {
@@ -147,6 +196,8 @@ export function parseE2eReport(text: string): E2eSummary | null {
       flaky: Number(s.flaky) || 0,
       skipped: Number(s.skipped) || 0,
       failures,
+      tests,
+      artifacts,
     };
   } catch {
     return null;
@@ -300,10 +351,25 @@ function collectWalk(dir: string, dest: string, rel = ""): boolean {
   return copied;
 }
 
+/** Install a walk-authored screens.json (the success tour's route list).
+ *  Validated as an array; a bad file is ignored, never breaks collection. */
+function installScreens(from: string, stateDir: string, slug: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(from, "utf8"));
+    if (!Array.isArray(raw)) return false;
+    writeFileSync(screensPath(stateDir, slug), JSON.stringify(raw, null, 2) + "\n");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Host-lane collection: the walk agent writes into `outDir` on the VPS. */
 export function collectFromHostDir(outDir: string, stateDir: string, slug: string): boolean {
   try {
-    return collectWalk(outDir, e2eSuiteDir(stateDir, slug));
+    const screens = installScreens(join(outDir, "screens.json"), stateDir, slug);
+    const suite = collectWalk(outDir, e2eSuiteDir(stateDir, slug));
+    return suite || screens;
   } catch {
     return false;
   }
@@ -317,7 +383,7 @@ export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: str
   const roots = BOX_AUTHORING_ROOTS.join(" ");
   const res = await machine.bash(
     [
-      `FILES=$(find ${roots} -maxdepth 2 \\( -name '*.e2e.ts' -o -name '*.e2e.js' -o -name 'e2e.config.ts' \\) -not -path '*/node_modules/*' 2>/dev/null | sort -u)`,
+      `FILES=$(find ${roots} -maxdepth 2 \\( -name '*.e2e.ts' -o -name '*.e2e.js' -o -name 'e2e.config.ts' -o -name 'screens.json' \\) -not -path '*/node_modules/*' 2>/dev/null | sort -u)`,
       `[ -n "$FILES" ] && tar czf - $FILES 2>/dev/null | base64 -w0`,
     ].join("\n"),
     { timeoutMs: 60_000 }
@@ -329,6 +395,13 @@ export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: str
   try {
     const x = await sh(["bash", "-c", `printf %s ${out} | base64 -d | tar xzf - -C ${tmp}`], { timeoutMs: 30_000 });
     if (x.code !== 0) return { got: false, where: "" };
+    for (const cand of [
+      join(tmp, "screens.json"),
+      join(tmp, "tmp/pdf-e2e-out/screens.json"),
+      join(tmp, "e2e-out/screens.json"),
+    ]) {
+      if (existsSync(cand)) installScreens(cand, stateDir, slug);
+    }
     // tar members arrive root-prefixed (`tmp/pdf-e2e-out/tests/home.e2e.ts`,
     // `e2e-out/...`) or repo-relative — suiteRelPath strips the known roots
     // and keeps `tests/` intact
@@ -372,6 +445,12 @@ export interface SuiteRunResult {
   /** tail of the runner's own log — collection errors (NO_TESTS, bad config)
    *  write NO report, so this is the only place the failure names itself */
   logTail?: string;
+  /** screenshots copied out of the run (host `.e2e`, or the box's tar) */
+  evidenceArtifacts?: EvidenceArtifact[];
+  /** artifact collection problems — receipts, never gate failures */
+  evidenceNotes?: string[];
+  /** the stored + published evidence for this run (the verify path fills it) */
+  evidence?: EvidenceBundle;
 }
 
 function readReportSafe(suiteDir: string): string {
@@ -388,6 +467,66 @@ function readLogTailSafe(suiteDir: string): string {
   } catch {
     return "";
   }
+}
+
+/** Fetch ONE image from the box over the exec channel. Per-file is deliberate:
+ *  every driver caps stdout at 4 MB, so a tar of eight full-page screenshots
+ *  cannot ride one call. The script prints the size first; only files at or
+ *  below MAX_BOX_IMAGE_BYTES (base64 stays under the cap) are read. Symlinks
+ *  are refused in-box and the magic bytes are checked here. */
+async function fetchBoxFile(
+  machineBash: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>,
+  path: string,
+  maxBytes = MAX_BOX_IMAGE_BYTES
+): Promise<Uint8Array | null> {
+  const script = `f=${shQuote(path)}; if [ -f "$f" ] && [ ! -L "$f" ]; then s=$(stat -c %s "$f" 2>/dev/null) || s=; if [ -n "$s" ] && [ "$s" -le ${maxBytes} ]; then echo "SIZE:$s"; base64 -w0 "$f"; fi; fi`;
+  const res = await machineBash(script, { timeoutMs: 60_000 });
+  const lines = res.stdout.split("\n");
+  const sizeLine = lines.find((l) => l.startsWith("SIZE:"));
+  if (!sizeLine) return null;
+  const size = Number(sizeLine.slice("SIZE:".length));
+  if (!Number.isFinite(size) || size <= 0 || size > maxBytes) return null;
+  const b64 = lines.filter((l) => l.trim() && !l.startsWith("SIZE:")).join("").trim();
+  if (!b64) return null;
+  try {
+    const bytes = new Uint8Array(Buffer.from(b64, "base64"));
+    return bytes.length === size ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Stage the box's reported screenshots into a regular-file tree the shared
+ *  collector can read (the collector re-checks every file). */
+async function fetchBoxArtifacts(
+  machineBash: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>,
+  artifacts: EvidenceArtifact[],
+  destRoot: string
+): Promise<{ fetched: number; notes: string[] }> {
+  const notes: string[] = [];
+  let fetched = 0;
+  for (const a of artifacts) {
+    if (a.kind !== "screenshot") continue;
+    const rel = safeRelPath(a.path);
+    if (!rel) {
+      notes.push(`${a.testId}: unsafe artifact path ${a.path}`);
+      continue;
+    }
+    const bytes = await fetchBoxFile(machineBash, join(BOX_SUITE_DIR, ".e2e", rel));
+    if (!bytes) {
+      notes.push(`${a.testId}: ${rel} missing/symlinked/oversized in the box`);
+      continue;
+    }
+    if (!imageTypeOf(bytes)) {
+      notes.push(`${a.testId}: ${rel} is not a PNG/JPEG/WebP image (magic bytes)`);
+      continue;
+    }
+    const dest = join(destRoot, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, bytes);
+    fetched++;
+  }
+  return { fetched, notes };
 }
 
 /** Run the authored suite against a product that is ALREADY serving, in
@@ -409,6 +548,8 @@ export async function runSuiteInLane(opts: {
    *  runner command — the machine has no env channel of its own, and an
    *  e2e suite that hits the product's API needs its keys */
   secretsExports?: string;
+  /** collect the runner's screenshot artifacts into this evidence run dir */
+  evidence?: { runDir: string };
 }): Promise<SuiteRunResult> {
   const cmd =
     `export PORT=${opts.port}\n` +
@@ -442,9 +583,236 @@ export async function runSuiteInLane(opts: {
     report = parseE2eReport(readReportSafe(opts.suiteDir));
     logTail = readLogTailSafe(opts.suiteDir);
   }
+  const evidenceArtifacts: EvidenceArtifact[] = [];
+  const evidenceNotes: string[] = [];
+  if (opts.evidence && report && report.artifacts.length > 0) {
+    let sourceRoot = join(opts.suiteDir, ".e2e");
+    let boxDir = "";
+    if (opts.lane === "box") {
+      // per-file fetch: the drivers' 4 MB stdout cap makes a tar of images
+      // unreliable, and a symlink must never ride home
+      boxDir = join(opts.evidence.runDir, "box-e2e");
+      try {
+        const staged = await fetchBoxArtifacts(opts.machineBash!, report.artifacts, boxDir);
+        evidenceNotes.push(...staged.notes);
+        sourceRoot = boxDir;
+        if (staged.fetched === 0) evidenceNotes.push("the box returned no usable artifact images");
+      } catch (e) {
+        evidenceNotes.push(`could not fetch box artifacts: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
+      }
+    }
+    const collected = collectArtifacts({ sourceRoot, artifacts: report.artifacts, runDir: opts.evidence.runDir });
+    evidenceArtifacts.push(...collected.artifacts);
+    evidenceNotes.push(...collected.skipped);
+    if (boxDir) rmSync(boxDir, { recursive: true, force: true });
+  }
   // green requires the suite's OWN exit code too: a nonzero rc with a
   // "passed" report (the runner died after the tests) is infra, not green
-  return { pass: !!report && report.status === "passed" && rc === 0, summary: summarizeE2e(report, rc, logTail), report, logTail };
+  return {
+    pass: !!report && report.status === "passed" && rc === 0,
+    summary: summarizeE2e(report, rc, logTail),
+    report,
+    logTail,
+    evidenceArtifacts,
+    evidenceNotes,
+  };
+}
+
+// ── the success tour (evidence, never a gate) ───────────────────────────────
+
+export interface TourRoute {
+  name: string;
+  path: string;
+  /** optional agent-browser wait selector before the shot */
+  wait_for?: string;
+  full_page?: boolean;
+}
+
+export const screensPath = (stateDir: string, slug: string) => join(stateDir, "repos", slug, "screens.json");
+
+function nameForPath(p: string): string {
+  if (!p || p === "/") return "home";
+  return p.replace(/^\/+|\/+$/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "page";
+}
+
+/** Operator/agent-curated routes from state/repos/<slug>/screens.json. */
+export function loadScreens(stateDir: string, slug: string): TourRoute[] {
+  const p = screensPath(stateDir, slug);
+  if (!existsSync(p)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(p, "utf8"));
+    if (!Array.isArray(raw)) return [];
+    return raw.flatMap((r: any) => {
+      const path = typeof r?.path === "string" ? r.path.trim() : "";
+      if (!path.startsWith("/")) return [];
+      return [
+        {
+          name: typeof r?.name === "string" && r.name.trim() ? r.name.trim() : nameForPath(path),
+          path,
+          wait_for:
+            typeof r?.wait_for === "string" && r.wait_for.trim() && !r.wait_for.trim().startsWith("-")
+              ? r.wait_for.trim()
+              : undefined,
+          full_page: typeof r?.full_page === "boolean" ? r.full_page : undefined,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Best-effort paths out of the scenario probes: they are shell commands, not
+ *  structured requests, so only an explicit `127.0.0.1:$PORT/path` (or
+ *  localhost:PORT/path) is borrowed — curated screens.json is the reliable
+ *  source for SPA routes. */
+function probePaths(spec: ScenarioSpec): string[] {
+  const out: string[] = [];
+  for (const p of spec.probes ?? []) {
+    const cmd = p.command ?? "";
+    const re = /(?:127\.0\.0\.1|localhost):(?:\$\{?PORT\}?|\d+)(\/[^\s"'`;)]*)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(cmd))) {
+      const path = m[1].split("?")[0].split("#")[0];
+      if (path.startsWith("/")) out.push(path);
+    }
+  }
+  return out;
+}
+
+/** Curated first, then probe paths, readiness and `/`; deduped by path and
+ *  capped by acceptance.screens_max. */
+export function tourRoutesFor(cfg: RepoConfig, stateDir: string, spec?: ScenarioSpec): TourRoute[] {
+  const cap = Math.min(Math.max(cfg.acceptance?.screens_max ?? 8, 1), 20);
+  const out: TourRoute[] = [];
+  const seen = new Set<string>();
+  const add = (r: TourRoute) => {
+    if (!r.path.startsWith("/") || seen.has(r.path)) return;
+    seen.add(r.path);
+    out.push(r);
+  };
+  for (const r of loadScreens(stateDir, cfg.slug)) add(r);
+  if (spec) {
+    for (const path of probePaths(spec)) add({ name: nameForPath(path), path });
+    if (spec.readiness_path) add({ name: "ready", path: spec.readiness_path });
+  }
+  add({ name: "home", path: "/" });
+  return out.slice(0, cap);
+}
+
+const shQuote = (s: string) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const safeFile = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "shot";
+const BOX_TOUR_DIR = "/tmp/pdf-evidence-tour";
+
+/**
+ * Screenshot the product's key routes with agent-browser, in the lane the
+ * suite just ran in. Every failure is per-shot and non-fatal: these images
+ * are evidence for a human reviewer, not a gate. Returns the shots it
+ * actually captured.
+ */
+export async function captureTour(opts: {
+  routes: TourRoute[];
+  /** http://127.0.0.1:<port> of the product the scenario window is serving */
+  baseUrl: string;
+  /** host-lane output directory (the evidence run's tour/ dir) */
+  outDir: string;
+  lane: "host" | "box";
+  machineBash?: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>;
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  fullPage?: boolean;
+  mobile?: boolean;
+}): Promise<{ shots: EvidenceShot[]; skipped: string[]; note?: string }> {
+  if (opts.routes.length === 0) return { shots: [], skipped: [], note: "no routes to tour" };
+  const box = opts.lane === "box";
+  const dir = box ? BOX_TOUR_DIR : opts.outDir;
+  const mobile = !!opts.mobile;
+  const fullPage = opts.fullPage !== false;
+  const planned: { route: TourRoute; file: string; viewport: "desktop" | "mobile" }[] = [];
+  opts.routes.forEach((route, i) => {
+    const base = `${String(i + 1).padStart(2, "0")}-${safeFile(route.name)}`;
+    planned.push({ route, file: `${base}.png`, viewport: "desktop" });
+    if (mobile) planned.push({ route, file: `${base}-mobile.png`, viewport: "mobile" });
+  });
+
+  const lines = [
+    `command -v agent-browser >/dev/null 2>&1 || { echo TOUR_NO_BROWSER; exit 0; }`,
+    `mkdir -p ${shQuote(dir)}`,
+    `shot() {`,
+    `  __u="$1"; __f="$2"; __w="$3"; __full="$4"`,
+    `  if timeout 30 agent-browser open "$__u" >/dev/null 2>&1; then`,
+    `    if [ -n "$__w" ]; then timeout 30 agent-browser wait "$__w" >/dev/null 2>&1 || true; fi`,
+    `    if [ "$__full" = "1" ]; then timeout 60 agent-browser screenshot "$__f" --full >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; else timeout 60 agent-browser screenshot "$__f" >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; fi`,
+    `  else echo "TOUR_FAIL $__u"; fi`,
+    `}`,
+    `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
+  ];
+  for (const p of planned.filter((x) => x.viewport === "desktop")) {
+    const url = `${opts.baseUrl}${p.route.path}`;
+    const full = p.route.full_page ?? fullPage;
+    lines.push(`shot ${shQuote(url)} ${shQuote(join(dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
+  }
+  if (mobile) {
+    lines.push(`agent-browser set viewport 390 844 >/dev/null 2>&1 || true`);
+    for (const p of planned.filter((x) => x.viewport === "mobile")) {
+      const url = `${opts.baseUrl}${p.route.path}`;
+      const full = p.route.full_page ?? fullPage;
+      lines.push(`shot ${shQuote(url)} ${shQuote(join(dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
+    }
+  }
+  const script = lines.join("\n");
+
+  let stdout = "";
+  try {
+    if (box) {
+      const res = await opts.machineBash!(script, { timeoutMs: opts.timeoutMs ?? 180_000 });
+      stdout = res.stdout;
+      if (!stdout.includes("TOUR_NO_BROWSER")) {
+        // per-file fetch: the 4 MB stdout cap cannot carry a tar of full-page
+        // shots, and readRegularFile refuses anything but a real image
+        mkdirSync(opts.outDir, { recursive: true });
+        for (const p of planned) {
+          const bytes = await fetchBoxFile(opts.machineBash!, join(BOX_TOUR_DIR, p.file));
+          if (!bytes || !imageTypeOf(bytes)) continue;
+          const dest = join(opts.outDir, p.file);
+          mkdirSync(dirname(dest), { recursive: true });
+          writeFileSync(dest, bytes);
+        }
+      }
+    } else {
+      const res = await sh(["bash", "-c", script], {
+        env: opts.env,
+        inheritEnv: false,
+        timeoutMs: opts.timeoutMs ?? 180_000,
+        killGroup: true,
+      });
+      stdout = res.stdout;
+    }
+  } catch (e) {
+    return { shots: [], skipped: [], note: `tour transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}` };
+  }
+  if (stdout.includes("TOUR_NO_BROWSER")) return { shots: [], skipped: [], note: "agent-browser is not installed in this lane" };
+
+  mkdirSync(opts.outDir, { recursive: true });
+  const shots: EvidenceShot[] = [];
+  const skipped: string[] = [];
+  for (const p of planned) {
+    const file = join(opts.outDir, p.file);
+    const bytes = readRegularFile(file);
+    if (!bytes || !imageTypeOf(bytes)) {
+      skipped.push(`${p.route.path} (${p.viewport})`);
+      continue;
+    }
+    shots.push({
+      route: p.route.path,
+      name: p.route.name,
+      path: `tour/${p.file}`,
+      viewport: p.viewport,
+      bytes: bytes.length,
+    });
+  }
+  const note = skipped.length > 0 ? `some tour shots failed: ${skipped.slice(0, 4).join(", ")}` : undefined;
+  return { shots, skipped, note };
 }
 
 export interface AcceptanceDeps {
@@ -493,6 +861,10 @@ export function buildAcceptancePrompt(
       ? `No suite exists yet. AUTHOR one this run: write e2e tests (the \`e2e\` framework; a toolchain is installed — create \`package.json\` with {"type":"module"}, symlink the toolchain's node_modules with \`ln -sfn ${o.inBox ? boxToolchainDir() : hostToolchainDir()}/node_modules node_modules\`, add an \`e2e.config.ts\` whose target app.url reads process.env.APP_URL) into: ${o.outDir}. LAYOUT IS LOAD-BEARING: the framework's default test glob is \`tests/**/*.e2e.ts\` — put test files under a \`tests/\` subdirectory of the suite dir (files at the suite root collect nothing and the run errors NO_TESTS); \`e2e.config.ts\` sits at the suite root.`
       : `Last deterministic run: ${o.suiteSummary}. Extend or correct it in ${o.outDir} if it is stale against today's PRD — never delete tests to make a run pass. Keep the layout: tests under \`tests/\`, config at the suite root.`,
     "",
+    `## Success tour routes`,
+    "",
+    `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover, also write a \`screens.json\` into ${o.outDir} — an array like [{"name":"checkout","path":"/checkout","wait_for":"main"}] (path must start with /; wait_for and full_page are optional). The factory stores it in factory state and tours those routes on every green run.`,
+    "",
     `## Output contract (your final message — parseable, no extra prose after it)`,
     "",
     "After walking every PRD deliverable, end your final message EXACTLY with:",
@@ -515,7 +887,16 @@ export function buildAcceptancePrompt(
 async function acceptanceWindow(
   cfg: RepoConfig,
   deps: AcceptanceDeps,
-  args: { port: number; prd: string; machine: LapMachineLike | null; cwd: string }
+  args: {
+    port: number;
+    prd: string;
+    machine: LapMachineLike | null;
+    cwd: string;
+    /** evidence run dir (walk screenshots); absent = no evidence collection */
+    runDir?: string;
+    routes?: TourRoute[];
+    head?: string;
+  }
 ): Promise<string> {
   const stateDir = deps.stateDir;
   const slug = cfg.slug;
@@ -531,9 +912,50 @@ async function acceptanceWindow(
       env: args.machine ? undefined : acceptanceSuiteEnv(cfg, stateDir),
       machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
       secretsExports: args.machine ? renderSecretExports(readDeclaredRepoSecrets(stateDir, cfg), escapeSh) : undefined,
+      evidence: args.runDir ? { runDir: args.runDir } : undefined,
     });
     suiteSummary = suite.summary;
     deps.log(`acceptance suite: ${suiteSummary}`);
+    if (args.runDir) {
+      const notes = [...(suite.evidenceNotes ?? [])];
+      let shots: EvidenceShot[] = [];
+      if (suite.pass && cfg.acceptance?.screens !== false) {
+        try {
+          const tour = await captureTour({
+            routes: args.routes ?? tourRoutesFor(cfg, stateDir),
+            baseUrl: `http://127.0.0.1:${args.port}`,
+            outDir: join(args.runDir, "tour"),
+            lane: args.machine ? "box" : "host",
+            machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
+            env: args.machine ? undefined : acceptanceSuiteEnv(cfg, stateDir),
+            fullPage: cfg.acceptance?.screens_full_page !== false,
+            mobile: !!cfg.acceptance?.screens_mobile,
+          });
+          shots = tour.shots;
+          if (tour.note) notes.push(tour.note);
+        } catch (e) {
+          notes.push(`tour failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
+        }
+      }
+      try {
+        const manifest: EvidenceManifest = {
+          schema: 1,
+          slug,
+          run: basename(args.runDir),
+          kind: "acceptance",
+          head: args.head,
+          at: new Date().toISOString(),
+          suite: suite.report,
+          artifacts: suite.evidenceArtifacts ?? [],
+          tour: shots,
+          notes,
+        };
+        finalizeEvidence(args.runDir, manifest);
+        pruneEvidence(stateDir, slug);
+      } catch (e) {
+        deps.log(`evidence write failed (walk unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`);
+      }
+    }
   }
 
   // 2. the walk agent stage (recorded in stage_runs with lap_id 0)
@@ -633,11 +1055,16 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
   // the window's final agent text — the verdict source. The onReady seam
   // communicates pass/fail by return value, so the text rides a holder.
   const holder: { text: string } = { text: "" };
+  // the walk's visual evidence: suite artifacts + the success tour, stored
+  // outside the repo like every other acceptance artifact
+  const evidenceRun = newEvidenceRun("acceptance");
+  const runDir = evidenceDir(stateDir, slug, evidenceRun);
   // the walk's machine is issue-0: the marker is its only janitor protection
   return withAcceptanceMarker(stateDir, slug, async () => {
     try {
       const spec = loadScenario(join(stateDir, "repos", slug, runtimeFile));
       spec.port = resolveScenarioPort(spec, cfg.scenario.ports);
+      const routes = tourRoutesFor(cfg, stateDir, spec);
 
       if (machineMode) {
         machine = deps.openMachine!(cfg, (m) => deps.log(m));
@@ -657,7 +1084,7 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
           // the product in the box boots with the repo's own credentials
           secrets: readDeclaredRepoSecrets(stateDir, cfg),
           onReady: async ({ port }) => {
-            holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine, cwd: target.repoDir });
+            holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine, cwd: target.repoDir, runDir, routes, head: mainHead });
             return null; // the window's own verdict is parsed below; never fail the window here
           },
         });
@@ -685,7 +1112,7 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
             secrets: readDeclaredRepoSecrets(stateDir, cfg),
             wrap: envBuild ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) } : undefined,
             onReady: async ({ port }) => {
-              holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine: null, cwd: wt });
+              holder.text = await acceptanceWindow(cfg, deps, { port, prd, machine: null, cwd: wt, runDir, routes, head: mainHead });
               return null;
             },
           });
