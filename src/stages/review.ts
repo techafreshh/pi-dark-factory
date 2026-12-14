@@ -1,6 +1,6 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
-import { structureBudgetLines } from "../structure";
+import { structureContractLines } from "../structure";
 import { isUiIssue, resolveUiPolicy, uiContractLines } from "../ui-policy";
 import { renderRequiredSkills } from "../skill-policy";
 
@@ -44,12 +44,12 @@ export function parseDiscoveries(reviewText: string): Discovery[] {
 }
 
 /** UI laps require the reviewer to state an explicit visual verdict when the
- *  visual gate captured screenshots. When a `## Visual review` section
- *  exists, only a line inside it counts; a stray `VISUAL: PASS` in prose
- *  cannot satisfy the gate. Missing is treated as failure by tick. */
+ *  visual gate captured screenshots. The line must sit inside a
+ *  `## Visual review` / `### Visual review` section; a stray `VISUAL: PASS`
+ *  in prose cannot satisfy the gate. Missing is treated as failure by tick. */
 export function parseVisualVerdict(text: string): "pass" | "fail" | "missing" {
-  const section = /^##\s*Visual review\b[^\n]*\n([\s\S]*?)(?=^##\s|$)/im.exec(text)?.[1];
-  const scope = section ?? text;
+  const section = /^#{2,3}\s*Visual review\b[^\n]*\n([\s\S]*?)(?=^#{2,3}\s|$)/im.exec(text)?.[1];
+  const scope = section ?? "";
   const m = scope.match(/^[ \t]*VISUAL\s*:\s*(PASS|FAIL)\b/im);
   if (!m) return "missing";
   return m[1].toLowerCase() === "pass" ? "pass" : "fail";
@@ -176,8 +176,8 @@ export function buildReviewPrompt(
     "7. UI / visual quality — when the UI/visual gate applies, judge the visible product against the UI contract, approved library, tokens and screenshots (layout, IA/navigation, typography, spacing, responsive 375/390px, states, a11y). Structural slop or broken rendering is a HIGH finding that MUST reject; do not approve a UI diff on compilation or API probes alone.",
     "8. Safety on touched paths — no secrets, no unvalidated input, no newly exposed route or data without the issue asking for it.",
     "",
-    "## Structure budget (enforced by verify; judge the diff against it)",
-    ...structureBudgetLines(cfg),
+    "## Structure budget",
+    ...structureContractLines(cfg),
     "",
     "## Findings format (one per finding)",
     "`[CRITICAL|HIGH|MEDIUM] file:line — what is wrong and its consequence → the smallest correction.`",

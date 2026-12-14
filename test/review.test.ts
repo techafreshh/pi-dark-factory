@@ -44,6 +44,13 @@ describe("structure lens (the gate's review counterpart)", () => {
     expect(p).toContain("quality signals, never gates");
     expect(p).toContain("APPROVE and attach the MEDIUM findings");
   });
+
+  test("a disabled structure gate is not advertised", () => {
+    const off = { ...cfg, quality: { enabled: false } } as any;
+    const p = buildReviewPrompt(off, { number: 1, title: "t", body: "b" }, { plan: "p", scenarioSummary: "s", attempt: 1 });
+    expect(p).not.toContain("fail over 800");
+    expect(p).toContain("Structure gate is DISABLED");
+  });
 });
 
 describe("UI / visual review contract", () => {
@@ -104,11 +111,13 @@ describe("UI / visual review contract", () => {
     expect(p).toContain("VISUAL: PASS");
   });
 
-  test("parseVisualVerdict is lenient about surrounding text but requires PASS|FAIL", () => {
+  test("parseVisualVerdict requires the line inside a Visual review section", () => {
     expect(parseVisualVerdict("VERDICT: APPROVE\n## Visual review\nVISUAL: PASS\n- looks good")).toBe("pass");
-    expect(parseVisualVerdict("x\n  visual : fail")).toBe("fail");
+    expect(parseVisualVerdict("VERDICT: APPROVE\n### Visual review\n  visual : fail")).toBe("fail");
     expect(parseVisualVerdict("VERDICT: APPROVE\nno visual line")).toBe("missing");
     expect(parseVisualVerdict("VISUAL: MAYBE")).toBe("missing");
+    // no section: a stray line does not satisfy the gate
+    expect(parseVisualVerdict("VERDICT: APPROVE\nVISUAL: PASS\nlooks fine")).toBe("missing");
     // a stray line outside the section does not satisfy the gate
     expect(parseVisualVerdict("VISUAL: PASS\n## Visual review\nno verdict")).toBe("missing");
   });

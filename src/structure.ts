@@ -234,14 +234,29 @@ async function changedEntries(cwd: string, baseRef: string, headRef: string): Pr
 }
 
 /**
- * Line count at a git ref, or null when the path is absent/unreadable. The
- * count happens INSIDE the pipe: `sh` caps stdout at 2 MB, so buffering a
+ * A cheap binary check over the blob head. The old implementation skipped
+ * binary files via a NUL byte in the buffered text; the streaming rewrite
+ * must keep that exemption (docs/code-quality.md promises binary/absent
+ * paths are skipped, never guessed).
+ */
+async function isBinaryAt(cwd: string, ref: string, path: string): Promise<boolean> {
+  const r = await sh(
+    ["bash", "-c", 'git -C "$1" show "$2" 2>/dev/null | head -c 65536 | od -An -tx1 -v | grep -q " 00"', "_", cwd, `${ref}:${path}`],
+    { timeoutMs: 30_000 }
+  );
+  return r.code === 0;
+}
+
+/**
+ * Line count at a git ref, or null when the path is absent/unreadable/binary.
+ * The count happens INSIDE the pipe: `sh` caps stdout at 2 MB, so buffering a
  * multi-MB file here would silently truncate the count and fail open (a
  * 900-line / 2.7 MB file looked like 727 lines in review). `awk` streams the
  * blob and prints only the count; pipefail keeps an absent path/git error
  * distinguishable from an empty file.
  */
 async function lineCountAt(cwd: string, ref: string, path: string): Promise<number | null> {
+  if (await isBinaryAt(cwd, ref, path)) return null;
   const r = await sh(
     ["bash", "-c", 'set -o pipefail; git -C "$1" show "$2" 2>/dev/null | awk "END{print NR}"', "_", cwd, `${ref}:${path}`],
     { timeoutMs: 30_000 }
@@ -425,4 +440,14 @@ export function structureBudgetText(policy: ResolvedQuality): string[] {
 
 export function structureBudgetLines(cfg: Pick<RepoConfig, "quality">): string[] {
   return structureBudgetText(resolveQuality(cfg));
+}
+
+/** Prompt contract for the structure gate: the budgets when enabled, an
+ *  explicit disabled note when the repo opted out. Never announce a gate the
+ *  config turned off. */
+export function structureContractLines(cfg: Pick<RepoConfig, "quality">): string[] {
+  const policy = resolveQuality(cfg);
+  return policy.enabled
+    ? structureBudgetText(policy)
+    : ["- Structure gate is DISABLED for this repo (quality.enabled=false): no line budgets are enforced; do not sacrifice clarity to hit one."];
 }

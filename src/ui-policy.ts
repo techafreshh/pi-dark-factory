@@ -85,11 +85,17 @@ export function uiContractLines(cfg: Pick<RepoConfig, "ui">): string[] {
       "- UI libraries are DISABLED for this repo (config ui.enabled=false): build frontend from scratch with the stack this repo already has; never install component libraries or registry blocks.",
     ];
   }
+  const enforcement = [
+    policy.enforce ? "the ui gate requires Tailwind + the approved-library ledger (+ components.json for React/Next)" : "",
+    policy.visualGate ? "the visual gate captures desktop + 390×844 screenshots for review" : "",
+  ].filter(Boolean);
   return [
     "- Web frontends use Tailwind CSS + an approved library from the `ui` skill: React/Next → the shadcn family (coss primitives, efferd blocks, beUI motion; `components.json` registries); plain Tailwind → Preline. Never hand-roll page CSS or inline-style pages when this stack exists.",
     "- A web project's walking skeleton or an early design-foundation issue installs Tailwind + the approved library, creates `components.json` (React/Next) and `docs/UI_LIBRARY.md` (the pick + why + installed components), and establishes tokens, typography (clean sans for UI, serif for reading where appropriate), an app shell/navigation/IA, responsive 360px layout, and loading/empty/error/disabled states.",
     "- One component, one library source; never vendor paid/Pro blocks or add MCP servers. Screens/components live in feature modules — never pile every screen into one page or one `App.tsx`.",
-    "- verify enforces this on UI diffs: the ui gate requires Tailwind + the approved-library ledger (+ components.json for React/Next), and the visual gate captures desktop + 390×844 screenshots for review.",
+    ...(enforcement.length > 0
+      ? [`- verify enforces this on UI diffs: ${enforcement.join("; and ")}.`]
+      : ["- The UI enforcement and visual gates are disabled for this repo (ui.enforce=false, ui.visual_gate=false)."]),
   ];
 }
 
@@ -269,7 +275,10 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
       // configs must reference the plugin; stylesheets/templates must carry
       // a real directive (a comment containing the word is not a setup)
       if (TAILWIND_CONFIG_RE.test(p)) {
-        if (/\btailwindcss\b/i.test(text)) {
+        // a quoted package reference (require('tailwindcss'), from
+        // "tailwindcss", plugins: ["tailwindcss"]) or the v4 plugin package;
+        // a bare word in a comment is not a setup.
+        if (/(?:["']tailwindcss["']|@tailwindcss\/)/i.test(text)) {
           tailwind = true;
           break;
         }

@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
-import { MAX_BOX_IMAGE_BYTES } from "./evidence";
+import { MAX_BOX_IMAGE_BYTES, readRegularFile } from "./evidence";
 import { loadRepoConfig, resolveModels } from "./config";
 import { buildStageCmd } from "./env";
 import { sh } from "./sh";
@@ -57,6 +57,19 @@ export function openLapMachineFor(cfg: RepoConfig, issue: number, log: (m: strin
 }
 
 /**
+ * A screenshot-upload failure is an infra error only when it is a platform
+ * transport failure; a local evidence validation error (missing/oversized
+ * PNG) is the lap's own and may burn an attempt.
+ */
+export function visualEvidenceInfraError(e: unknown): InfraUnavailableError | null {
+  if (e instanceof InfraUnavailableError) return e;
+  const msg = String(e instanceof Error ? e.message : e);
+  return isInfraTransportText(msg)
+    ? new InfraUnavailableError(`review evidence transport failed: ${msg.slice(0, 300)}`, "ssh")
+    : null;
+}
+
+/**
  * Machine review runs inside the lap box, which cannot read host evidence
  * paths. Ship each PNG into a known in-box directory and return a visual
  * object whose paths point there. Per-file uploads keep every exec payload
@@ -67,8 +80,7 @@ export async function shipVisualEvidence(
   machine: LapMachineLike,
   visual: NonNullable<VerifyOutcome["visual"]>,
   issue: number
-): Promise<NonNullable<VerifyOutcome["visual"]>> {
-  const shots = visual.shots ?? [];
+): Promise<NonNullable<VerifyOutcome["visual"]>> {  const shots = visual.shots ?? [];
   if (!visual.dir || shots.length === 0) return visual;
   const hostDir = resolve(visual.dir);
   const boxDir = `/tmp/pdf-review-evidence/${issue}`;
@@ -80,12 +92,14 @@ export async function shipVisualEvidence(
     const rel = shot.path.replace(/^\.\//, "");
     if (!rel || rel.startsWith("/") || rel.split("/").includes("..")) continue;
     const hostPath = join(hostDir, rel);
-    if (!existsSync(hostPath)) continue;
-    const bytes = readFileSync(hostPath);
-    if (bytes.length === 0 || bytes.length > MAX_BOX_IMAGE_BYTES)
-      throw new Error(`screenshot ${rel} is ${bytes.length} bytes (limit ${MAX_BOX_IMAGE_BYTES}) — cannot ship it into the review machine`);
+    // evidence files are factory-generated, but the regular-file/symlink-safe
+    // reader is the same hardened boundary the e2e screenshots use
+    const bytes = readRegularFile(hostPath, MAX_BOX_IMAGE_BYTES);
+    if (!bytes) continue;
+    if (bytes.length === 0)
+      throw new Error(`screenshot ${rel} is empty — cannot ship it into the review machine`);
     const dest = join(boxDir, rel);
-    const script = `mkdir -p ${escapeSh(dirname(dest))} && printf %s ${escapeSh(bytes.toString("base64"))} | base64 -d > ${escapeSh(dest)}`;
+    const script = `mkdir -p ${escapeSh(dirname(dest))} && printf %s ${escapeSh(Buffer.from(bytes).toString("base64"))} | base64 -d > ${escapeSh(dest)}`;
     const res = await machine.bash(script, { timeoutMs: 60_000 });
     if (res.code !== 0)
       throw new Error(`screenshot upload failed for ${rel}: ${(res.stderr.trim() || res.stdout.trim()).slice(0, 200)}`);
@@ -790,7 +804,14 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
         reviewVisual = await shipVisualEvidence(machine, reviewVisual, n);
         repoReceipt(cfg.slug, stateDir, `lap #${n} shipped ${reviewVisual.shots.length} screenshot(s) into the review machine at ${reviewVisual.dir}`);
       } catch (e) {
-        lastError = `review evidence transport failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`;
+        const msg = String(e instanceof Error ? e.message : e);
+        // a platform/transport failure is infra, not the work: let the
+        // lap-level handler drop the claim and preserve the attempt budget.
+        // Only genuine local evidence errors (missing/oversized PNG) burn an
+        // attempt here.
+        const infra = visualEvidenceInfraError(e);
+        if (infra) throw infra;
+        lastError = `review evidence transport failed: ${msg.slice(0, 300)}`;
         deps.ledger.setIssue(cfg.repo, n, { last_error: lastError });
         repoReceipt(cfg.slug, stateDir, `lap #${n} failed at review evidence transport: ${lastError}`);
         continue outer;

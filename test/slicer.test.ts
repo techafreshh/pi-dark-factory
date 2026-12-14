@@ -56,7 +56,7 @@ describe("slicer structure contract", () => {
     expect(custom).toContain("warn at 200");
 
     const disabled = buildSlicerPrompt("PRD", 10, { quality: { enabled: false }, ui: { enabled: false } });
-    expect(disabled).toContain("Structure gate: DISABLED");
+    expect(disabled).toContain("structure gate is DISABLED");
     expect(disabled).toContain("UI libraries are DISABLED");
     expect(disabled).not.toContain("## UI — required");
   });

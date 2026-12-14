@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GhApi, CheckState } from "../src/gh";
 import type { CallStageFn } from "../src/tick";
-import { runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence } from "../src/tick";
+import { runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence, visualEvidenceInfraError } from "../src/tick";
+import { InfraUnavailableError } from "../src/machine";
 import { buildReviewPrompt } from "../src/stages/review";
 import { parseRepoConfig } from "../src/config";
 import { listClaimable, prioritizeDiscoveries } from "../src/stages/intake";
@@ -1042,6 +1043,12 @@ describe("fresh web repo (UI skill injection + UI gate + visual review gate)", (
 });
 
 describe("shipVisualEvidence (machine review)", () => {
+  test("transport failures defer as infra; local evidence errors stay attempts", () => {
+    expect(visualEvidenceInfraError(new InfraUnavailableError("x", "ssh"))).toBeInstanceOf(InfraUnavailableError);
+    expect(visualEvidenceInfraError(new Error("connect failed: connection closed"))).toBeInstanceOf(InfraUnavailableError);
+    expect(visualEvidenceInfraError(new Error("could not ship every screenshot (1/2)"))).toBeNull();
+  });
+
   test("copies every screenshot into the box and points the review prompt there", async () => {
     const hostDir = mkdtempSync(join(tmpdir(), "pdfreview-"));
     const evidence = join(hostDir, "evidence");

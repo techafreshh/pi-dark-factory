@@ -95,6 +95,15 @@ describe("uiContractLines", () => {
     const off = uiContractLines(cfg({ enabled: false })).join("\n");
     expect(off).toContain("DISABLED");
     expect(off).toContain("never install component libraries");
+
+    const noGates = uiContractLines(cfg({ enforce: false, visual_gate: false })).join("\n");
+    expect(noGates).toContain("disabled");
+    expect(noGates).not.toContain("the ui gate requires");
+    expect(noGates).not.toContain("visual gate captures");
+
+    const visualOnly = uiContractLines(cfg({ enforce: false })).join("\n");
+    expect(visualOnly).toContain("visual gate captures");
+    expect(visualOnly).not.toContain("the ui gate requires");
   });
 });
 
@@ -235,6 +244,22 @@ describe("runUiGate (real git)", () => {
     expect(r.tailwind).toBe(false);
     expect(r.ledger).toBe(false);
     expect(r.failures.map((f) => f.detail).join("\n")).toContain("Tailwind");
+  });
+
+  test("a tailwindcss comment in postcss.config.js does not satisfy Tailwind", async () => {
+    const { wt } = repo();
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" } }, null, 2));
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## beUI\n- Why: animated primitives\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "postcss.config.js"), "/* not really tailwindcss */\nmodule.exports = {};\n");
+    execSync("git add -A && git commit -m 'config comment'", { cwd: wt });
+    const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "postcss.config.js"]);
+    expect(r.pass).toBe(false);
+    expect(r.tailwind).toBe(false);
+    expect(r.ledger).toBe(true);
   });
 
   test("plain-Tailwind non-React repo needs Tailwind directives + Preline ledger, not components.json", async () => {

@@ -1,6 +1,6 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
-import { structureBudgetLines } from "../structure";
+import { structureContractLines } from "../structure";
 import { isUiIssue, resolveUiPolicy, uiContractLines } from "../ui-policy";
 import { renderRequiredSkills } from "../skill-policy";
 
@@ -61,8 +61,8 @@ export function buildImplementPrompt(
     "7. Before touching a file, check its size (`wc -l <file>`). If it is already over the hard cap, do not grow it: extract the relevant section into a module first, then add. If the plan missed that split, make it and note the deviation.",
     "8. New behavior goes in the module that owns it. Entrypoints only compose and register; never create a new god file or append a feature to one. Split by responsibility, not by line count.",
     "",
-    "## Structure budget (the verify gate enforces it)",
-    ...structureBudgetLines(cfg),
+    "## Structure budget",
+    ...structureContractLines(cfg),
     ...(uiIssue
       ? [
           "",

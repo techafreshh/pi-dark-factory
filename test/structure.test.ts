@@ -183,6 +183,17 @@ describe("runStructureGate (real git)", () => {
     expect(r.stats.find((s) => s.path === "server/src/huge-lines.ts")?.after).toBe(900);
   });
 
+  test("a binary file with a code extension is skipped, not counted", async () => {
+    const { wt } = repo();
+    const blob = Buffer.alloc(4096);
+    for (let i = 0; i < blob.length; i++) blob[i] = i % 7 === 0 ? 0 : 1;
+    writeFileSync(join(wt, "server", "src", "blob.ts"), blob);
+    execSync("git add -A && git commit -m blob", { cwd: wt });
+    const r = await gate(wt);
+    expect(r.pass).toBe(true);
+    expect(r.stats.find((s) => s.path === "server/src/blob.ts")?.after).toBeNull();
+  });
+
   test("a new under-cap file passes", async () => {
     const { wt } = repo();
     writeFileSync(join(wt, "server", "src", "module.ts"), bigFile(500));

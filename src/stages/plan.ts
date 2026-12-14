@@ -1,6 +1,6 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
-import { structureBudgetLines } from "../structure";
+import { structureContractLines } from "../structure";
 import { isUiIssue, resolveUiPolicy, uiContractLines } from "../ui-policy";
 import { renderRequiredSkills } from "../skill-policy";
 
@@ -112,8 +112,8 @@ export function buildPlanPrompt(
         ]
       : []),
     "",
-    "STRUCTURE (the verify gate enforces this):",
-    ...structureBudgetLines(cfg),
+    "STRUCTURE:",
+    ...structureContractLines(cfg),
     ...(uiIssue
       ? ["", "UI CONTRACT (the ui + visual gates enforce this):", ...uiContractLines(cfg)]
       : []),

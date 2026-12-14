@@ -105,12 +105,11 @@ export function buildSlicerPrompt(
     "- The final issue delivers the complete product described in the document.",
     "- Nothing new is a valid slice: only what the product document asks for.",
     "",
-    "STRUCTURE BUDGET — the factory's verify gate enforces it:",
     ...(quality.enabled
-      ? structureBudgetText(quality)
-      : ["- Structure gate: DISABLED for this repo (quality.enabled=false)."]),
+      ? ["STRUCTURE BUDGET — the factory's verify gate enforces it:", ...structureBudgetText(quality)]
+      : ["STRUCTURE: the structure gate is DISABLED for this repo (quality.enabled=false)."]),
     "",
-    "UI CONTRACT — the factory's ui + visual gates enforce it on web products:",
+    "UI CONTRACT:",
     ...uiContractLines(uiCfg),
     "",
     "ISSUE BODY CONTRACT — every issue body must contain these sections:",

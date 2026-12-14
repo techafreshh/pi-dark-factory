@@ -93,4 +93,17 @@ describe("UI contract in the prompts", () => {
     expect(impl).not.toContain("## UI / visual contract");
     expect(impl).toContain("UI libraries are DISABLED");
   });
+
+  test("quality.enabled=false does not advertise the structure gate", () => {
+    const off = parseRepoConfig(
+      { repo: "acme/app", models: { default: { provider: "x", model: "y" } }, quality: { enabled: false } },
+      "t"
+    );
+    const plan = buildPlanPrompt(off, issue);
+    expect(plan).not.toContain("fail over 800");
+    expect(plan).toContain("Structure gate is DISABLED");
+    const impl = buildImplementPrompt(off, issue, "PLAN", { attempt: 1, findings: null });
+    expect(impl).not.toContain("fail over 800");
+    expect(impl).toContain("Structure gate is DISABLED");
+  });
 });
