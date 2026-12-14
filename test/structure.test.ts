@@ -170,6 +170,19 @@ describe("runStructureGate (real git)", () => {
     expect((await gate(wt)).failures[0].detail).toContain("new source file");
   });
 
+  test("a multi-MB file is counted without sh's 2 MB stdout cap", async () => {
+    const { wt } = repo();
+    // 900 lines x ~3 KB = ~2.7 MB: above sh's OUT_CAP, so a buffered read
+    // would truncate the count (~727) and fail open.
+    const line = `export const x = "${"a".repeat(3000)}";\n`;
+    writeFileSync(join(wt, "server", "src", "huge-lines.ts"), line.repeat(900));
+    execSync("git add -A && git commit -m huge-lines", { cwd: wt });
+    const r = await gate(wt);
+    expect(r.pass).toBe(false);
+    expect(r.failures[0].detail).toContain("900");
+    expect(r.stats.find((s) => s.path === "server/src/huge-lines.ts")?.after).toBe(900);
+  });
+
   test("a new under-cap file passes", async () => {
     const { wt } = repo();
     writeFileSync(join(wt, "server", "src", "module.ts"), bigFile(500));

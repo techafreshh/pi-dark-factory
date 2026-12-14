@@ -142,6 +142,14 @@ describe("quality structure budgets", () => {
     ])
       expect(() => parseRepoConfig(raw(bad), "test")).toThrow(/quality/);
   });
+
+  test("quality must be a plain object; null resets to defaults", () => {
+    for (const bad of ["no", "false", 123, true, []])
+      expect(() => parseRepoConfig(raw(bad), "test")).toThrow(/quality/);
+    const reset = parseRepoConfig(raw(null), "test").quality!;
+    expect(reset.enabled).toBe(true);
+    expect(reset.max_file_lines).toBe(800);
+  });
 });
 
 describe("loadRepoConfig", () => {

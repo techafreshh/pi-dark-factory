@@ -82,11 +82,35 @@ describe("UI / visual review contract", () => {
     expect(p).not.toContain("## UI / visual review");
   });
 
+  test("a non-UI issue whose diff touched UI still gets the visual contract", () => {
+    const p = buildReviewPrompt(
+      cfg,
+      { number: 3, title: "Fix parser", body: "bug" },
+      {
+        plan: "p",
+        scenarioSummary: "s",
+        attempt: 1,
+        uiTouched: true,
+        visual: {
+          pass: true,
+          summary: "visual: 2 screenshots",
+          dir: "/tmp/ev",
+          shots: [{ route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop" }],
+        },
+      }
+    );
+    expect(p).toContain("## UI / visual review");
+    expect(p).toContain("### SKILL: ui");
+    expect(p).toContain("VISUAL: PASS");
+  });
+
   test("parseVisualVerdict is lenient about surrounding text but requires PASS|FAIL", () => {
     expect(parseVisualVerdict("VERDICT: APPROVE\n## Visual review\nVISUAL: PASS\n- looks good")).toBe("pass");
     expect(parseVisualVerdict("x\n  visual : fail")).toBe("fail");
     expect(parseVisualVerdict("VERDICT: APPROVE\nno visual line")).toBe("missing");
     expect(parseVisualVerdict("VISUAL: MAYBE")).toBe("missing");
+    // a stray line outside the section does not satisfy the gate
+    expect(parseVisualVerdict("VISUAL: PASS\n## Visual review\nno verdict")).toBe("missing");
   });
 
   test("the normal verdict parser is unchanged", () => {

@@ -1,5 +1,6 @@
-import { DEFAULT_QUALITY, structureBudgetText } from "./structure";
-import { uiContractLines } from "./ui-policy";
+import { resolveQuality, structureBudgetText } from "./structure";
+import { resolveUiPolicy, uiContractLines } from "./ui-policy";
+import type { RepoConfig } from "./types";
 
 export interface SlicedIssue {
   title: string;
@@ -47,12 +48,27 @@ export function parseSlicerOutput(text: string): SlicedIssue[] {
   return out;
 }
 
+export interface SlicerOpts {
+  parallel?: boolean;
+  /** the repo's effective quality policy (defaults when omitted) */
+  quality?: RepoConfig["quality"];
+  /** the repo's effective UI policy (defaults when omitted) */
+  ui?: RepoConfig["ui"];
+  /** legacy shorthand: false = ui.enabled=false */
+  uiEnabled?: boolean;
+}
+
 export function buildSlicerPrompt(
   prd: string,
   maxIssues: number,
-  opts: { parallel?: boolean; uiEnabled?: boolean } = {}
+  opts: SlicerOpts = {}
 ): string {
-  const uiEnabled = opts.uiEnabled !== false;
+  const quality = resolveQuality({ quality: opts.quality });
+  const uiCfg: Pick<RepoConfig, "ui"> = {
+    ui: opts.ui ?? (opts.uiEnabled === false ? { enabled: false } : undefined),
+  };
+  const uiPolicy = resolveUiPolicy(uiCfg);
+  const uiEnabled = uiPolicy.enabled;
   return [
     "You are the backlog slicer of an unattended software factory — an engineering lead decomposing the product document below into a build order that autonomous implementation laps can execute one issue at a time.",
     "",
@@ -90,10 +106,12 @@ export function buildSlicerPrompt(
     "- Nothing new is a valid slice: only what the product document asks for.",
     "",
     "STRUCTURE BUDGET — the factory's verify gate enforces it:",
-    ...structureBudgetText(DEFAULT_QUALITY),
+    ...(quality.enabled
+      ? structureBudgetText(quality)
+      : ["- Structure gate: DISABLED for this repo (quality.enabled=false)."]),
     "",
     "UI CONTRACT — the factory's ui + visual gates enforce it on web products:",
-    ...uiContractLines({ ui: { enabled: uiEnabled } }),
+    ...uiContractLines(uiCfg),
     "",
     "ISSUE BODY CONTRACT — every issue body must contain these sections:",
     "## Problem — what and why, in two sentences.",

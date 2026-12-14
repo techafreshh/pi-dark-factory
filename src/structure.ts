@@ -234,16 +234,21 @@ async function changedEntries(cwd: string, baseRef: string, headRef: string): Pr
 }
 
 /**
- * Line count at a git ref, or null when the path is binary/absent. `sh` caps
- * stdout at 2 MB; a source file that large is already orders of magnitude
- * over any sane cap, so a truncated count still fails the gate loudly.
+ * Line count at a git ref, or null when the path is absent/unreadable. The
+ * count happens INSIDE the pipe: `sh` caps stdout at 2 MB, so buffering a
+ * multi-MB file here would silently truncate the count and fail open (a
+ * 900-line / 2.7 MB file looked like 727 lines in review). `awk` streams the
+ * blob and prints only the count; pipefail keeps an absent path/git error
+ * distinguishable from an empty file.
  */
 async function lineCountAt(cwd: string, ref: string, path: string): Promise<number | null> {
-  const r = await sh(["git", "-C", cwd, "show", `${ref}:${path}`], { timeoutMs: 30_000 });
+  const r = await sh(
+    ["bash", "-c", 'set -o pipefail; git -C "$1" show "$2" 2>/dev/null | awk "END{print NR}"', "_", cwd, `${ref}:${path}`],
+    { timeoutMs: 30_000 }
+  );
   if (r.code !== 0) return null;
-  if (r.stdout.includes("\0")) return null; // binary
-  if (r.stdout === "") return 0;
-  return r.stdout.split("\n").length - (r.stdout.endsWith("\n") ? 1 : 0);
+  const n = Number(r.stdout.trim());
+  return Number.isFinite(n) ? n : null;
 }
 
 function softCap(kind: StructureKind, policy: ResolvedQuality): number {

@@ -135,6 +135,58 @@ describe("ui router suppression (config ui.enabled=false)", () => {
     expect(off).toContain("ignore the `ui` skill");
     expect(off).toContain("never install component libraries");
   });
+
+  test("quality.enabled=false does not announce the structure gate", () => {
+    const info = {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "x",
+      stage: "implement" as const,
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose" as const,
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+    };
+    const c = buildRuntimeContext({ ...cfg("compose"), quality: { enabled: false } } as any, info);
+    expect(c).toContain("Structure gate: DISABLED");
+    expect(c).not.toContain("source over 800 lines fail");
+    expect(c).not.toContain("may not grow");
+  });
+
+  test("disabled ui/visual gates are not advertised", () => {
+    const info = {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "Build the page",
+      stage: "implement" as const,
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose" as const,
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+      uiIssue: true,
+    };
+    const off = buildRuntimeContext({ ...cfg("compose"), ui: { enabled: false } } as any, info);
+    expect(off).toContain("UI libraries: DISABLED");
+    expect(off).not.toContain("ui (frontend diffs require Tailwind");
+    expect(off).not.toContain("visual (desktop");
+
+    const noGates = buildRuntimeContext(
+      { ...cfg("compose"), ui: { enforce: false, visual_gate: false } } as any,
+      info
+    );
+    expect(noGates).not.toContain("ui (frontend diffs require Tailwind");
+    expect(noGates).not.toContain("visual (desktop");
+  });
 });
 
 describe("instabox mode plumbing", () => {

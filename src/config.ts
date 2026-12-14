@@ -203,6 +203,12 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
   if (!raw.repo || !/^[^/\s]+\/[^/\s]+$/.test(raw.repo)) {
     throw new Error(`config at ${where}: "repo" must be owner/name`);
   }
+  // quality is a policy object, not a truthy string: a typo'd "false"/[]/123
+  // must not silently fall back to the gate defaults (the write-time contract
+  // is fail-fast, same as ui/discoveries). null = reset to defaults, which is
+  // how the dashboard's deep-diff deletes the block.
+  if (raw.quality !== undefined && raw.quality !== null && (typeof raw.quality !== "object" || Array.isArray(raw.quality)))
+    throw new Error(`config quality must be an object (or null to reset to defaults); got ${JSON.stringify(raw.quality)}`);
   const cfg: RepoConfig = {
     repo: raw.repo,
     slug: raw.slug ?? raw.repo.split("/")[1],

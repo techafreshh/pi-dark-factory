@@ -80,4 +80,17 @@ describe("UI contract in the prompts", () => {
     const repair = buildImplementPrompt(cfg, uiIssue, "PLAN", { attempt: 2, findings: "ui: missing tailwind" });
     expect(repair).toContain("EXCEPT a ui/visual-gate finding");
   });
+
+  test("ui.enabled=false removes the UI plan/implement sections", () => {
+    const off = parseRepoConfig(
+      { repo: "acme/app", models: { default: { provider: "x", model: "y" } }, ui: { enabled: false } },
+      "t"
+    );
+    const plan = buildPlanPrompt(off, uiIssue);
+    expect(plan).not.toContain("## UI / layout plan");
+    expect(plan).not.toContain("agent-browser screenshots");
+    const impl = buildImplementPrompt(off, uiIssue, "PLAN", { attempt: 1, findings: null });
+    expect(impl).not.toContain("## UI / visual contract");
+    expect(impl).toContain("UI libraries are DISABLED");
+  });
 });

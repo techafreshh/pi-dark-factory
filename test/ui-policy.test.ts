@@ -41,11 +41,14 @@ describe("isUiPath", () => {
       "public/index.html",
       "client/src/pages/Home.vue",
       "src/widgets/Chart.svelte",
+      "pages/api/Widget.tsx",
     ])
       expect(isUiPath(p), p).toBe(true);
     for (const p of [
       "server/src/app.ts",
       "app/api/items/route.ts",
+      "pages/api/users.ts",
+      "src/pages/api/users.ts",
       "src/styles.test.ts",
       "web/src/App.test.tsx",
       "dist/assets/index.js",
@@ -68,14 +71,15 @@ describe("isUiIssue", () => {
 });
 
 describe("uiRouteHints", () => {
-  test("extracts non-API routes from issue text and ignores URLs/prose", () => {
+  test("extracts non-API concrete routes from issue text and ignores URLs/placeholders", () => {
     const hints = uiRouteHints({
-      title: "Reader page at /items/:id/read",
-      body: "Also see `/library`, /api/health and https://example.com/x, plus /dashboard.",
+      title: "Reader page at /items/123/read",
+      body: "Also see `/library`, /api/health and https://example.com/x, plus /dashboard and the template /items/:id/read.",
     });
-    expect(hints).toContain("/items/:id/read");
+    expect(hints).toContain("/items/123/read");
     expect(hints).toContain("/library");
     expect(hints).toContain("/dashboard");
+    expect(hints).not.toContain("/items/:id/read");
     expect(hints.some((h) => h.startsWith("/api"))).toBe(false);
     expect(hints.some((h) => h.includes("example.com"))).toBe(false);
   });
@@ -214,6 +218,23 @@ describe("runUiGate (real git)", () => {
     const enforceOff = await gate(wt, ["web/src/App.tsx"], cfg({ enforce: false }));
     expect(enforceOff.pass).toBe(true);
     expect(enforceOff.summary).toContain("ui.enforce=false");
+  });
+
+  test("a bare tailwindcss word or an unlabelled 'why' does not satisfy the contract", async () => {
+    const { wt } = repo();
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" } }, null, 2));
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## beUI\nWe chose it because why not.\n");
+    writeFileSync(join(wt, "web", "src", "index.css"), "/* not tailwindcss */\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    execSync("git add -A && git commit -m 'fake setup'", { cwd: wt });
+    const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "web/src/index.css"]);
+    expect(r.pass).toBe(false);
+    expect(r.tailwind).toBe(false);
+    expect(r.ledger).toBe(false);
+    expect(r.failures.map((f) => f.detail).join("\n")).toContain("Tailwind");
   });
 
   test("plain-Tailwind non-React repo needs Tailwind directives + Preline ledger, not components.json", async () => {

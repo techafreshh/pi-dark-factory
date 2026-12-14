@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GhApi, CheckState } from "../src/gh";
 import type { CallStageFn } from "../src/tick";
-import { runWithConcurrency, runChain, prepareRepo, tickRepo } from "../src/tick";
+import { runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence } from "../src/tick";
+import { buildReviewPrompt } from "../src/stages/review";
+import { parseRepoConfig } from "../src/config";
 import { listClaimable, prioritizeDiscoveries } from "../src/stages/intake";
 import { issueDir } from "../src/gitws";
 import { Ledger } from "../src/ledger";
@@ -926,7 +928,7 @@ describe("expected-secret gate (per-repo product secrets)", () => {
 });
 
 describe("fresh web repo (UI skill injection + UI gate + visual review gate)", () => {
-  test("a UI lap gets inlined skills + screenshots and rejects APPROVE without VISUAL: PASS", async () => {
+  test("a UI lap gets inlined skills + screenshots and re-asks APPROVE without VISUAL: PASS", async () => {
     const w = makeWorld({ attempts: 2 });
     w.gh.issues = [
       {
@@ -1022,8 +1024,12 @@ describe("fresh web repo (UI skill injection + UI gate + visual review gate)", (
       expect(reviewPrompts[0]).toContain("## UI / visual review");
       expect(reviewPrompts[0]).toContain("Visual gate evidence");
       expect(reviewPrompts[0]).toContain(".png");
-      // the first review was flipped to REJECT by the visual gate; the second passed
-      expect(w.gh.comments.some((c) => c.includes("VERDICT: REJECT"))).toBe(true);
+      // the first APPROVE lacked VISUAL: PASS; tick re-asked the reviewer
+      // instead of burning an implement attempt
+      expect(reviewPrompts.length).toBe(2);
+      expect(reviewPrompts[1]).toContain("Reviewer correction");
+      expect(w.calls.filter((c) => c.stage === "implement").length).toBe(1);
+      expect(w.gh.comments.some((c) => c.includes("VERDICT: APPROVE"))).toBe(true);
       expect(w.gh.comments.some((c) => c.includes("VISUAL: PASS"))).toBe(true);
       // screenshot evidence survived into factory state
       const runs = readdirSync(join(w.stateDir, "repos", "toy", "evidence"));
@@ -1033,4 +1039,55 @@ describe("fresh web repo (UI skill injection + UI gate + visual review gate)", (
       process.env.PATH = oldPath;
     }
   }, 60000);
+});
+
+describe("shipVisualEvidence (machine review)", () => {
+  test("copies every screenshot into the box and points the review prompt there", async () => {
+    const hostDir = mkdtempSync(join(tmpdir(), "pdfreview-"));
+    const evidence = join(hostDir, "evidence");
+    mkdirSync(join(evidence, "tour"), { recursive: true });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    writeFileSync(join(evidence, "tour", "01-home.png"), png);
+    writeFileSync(join(evidence, "tour", "01-home-mobile.png"), png);
+    const machine = {
+      bash: async (script: string) => {
+        const p = Bun.spawn(["bash", "-c", script], { stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+        return { code, stdout, stderr, timedOut: false };
+      },
+    } as any;
+    const issue = 4242;
+    try {
+      const shipped = await shipVisualEvidence(
+        machine,
+        {
+          pass: true,
+          summary: "visual: 2 screenshots",
+          dir: evidence,
+          shots: [
+            { route: "/", name: "home", path: "tour/01-home.png", viewport: "desktop" },
+            { route: "/", name: "home", path: "tour/01-home-mobile.png", viewport: "mobile" },
+          ],
+        },
+        issue
+      );
+      expect(shipped.dir).toBe(`/tmp/pdf-review-evidence/${issue}`);
+      expect(existsSync(join(shipped.dir!, "tour", "01-home.png"))).toBe(true);
+      expect(existsSync(join(shipped.dir!, "tour", "01-home-mobile.png"))).toBe(true);
+
+      const cfg = parseRepoConfig({ repo: "acme/toy", models: { default: { provider: "x", model: "y" } } }, "t");
+      const prompt = buildReviewPrompt(
+        cfg,
+        { number: issue, title: "Fix filter crash", body: "backend only" },
+        { plan: "p", scenarioSummary: "s", attempt: 1, uiTouched: true, visual: shipped }
+      );
+      const paths = [...prompt.matchAll(/\/tmp\/pdf-review-evidence\/\d+\/tour\/[\w.-]+\.png/g)].map((m) => m[0]);
+      expect(paths.length).toBe(2);
+      for (const p of paths) expect(existsSync(p)).toBe(true);
+      expect(prompt).not.toContain(evidence); // no host path leaks into the machine prompt
+    } finally {
+      rmSync(hostDir, { recursive: true, force: true });
+      rmSync(`/tmp/pdf-review-evidence/${issue}`, { recursive: true, force: true });
+    }
+  });
 });

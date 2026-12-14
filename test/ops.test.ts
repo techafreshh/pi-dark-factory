@@ -234,6 +234,16 @@ describe("opsModels + roster validation (live model discovery — no hardcoded r
     await expect(opsSetConfig(state, "demo", { ui: { visual_gate: 1 } })).rejects.toThrow(/ui\.visual_gate must be true or false/);
     await expect(opsSetConfig(state, "demo", { ui: true })).rejects.toThrow(/ui must be an object/);
   });
+
+  test("a config patch rejects a non-object quality and null resets the gate policy", async () => {
+    seedConfig();
+    for (const bad of ["no", "false", 123, true, []])
+      await expect(opsSetConfig(state, "demo", { quality: bad })).rejects.toThrow(/quality must be an object/);
+    const changed = await opsSetConfig(state, "demo", { quality: { max_file_lines: 500 } });
+    expect(changed.config.quality.max_file_lines).toBe(500);
+    await opsSetConfig(state, "demo", { quality: null });
+    expect(opsGetConfig(state, "demo").config.quality!.max_file_lines).toBe(800);
+  });
 });
 
 describe("opsGetConfig (the read verb)", () => {

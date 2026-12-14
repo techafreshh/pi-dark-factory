@@ -1,7 +1,7 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
 import { structureBudgetLines } from "../structure";
-import { isUiIssue, uiContractLines } from "../ui-policy";
+import { isUiIssue, resolveUiPolicy, uiContractLines } from "../ui-policy";
 import { renderRequiredSkills } from "../skill-policy";
 
 export const IMPLEMENTER_SYSTEM = [
@@ -38,7 +38,8 @@ export function buildImplementPrompt(
         opts.findings,
       ]
     : [];
-  const uiIssue = isUiIssue(issue);
+  const uiPolicy = resolveUiPolicy(cfg);
+  const uiIssue = uiPolicy.enabled && isUiIssue(issue);
   const skills = renderRequiredSkills(cfg, issue, "implement", { findings: opts.findings });
   return [
     `Implement GitHub issue #${issue.number} — ${issue.title}`,
@@ -73,6 +74,7 @@ export function buildImplementPrompt(
           "- Verify visibly: run the app, use `agent-browser` to open each changed route at desktop (1280×720) and 390×844 mobile, inspect nav/layout/content, and capture screenshots if the environment allows. Run the `web-design-guidelines` audit over your changed files and fix its real findings. Report what you saw under a `Visual check:` line in your final summary.",
         ]
       : []),
+    ...(!uiPolicy.enabled ? ["", "## UI libraries", ...uiContractLines(cfg)] : []),
     ...(skills ? ["", skills] : []),
     "",
     "",

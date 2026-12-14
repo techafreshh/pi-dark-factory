@@ -1,12 +1,13 @@
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { MAX_BOX_IMAGE_BYTES } from "./evidence";
 import { loadRepoConfig, resolveModels } from "./config";
 import { buildStageCmd } from "./env";
 import { sh } from "./sh";
 import { Gh, type GhApi } from "./gh";
 import { branchName, issueDir, sessionDir as sessionDirOf, sourceDir, sourceDir as sourceDirOf, worktreeDir, addWorktree, changedPaths, changedPathsFromRef, commitsAhead, commitsAheadRef, ensureSource, fetchBranch, lockfileOnly, pushBranch, removeWorktree, supersedeIssueFiles, uncommitted, withSourceLock } from "./gitws";
 import { machineNameFor } from "./instabox";
-import { buildMachineEnvFile, InfraUnavailableError, isInfraTransportText, openLapMachine, rebaseScriptFor, repoDirFor, resetToBaseScriptFor, type LapMachineLike } from "./machine";
+import { buildMachineEnvFile, InfraUnavailableError, isInfraTransportText, openLapMachine, rebaseScriptFor, repoDirFor, resetToBaseScriptFor, escapeSh, type LapMachineLike } from "./machine";
 import { openBoxdLapMachine } from "./machine-boxd";
 import { openDaytonaLapMachine } from "./machine-daytona";
 import { openE2bLapMachine } from "./machine-e2b";
@@ -53,6 +54,46 @@ export function openLapMachineFor(cfg: RepoConfig, issue: number, log: (m: strin
     default:
       return openLapMachine(cfg, issue, log, lapId, stateDir);
   }
+}
+
+/**
+ * Machine review runs inside the lap box, which cannot read host evidence
+ * paths. Ship each PNG into a known in-box directory and return a visual
+ * object whose paths point there. Per-file uploads keep every exec payload
+ * small; a missing/oversized/failed shot is an infra error (the reviewer
+ * cannot inspect what it was told to inspect), never a silent host path.
+ */
+export async function shipVisualEvidence(
+  machine: LapMachineLike,
+  visual: NonNullable<VerifyOutcome["visual"]>,
+  issue: number
+): Promise<NonNullable<VerifyOutcome["visual"]>> {
+  const shots = visual.shots ?? [];
+  if (!visual.dir || shots.length === 0) return visual;
+  const hostDir = resolve(visual.dir);
+  const boxDir = `/tmp/pdf-review-evidence/${issue}`;
+  const prep = await machine.bash(`rm -rf ${escapeSh(boxDir)} && mkdir -p ${escapeSh(boxDir)}`, { timeoutMs: 30_000 });
+  if (prep.code !== 0)
+    throw new Error(`could not prepare the review evidence dir in the box: ${(prep.stderr.trim() || prep.stdout.trim()).slice(0, 200)}`);
+  const shipped: typeof shots = [];
+  for (const shot of shots) {
+    const rel = shot.path.replace(/^\.\//, "");
+    if (!rel || rel.startsWith("/") || rel.split("/").includes("..")) continue;
+    const hostPath = join(hostDir, rel);
+    if (!existsSync(hostPath)) continue;
+    const bytes = readFileSync(hostPath);
+    if (bytes.length === 0 || bytes.length > MAX_BOX_IMAGE_BYTES)
+      throw new Error(`screenshot ${rel} is ${bytes.length} bytes (limit ${MAX_BOX_IMAGE_BYTES}) — cannot ship it into the review machine`);
+    const dest = join(boxDir, rel);
+    const script = `mkdir -p ${escapeSh(dirname(dest))} && printf %s ${escapeSh(bytes.toString("base64"))} | base64 -d > ${escapeSh(dest)}`;
+    const res = await machine.bash(script, { timeoutMs: 60_000 });
+    if (res.code !== 0)
+      throw new Error(`screenshot upload failed for ${rel}: ${(res.stderr.trim() || res.stdout.trim()).slice(0, 200)}`);
+    shipped.push({ ...shot, path: rel });
+  }
+  if (shipped.length !== shots.length)
+    throw new Error(`could not ship every screenshot into the review machine (${shipped.length}/${shots.length})`);
+  return { ...visual, dir: boxDir, shots: shipped };
 }
 
 export interface CallStageArgs {
@@ -738,9 +779,23 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       repoReceipt(cfg.slug, stateDir, `attempt ${attempt} verify green — HEAD=${head} PR-head=${(v.provenance.prHead ?? "?").slice(0, 10)} evidence=${v.provenance.sidecar}${v.structure ? `; ${v.structure.summary.split(" — ")[0]}` : ""}${v.ui ? `; ${v.ui.summary}` : ""}${v.visual ? `; ${v.visual.summary}` : ""}`);
     }
 
-    // ---- REVIEW (independent, read-only; unparseable → re-ask up to 5× → fail closed as REJECT)
+    // ---- REVIEW (independent, read-only; unparseable/visual-missing → re-ask up to 5× → fail closed as REJECT)
     phase = "review";
     const revModels = resolveModels(cfg, "review");
+    let reviewVisual = v.visual
+      ? { ...v.visual, ...(v.visual.dir ? { dir: resolve(v.visual.dir) } : {}) }
+      : undefined;
+    if (machine && reviewVisual && (reviewVisual.shots?.length ?? 0) > 0) {
+      try {
+        reviewVisual = await shipVisualEvidence(machine, reviewVisual, n);
+        repoReceipt(cfg.slug, stateDir, `lap #${n} shipped ${reviewVisual.shots.length} screenshot(s) into the review machine at ${reviewVisual.dir}`);
+      } catch (e) {
+        lastError = `review evidence transport failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`;
+        deps.ledger.setIssue(cfg.repo, n, { last_error: lastError });
+        repoReceipt(cfg.slug, stateDir, `lap #${n} failed at review evidence transport: ${lastError}`);
+        continue outer;
+      }
+    }
     const revPrompt = buildReviewPrompt(cfg, issue, {
       plan,
       scenarioSummary:
@@ -748,53 +803,66 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
         (v.e2e ? `\n${v.e2e.summary}` : "") +
         (v.structure ? `\n${v.structure.summary}` : "") +
         (v.ui ? `\n${v.ui.summary}` : "") +
-        (v.visual ? `\n${v.visual.summary}` : ""),
+        (reviewVisual ? `\n${reviewVisual.summary}` : ""),
       attempt,
-      visual: v.visual
+      visual: reviewVisual
         ? {
-            pass: v.visual.pass,
-            summary: v.visual.summary,
-            dir: v.visual.dir,
-            shots: v.visual.shots,
+            pass: reviewVisual.pass,
+            summary: reviewVisual.summary,
+            dir: reviewVisual.dir,
+            shots: reviewVisual.shots,
           }
         : undefined,
+      uiTouched: !!v.ui?.files.length || !!reviewVisual,
     });
     const reviewContext = contextFor("review", attempt, machine ? repoDirFor(cfg) : worktree!);
-  const callReview = () =>
-    machine
-      ? machine.callStage("review", {
-          models: revModels,
-          prompt: reviewContext + "\n\n---\n\n" + revPrompt,
-          systemPrompt: REVIEWER_SYSTEM,
-          // explicit list (was implicit before: the machine reviewer ran on
-          // pi's own defaults) — keeps review read-only AND web-grounded
-          tools: stageTools(cfg, "review", extensionPresent()),
-          timeoutMs: stageMinutes(cfg, "review") * 60_000,
-        })
-      : deps.callStage("review", {
-          models: revModels,
-          prompt: revPrompt,
-          systemPrompt: REVIEWER_SYSTEM,
-          cwd: worktree!,
-          tools: stageTools(cfg, "review", ensureHostExtension()),
-          sessionDir: sessDir,
-          name: `pdf-${cfg.slug}-${n}-rev-${runTag}`,
-          runtimeContext: reviewContext,
-        });
-    let revRes = await runStage("review", attempt, revModels, callReview);
+    const callReview = (extra = "") =>
+      machine
+        ? machine.callStage("review", {
+            models: revModels,
+            prompt: reviewContext + "\n\n---\n\n" + revPrompt + extra,
+            systemPrompt: REVIEWER_SYSTEM,
+            // explicit list (was implicit before: the machine reviewer ran on
+            // pi's own defaults) — keeps review read-only AND web-grounded
+            tools: stageTools(cfg, "review", extensionPresent()),
+            timeoutMs: stageMinutes(cfg, "review") * 60_000,
+          })
+        : deps.callStage("review", {
+            models: revModels,
+            prompt: revPrompt + extra,
+            systemPrompt: REVIEWER_SYSTEM,
+            cwd: worktree!,
+            tools: stageTools(cfg, "review", ensureHostExtension()),
+            sessionDir: sessDir,
+            name: `pdf-${cfg.slug}-${n}-rev-${runTag}`,
+            runtimeContext: reviewContext,
+          });
+    let revRes = await runStage("review", attempt, revModels, () => callReview());
     {
       const raw = (revRes as PiStageResult & { raw?: string }).raw;
       if (raw) writeFileSync(join(issueDir(stateDir, cfg.slug, n), `review-${attempt}.jsonl`), raw);
     }
     let reask = 0;
-    while (
-      revRes.outcome.kind === "ok" &&
-      parseVerdict(revRes.outcome.text).verdict === "unparseable" &&
-      reask < REVIEW_REASKS
-    ) {
+    const reviewReaskReason = (text: string): "unparseable" | "visual" | null => {
+      const verdict = parseVerdict(text).verdict;
+      if (verdict === "unparseable") return "unparseable";
+      if (reviewVisual && verdict === "approve" && parseVisualVerdict(text) === "missing") return "visual";
+      return null;
+    };
+    while (revRes.outcome.kind === "ok" && reask < REVIEW_REASKS) {
+      const reason = reviewReaskReason(revRes.outcome.text);
+      if (!reason) break;
       reask++;
-      repoReceipt(cfg.slug, stateDir, `lap #${n} review verdict unparseable — re-ask ${reask}/${REVIEW_REASKS}`);
-      revRes = await runStage("review", attempt, revModels, callReview);
+      repoReceipt(
+        cfg.slug,
+        stateDir,
+        `lap #${n} ${reason === "unparseable" ? "review verdict unparseable" : "APPROVE without VISUAL: PASS"} — re-ask ${reask}/${REVIEW_REASKS}`
+      );
+      const extra =
+        reason === "visual"
+          ? "\n\n## Reviewer correction\nYour previous reply APPROVED but did not include the required `## Visual review` section with `VISUAL: PASS` or `VISUAL: FAIL`. Re-open every screenshot listed above and reply again with the verdict and the visual section."
+          : "";
+      revRes = await runStage("review", attempt, revModels, () => callReview(extra));
     }
     if (revRes.outcome.kind !== "ok") {
       lastError = `review stage failed: ${"error" in revRes.outcome ? revRes.outcome.error : revRes.outcome.kind}`;
@@ -809,7 +877,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     }
     // the visual review gate: when verify captured screenshots, an APPROVE
     // must carry an explicit VISUAL: PASS. Missing or FAIL fails closed.
-    if (v.visual && verdict.verdict === "approve") {
+    if (reviewVisual && verdict.verdict === "approve") {
       const visualVerdict = parseVisualVerdict(revRes.outcome.text);
       if (visualVerdict !== "pass") {
         verdict.verdict = "reject";
@@ -889,7 +957,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       // time, each on a branch that contains the CURRENT main and was
       // verified there (docs/parallel-mode.md, "Merge queue")
       const landing = await opts.lane.mergeQueue.run(n, lapId, (set) =>
-        landViaQueue({ cfg, stateDir, deps, n, pr: pr!, machine: machine!, verified: v, attempt, lapId, set })
+        landViaQueue({ cfg, stateDir, deps, n, pr: pr!, machine: machine!, verified: v, attempt, lapId, issueInfo: { title: issue.title, body: issue.body }, set })
       );
       if (landing.kind === "merged") {
         opts.lane.mergeQueue.noteMerged(n, issue.title);
@@ -1162,9 +1230,12 @@ async function landViaQueue(a: {
   verified: VerifyOutcome;
   attempt: number;
   lapId: number;
+  /** issue prose for verify's visual route hints (the re-verify must capture
+   *  the same evidence set as the lap that was reviewed) */
+  issueInfo?: { title?: string; body?: string };
   set: (state: MergeQueueState, detail?: string) => void;
 }): Promise<Landing> {
-  const { cfg, stateDir, deps, n, pr, machine, set } = a;
+  const { cfg, stateDir, deps, n, pr, machine, issueInfo, set } = a;
   const src = sourceDir(stateDir, cfg.slug);
   const base = cfg.default_branch;
   const branch = branchName(n);
@@ -1203,7 +1274,7 @@ async function landViaQueue(a: {
       return { kind: "refused", error: `merge refused: PR #${pr} never showed the rebased head ${sha.slice(0, 10)}` };
     }
     set("reverifying");
-    const v2 = await runVerify(cfg, deps.gh, { stateDir, issue: n, machine, pr, attempt: a.attempt, lapId: a.lapId });
+    const v2 = await runVerify(cfg, deps.gh, { stateDir, issue: n, issueInfo, machine, pr, attempt: a.attempt, lapId: a.lapId });
     if (!v2.pass) {
       const summary = v2.failures.map((f) => `[${f.gate}] ${f.detail}`).join("\n");
       set("bounced", `re-verify failed: ${summary.slice(0, 300)}`);

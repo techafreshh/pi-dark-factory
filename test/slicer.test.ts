@@ -47,6 +47,20 @@ describe("slicer structure contract", () => {
     expect(p).toContain("fail over 800");
   });
 
+  test("uses the repo's effective quality/ui policy, not fleet defaults", () => {
+    const custom = buildSlicerPrompt("PRD", 10, {
+      quality: { max_file_lines: 500, soft_file_lines: 200 },
+      ui: { enabled: true },
+    });
+    expect(custom).toContain("fail over 500");
+    expect(custom).toContain("warn at 200");
+
+    const disabled = buildSlicerPrompt("PRD", 10, { quality: { enabled: false }, ui: { enabled: false } });
+    expect(disabled).toContain("Structure gate: DISABLED");
+    expect(disabled).toContain("UI libraries are DISABLED");
+    expect(disabled).not.toContain("## UI — required");
+  });
+
   test("web products get a Tailwind + approved-library design foundation and every UI issue a ## UI section", () => {
     const p = buildSlicerPrompt("PRD", 10);
     expect(p).toContain("design-foundation issue");

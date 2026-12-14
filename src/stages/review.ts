@@ -44,9 +44,13 @@ export function parseDiscoveries(reviewText: string): Discovery[] {
 }
 
 /** UI laps require the reviewer to state an explicit visual verdict when the
- *  visual gate captured screenshots. Missing is treated as failure by tick. */
+ *  visual gate captured screenshots. When a `## Visual review` section
+ *  exists, only a line inside it counts; a stray `VISUAL: PASS` in prose
+ *  cannot satisfy the gate. Missing is treated as failure by tick. */
 export function parseVisualVerdict(text: string): "pass" | "fail" | "missing" {
-  const m = text.match(/^[ \t]*VISUAL\s*:\s*(PASS|FAIL)\b/im);
+  const section = /^##\s*Visual review\b[^\n]*\n([\s\S]*?)(?=^##\s|$)/im.exec(text)?.[1];
+  const scope = section ?? text;
+  const m = scope.match(/^[ \t]*VISUAL\s*:\s*(PASS|FAIL)\b/im);
   if (!m) return "missing";
   return m[1].toLowerCase() === "pass" ? "pass" : "fail";
 }
@@ -101,11 +105,15 @@ export function buildReviewPrompt(
       dir?: string;
       shots?: { route: string; name: string; path: string; viewport: string }[];
     };
+    /** the diff touched frontend files (verify's ui/visual gate) even when
+     *  the issue prose does not classify as UI */
+    uiTouched?: boolean;
   }
 ): string {
   const uiIssue = isUiIssue(issue);
   const uiPolicy = resolveUiPolicy(cfg);
-  const skills = renderRequiredSkills(cfg, issue, "review");
+  const uiReview = uiPolicy.enabled && (uiIssue || !!opts.uiTouched || !!opts.visual);
+  const skills = renderRequiredSkills(cfg, issue, "review", { uiTouched: !!opts.uiTouched || !!opts.visual });
   const visualShots = opts.visual?.shots ?? [];
   return [
     `Review the implementation of GitHub issue #${issue.number} — ${issue.title}.`,
@@ -129,10 +137,10 @@ export function buildReviewPrompt(
           ),
         ]
       : []),
-    ...(uiIssue && uiPolicy.enabled
+    ...(uiReview
       ? [
           "",
-          "## UI / visual review (required for this UI issue)",
+          "## UI / visual review (required for this UI change)",
           ...uiContractLines(cfg),
           "- Read `docs/UI_LIBRARY.md` and the changed UI source (`git diff`, components, tokens, layouts). When screenshots were captured, inspect them with the read tool (desktop and 390×844 mobile) — do not approve from compilation alone.",
           "- HIGH findings that MUST reject: raw/unstyled native controls where Tailwind + the approved library exist; missing page layout/max-width/padding/alignment; mismatched fonts/tokens/inconsistent theme; no navigation/app shell/IA; one monolithic page/App.tsx with all screens stacked; horizontal overflow at 360px; missing loading/empty/error/disabled states; hand-rolled inline/plain CSS instead of Tailwind + library components; missing `docs/UI_LIBRARY.md` ledger update or `components.json`; mixing two libraries inside one component or vendoring paid/Pro blocks.",
@@ -165,7 +173,7 @@ export function buildReviewPrompt(
     "4. Conventions — the diff mirrors the repo's house style (the plan's `Patterns to follow` is the reference).",
     "5. Simplify lens — judge whether the change is more structure than the outcome needs: an abstraction with exactly one caller, config/indirection with no second behavior, a file whose size outruns its function. Flag each as a MEDIUM finding that NAMES the smaller shape (the concrete inline/merge/resize that would do the same job); decline to flag when the structure is already earning its keep — a second caller is plausible in this repo's near future, or it carries real invariants.",
     "6. Structure budget — a new source file over the hard cap, a file crossing the cap, or any net growth of an already-over-cap file is a HIGH finding and MUST push the verdict to REJECT (unless the issue is explicitly a refactor that shrinks the file). A file that owns several unrelated responsibilities is a HIGH finding even under the cap. Inherited debt in untouched code is a DISCOVERY, not a finding — do not reject for a pre-existing god file this diff neither created nor grew.",
-    "7. UI / visual quality — for UI issues judge the visible product against the UI contract, approved library, tokens and screenshots (layout, IA/navigation, typography, spacing, responsive 375/390px, states, a11y). Structural slop or broken rendering is a HIGH finding that MUST reject; do not approve a UI diff on compilation or API probes alone.",
+    "7. UI / visual quality — when the UI/visual gate applies, judge the visible product against the UI contract, approved library, tokens and screenshots (layout, IA/navigation, typography, spacing, responsive 375/390px, states, a11y). Structural slop or broken rendering is a HIGH finding that MUST reject; do not approve a UI diff on compilation or API probes alone.",
     "8. Safety on touched paths — no secrets, no unvalidated input, no newly exposed route or data without the issue asking for it.",
     "",
     "## Structure budget (enforced by verify; judge the diff against it)",

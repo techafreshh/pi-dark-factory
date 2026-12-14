@@ -699,12 +699,14 @@ export function tourRoutesFor(
     out.push(r);
   };
   for (const r of loadScreens(stateDir, cfg.slug)) add(r);
-  for (const r of extraRoutes) add(r);
   if (spec) {
     for (const path of probePaths(spec)) add({ name: nameForPath(path), path });
     if (spec.readiness_path) add({ name: "ready", path: spec.readiness_path });
   }
   add({ name: "home", path: "/" });
+  // issue-derived hints come last: they are guesses and may 404, so curated
+  // routes, real probes, readiness and / must not be crowded out of the cap
+  for (const r of extraRoutes) add(r);
   return out.slice(0, cap);
 }
 

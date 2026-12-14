@@ -27,6 +27,9 @@ export interface SkillIssue {
 export interface SkillPolicyOpts {
   /** repair-round findings (implement) — probe-gate failures trigger scenario-harness */
   findings?: string | null;
+  /** the diff touched frontend files even though the issue prose did not
+   *  classify as UI (verify's UI/visual gate is the source of truth) */
+  uiTouched?: boolean;
 }
 
 export function requiredSkillNames(
@@ -38,7 +41,7 @@ export function requiredSkillNames(
   const names: string[] = [];
   const policy = resolveUiPolicy(cfg);
   const text = `${issue.title}\n${issue.body ?? ""}`;
-  const uiIssue = policy.enabled && isUiIssue(issue);
+  const uiIssue = policy.enabled && (isUiIssue(issue) || !!opts.uiTouched);
 
   if (uiIssue) {
     names.push("ui", "web-design-guidelines");

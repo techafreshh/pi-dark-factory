@@ -1523,7 +1523,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
     reasoning_effort: "low",
     messages: [
       { role: "system", content: "You decompose PRDs into build orders for an unattended software factory. Answer ONLY in the requested block format." },
-      { role: "user", content: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, uiEnabled: cfg.ui?.enabled !== false }) },
+      { role: "user", content: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, quality: cfg.quality, ui: cfg.ui }) },
     ],
   });
   const scratch = join(tmpdir(), "pdf-slicer");
@@ -1673,6 +1673,13 @@ export async function opsSetConfig(stateDir: string, slug: string, patch: any) {
       if (patch.ui[k] !== undefined && typeof patch.ui[k] !== "boolean")
         throw new Error(`config patch ui.${k} must be true or false`);
     }
+  }
+  // quality is the structure gate's policy object; a truthy string/array/123
+  // would spread into numeric keys and silently leave the gate ON. null is the
+  // dashboard's explicit "delete the block / reset to defaults" shape.
+  if (patch.quality !== undefined && patch.quality !== null) {
+    if (typeof patch.quality !== "object" || Array.isArray(patch.quality))
+      throw new Error("config patch quality must be an object (or null to reset to defaults)");
   }
   if (patch.models && typeof patch.models === "object") {
     for (const [stage, entry] of Object.entries(patch.models)) {

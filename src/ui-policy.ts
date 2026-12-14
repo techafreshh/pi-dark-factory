@@ -43,12 +43,17 @@ const UI_CODE_RE = /\.(ts|tsx|js|jsx|mjs|cjs|vue|svelte|astro|html?|css|scss|les
 const EXEMPT_UI_RE =
   /(^|\/)(node_modules|dist|build|out|coverage|vendor|third_party|third-party|__generated__|generated|gen|fixtures?|__fixtures__|testdata)\//i;
 const TEST_PATH_RE = /(^|\/)(__tests__|tests?|specs?)\/|\.(test|spec)\.[^/]+$/i;
+/** Next.js Pages/App Router API endpoints are backend code even though they
+ *  live under a UI-looking directory (`pages/api/**`, `app/api/**`). A
+ *  component file there (.tsx/.jsx) is still UI. */
+const API_ROUTE_RE = /(^|\/)(pages|app)\/api\/.+\.(ts|js|mjs|cjs)$/i;
 
 /** A changed path that is product UI code/markup (not tests, generated data
  *  or backend-only TS). Language-agnostic enough for the factory lanes. */
 export function isUiPath(path: string): boolean {
   const p = path.replace(/^\.\//, "");
   if (EXEMPT_UI_RE.test(p) || TEST_PATH_RE.test(p)) return false;
+  if (API_ROUTE_RE.test(p)) return false;
   if (UI_EXT_RE.test(p)) return true;
   return UI_DIR_RE.test(p) && UI_CODE_RE.test(p);
 }
@@ -123,6 +128,13 @@ const APPROVED_LIBS: { re: RegExp; name: string }[] = [
   { re: /\bpreline\b/i, name: "Preline" },
 ];
 
+/** A real Tailwind signal, never a bare word: a v4 import, a v3 directive,
+ *  or the @tailwindcss plugin package. A comment saying "not tailwindcss"
+ *  must not satisfy the gate. */
+const TAILWIND_DIRECTIVE_RE = /@import\s+["']tailwindcss(?:\/[^"']*)?["']|@tailwind\s+(?:base|components|utilities)|@tailwindcss\//i;
+const TAILWIND_CONFIG_RE = /(^|\/)(tailwind|postcss)\.config\.(js|cjs|mjs|ts)$/i;
+const LEDGER_WHY_RE = /^\s*[-*]?\s*Why\s*:/im;
+
 /** UI route paths named in an issue (e.g. `/library`, `/items/:id/read`) —
  *  used as extra screenshot hints for the visual gate. `/api/...` is
  *  excluded; trailing prose punctuation is stripped. */
@@ -134,6 +146,7 @@ export function uiRouteHints(issue: { title?: string; body?: string } | undefine
   for (const m of text.matchAll(/(?:^|[\s`("'=])(\/(?!api(?:\/|$|[\s`"'):]))[A-Za-z0-9_\-/:\[\]]*)/g)) {
     const path = m[1].replace(/[.,;:!?)\]]+$/, "");
     if (path.length < 2 || seen.has(path) || path.startsWith("//")) continue;
+    if (/[:\[\]]/.test(path)) continue; // template placeholder, not a concrete route
     seen.add(path);
     out.push(path);
     if (out.length >= 6) break;
@@ -252,7 +265,15 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     ]);
     for (const p of twCandidates) {
       const text = await showAtRef(opts.cwd, opts.headRef, p);
-      if (text && /@import\s+["']tailwindcss["']|@tailwind\s+(base|components|utilities)|tailwindcss|@tailwindcss\//i.test(text)) {
+      if (!text) continue;
+      // configs must reference the plugin; stylesheets/templates must carry
+      // a real directive (a comment containing the word is not a setup)
+      if (TAILWIND_CONFIG_RE.test(p)) {
+        if (/\btailwindcss\b/i.test(text)) {
+          tailwind = true;
+          break;
+        }
+      } else if (TAILWIND_DIRECTIVE_RE.test(text)) {
         tailwind = true;
         break;
       }
@@ -263,7 +284,7 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
   const libraries = ledgerText
     ? APPROVED_LIBS.filter(({ re }) => re.test(ledgerText)).map(({ name }) => name)
     : [];
-  const ledger = !!ledgerText && ledgerText.trim().length > 0 && libraries.length > 0 && /\bwhy\b/i.test(ledgerText);
+  const ledger = !!ledgerText && ledgerText.trim().length > 0 && libraries.length > 0 && LEDGER_WHY_RE.test(ledgerText);
 
   let componentsJson = !react;
   if (react) {
@@ -295,7 +316,7 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     failures.push({
       gate: "ui",
       detail: ledgerText
-        ? "docs/UI_LIBRARY.md exists but does not record an approved library with its rationale (`why`)."
+        ? "docs/UI_LIBRARY.md exists but does not record an approved library with its rationale (`Why:` line)."
         : "docs/UI_LIBRARY.md is missing — no approved UI library choice has been recorded.",
       repair:
         repairIntro +
