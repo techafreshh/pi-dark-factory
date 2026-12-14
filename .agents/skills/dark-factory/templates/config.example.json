@@ -16,7 +16,7 @@
   "secrets": [],
   "skip_labels": [],
   "discoveries": { "auto_file": true },
-  "ui": { "enabled": true },
+  "ui": { "enabled": true, "enforce": true, "visual_gate": true },
   "pi": { "web": { "search": true, "fetch": true } },
   "scheduling": { "priority": "normal", "parallel": false, "max_lanes": 3, "spill_over": false },
   "acceptance": {
@@ -25,6 +25,13 @@
     "security": false,
     "security_public": true,
     "severity_floor": "medium"
+  },
+  "quality": {
+    "enabled": true,
+    "soft_file_lines": 400,
+    "max_file_lines": 800,
+    "max_new_file_lines": 800,
+    "max_test_lines": 1500
   },
   "env": {
     "mode": "instabox",

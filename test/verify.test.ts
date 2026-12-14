@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeVerifyEvidence, runVerify } from "../src/stages/verify";
@@ -44,6 +44,46 @@ describe("writeVerifyEvidence (provenance sidecars, archon-steal #6)", () => {
     expect(new Set([p1, p2, p3]).size).toBe(3);
     expect(existsSync(p1) && existsSync(p2) && existsSync(p3)).toBe(true);
   });
+});
+
+describe("runVerify structure gate", () => {
+  test("growing a god file fails verify; shrinking the same file passes the ratchet", async () => {
+    dir = mkdtempSync(join(tmpdir(), "pdfstructure-"));
+    const origin = join(dir, "origin.git");
+    const wt = join(dir, "wt");
+    const state = join(dir, "state");
+    const big = (n: number) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};\n`).join("");
+    execSync(`git init --bare ${origin}`);
+    mkdirSync(join(wt, "server", "src"), { recursive: true });
+    execSync("git init -b main", { cwd: wt });
+    execSync("git config user.email t@t.io && git config user.name T", { cwd: wt });
+    writeFileSync(join(wt, "server", "src", "app.ts"), big(900));
+    execSync("git add -A && git commit -m base", { cwd: wt });
+    execSync(`git remote add origin ${origin}`, { cwd: wt });
+    execSync("git push -u origin main", { cwd: wt });
+    const cfg = parseRepoConfig(
+      { repo: "acme/toy", models: { default: { provider: "x", model: "y" } }, scenario: { ports: [] }, env: { mode: "host" } },
+      "test"
+    );
+    const gh = { prHeadSha: async () => null } as any;
+
+    execSync("git checkout -b factory/issue-1", { cwd: wt });
+    writeFileSync(join(wt, "server", "src", "app.ts"), big(910));
+    execSync("git add -A && git commit -m grow", { cwd: wt });
+    const grown = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
+    const failure = grown.failures.find((f) => f.gate === "structure");
+    expect(failure).toBeDefined();
+    expect(failure!.detail).toContain("server/src/app.ts");
+    expect(failure!.detail).toContain("already 900");
+    expect(grown.structure?.pass).toBe(false);
+
+    writeFileSync(join(wt, "server", "src", "app.ts"), big(850));
+    execSync("git add -A && git commit -m shrink", { cwd: wt });
+    const shrunk = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
+    expect(shrunk.failures.some((f) => f.gate === "structure")).toBe(false);
+    expect(shrunk.structure?.pass).toBe(true);
+    expect(shrunk.structure?.summary).toContain("largest server/src/app.ts 850 lines");
+  }, 30000);
 });
 
 describe("runVerify secret-leak gate", () => {
@@ -95,4 +135,228 @@ describe("runVerify secret-leak gate", () => {
     const removal = await runVerify(cfg, gh, { stateDir: state, issue: 3, worktree: wt, pr: null });
     expect(removal.failures.some((f) => f.gate === "secret-leak")).toBe(false);
   }, 30000);
+});
+
+describe("runVerify UI contract gate", () => {
+  test("a UI diff without Tailwind/ledger/components fails verify; completing the stack passes", async () => {
+    dir = mkdtempSync(join(tmpdir(), "pdfuiverify-"));
+    const origin = join(dir, "origin.git");
+    const wt = join(dir, "wt");
+    const state = join(dir, "state");
+    execSync(`git init --bare ${origin}`);
+    mkdirSync(join(wt, "server", "src"), { recursive: true });
+    execSync("git init -b main", { cwd: wt });
+    execSync("git config user.email t@t.io && git config user.name T", { cwd: wt });
+    writeFileSync(join(wt, "server", "src", "app.ts"), "export const x = 1;\n");
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" } }, null, 2));
+    execSync("git add -A && git commit -m base", { cwd: wt });
+    execSync(`git remote add origin ${origin}`, { cwd: wt });
+    execSync("git push -u origin main", { cwd: wt });
+    const cfg = parseRepoConfig(
+      { repo: "acme/toy", models: { default: { provider: "x", model: "y" } }, scenario: { ports: [] }, env: { mode: "host" } },
+      "test"
+    );
+    const gh = { prHeadSha: async () => null } as any;
+    execSync("git checkout -b factory/issue-1", { cwd: wt });
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
+    const bad = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
+    expect(bad.pass).toBe(false);
+    expect(bad.ui?.pass).toBe(false);
+    const uiFailure = bad.failures.find((f) => f.gate === "ui");
+    expect(uiFailure).toBeDefined();
+    expect(uiFailure!.repair).toContain("Tailwind");
+
+    writeFileSync(
+      join(wt, "package.json"),
+      JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+    );
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## coss (chosen 2026-12-14, issue #1)\n- Why: accessible primitives for the UI\n- Installed: npx shadcn@latest add <registry-url>\n"
+    );
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    execSync("git add -A && git commit -m 'add tailwind lib ledger'", { cwd: wt });
+    const good = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
+    expect(good.failures.some((f) => f.gate === "ui")).toBe(false);
+    expect(good.ui?.pass).toBe(true);
+    expect(good.ui?.summary).toContain("coss");
+  }, 30000);
+});
+
+function fakeBrowserBin(dir: string): string {
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  const p = join(bin, "agent-browser");
+  writeFileSync(
+    p,
+    [
+      "#!/bin/bash",
+      'if [ "$1" = "screenshot" ]; then mkdir -p "$(dirname "$2")"; printf "\\x89PNG\\r\\n\\x1a\\n" > "$2"; fi',
+      "exit 0",
+    ].join("\n")
+  );
+  chmodSync(p, 0o755);
+  return bin;
+}
+
+async function freePort(): Promise<number> {
+  const s = Bun.serve({ port: 0, fetch: () => new Response("x") });
+  const p = s.port!;
+  s.stop(true);
+  return p;
+}
+
+describe("runVerify visual gate", () => {
+  test("captures desktop + mobile shots for a UI diff and records evidence paths for review", async () => {
+    dir = mkdtempSync(join(tmpdir(), "pdfvisual-"));
+    const origin = join(dir, "origin.git");
+    const wt = join(dir, "wt");
+    const state = join(dir, "state");
+    execSync(`git init --bare ${origin}`);
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    execSync("git init -b main", { cwd: wt });
+    execSync("git config user.email t@t.io && git config user.name T", { cwd: wt });
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2));
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    execSync("git add -A && git commit -m base", { cwd: wt });
+    execSync(`git remote add origin ${origin}`, { cwd: wt });
+    execSync("git push -u origin main", { cwd: wt });
+    execSync("git checkout -b factory/issue-1", { cwd: wt });
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main>hi</main>;\n");
+    execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
+    const p = await freePort();
+    const p2 = await freePort();
+    const rep = join(state, "repos", "toy");
+    mkdirSync(rep, { recursive: true });
+    writeFileSync(
+      join(rep, "runtime.json"),
+      JSON.stringify({
+        name: "runtime",
+        port: "first",
+        start: "python3 -m http.server $PORT --bind 127.0.0.1 --directory $WORKTREE",
+        readiness_path: "/",
+        probes: [
+          {
+            id: "root-200",
+            description: "root answers 200",
+            command: "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/",
+            expect: "status:200",
+          },
+        ],
+      })
+    );
+    const cfg = parseRepoConfig(
+      {
+        repo: "acme/toy",
+        models: { default: { provider: "x", model: "y" } },
+        timeouts: { stage_minutes: 5, checks_minutes: 1, readiness_seconds: 20, probe_ms: 4000 },
+        scenario: { ports: [p, p2], runtime: "runtime.json" },
+        env: { mode: "host" },
+      },
+      "test"
+    );
+    const gh = { prHeadSha: async () => null } as any;
+    const bin = fakeBrowserBin(dir);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:/usr/bin:/bin:${oldPath ?? ""}`;
+    try {
+      const v = await runVerify(cfg, gh, {
+        stateDir: state,
+        issue: 1,
+        issueInfo: { title: "Build the home page", body: "## UI\n/" },
+        worktree: wt,
+        pr: null,
+      });
+      expect(v.failures.filter((f) => f.gate === "ui" || f.gate === "visual")).toEqual([]);
+      expect(v.ui?.pass).toBe(true);
+      expect(v.visual?.pass).toBe(true);
+      expect(v.visual?.shots.length).toBe(2);
+      expect(v.visual!.shots.map((s) => s.viewport).sort()).toEqual(["desktop", "mobile"]);
+      expect(v.visual!.dir).toBeTruthy();
+      for (const shot of v.visual!.shots) {
+        expect(existsSync(join(v.visual!.dir!, shot.path))).toBe(true);
+      }
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  }, 60000);
+
+  test("missing agent-browser fails the visual gate closed for UI diffs", async () => {
+    dir = mkdtempSync(join(tmpdir(), "pdfvisual-"));
+    const origin = join(dir, "origin.git");
+    const wt = join(dir, "wt");
+    const state = join(dir, "state");
+    execSync(`git init --bare ${origin}`);
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    execSync("git init -b main", { cwd: wt });
+    execSync("git config user.email t@t.io && git config user.name T", { cwd: wt });
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2));
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    execSync("git add -A && git commit -m base", { cwd: wt });
+    execSync(`git remote add origin ${origin}`, { cwd: wt });
+    execSync("git push -u origin main", { cwd: wt });
+    execSync("git checkout -b factory/issue-1", { cwd: wt });
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main>hi</main>;\n");
+    execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
+    const p = await freePort();
+    const p2 = await freePort();
+    const rep = join(state, "repos", "toy");
+    mkdirSync(rep, { recursive: true });
+    writeFileSync(
+      join(rep, "runtime.json"),
+      JSON.stringify({
+        name: "runtime",
+        port: "first",
+        start: "python3 -m http.server $PORT --bind 127.0.0.1 --directory $WORKTREE",
+        readiness_path: "/",
+        probes: [
+          {
+            id: "root-200",
+            description: "root answers 200",
+            command: "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/",
+            expect: "status:200",
+          },
+        ],
+      })
+    );
+    const cfg = parseRepoConfig(
+      {
+        repo: "acme/toy",
+        models: { default: { provider: "x", model: "y" } },
+        timeouts: { stage_minutes: 5, checks_minutes: 1, readiness_seconds: 20, probe_ms: 4000 },
+        scenario: { ports: [p, p2], runtime: "runtime.json" },
+        env: { mode: "host" },
+      },
+      "test"
+    );
+    const gh = { prHeadSha: async () => null } as any;
+    const oldPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin";
+    try {
+      const v = await runVerify(cfg, gh, {
+        stateDir: state,
+        issue: 2,
+        issueInfo: { title: "Build the home page", body: "## UI\n/" },
+        worktree: wt,
+        pr: null,
+      });
+      expect(v.ui?.pass).toBe(true);
+      expect(v.visual?.pass).toBe(false);
+      const visualFailure = v.failures.find((f) => f.gate === "visual");
+      expect(visualFailure).toBeDefined();
+      expect(visualFailure!.detail).toContain("screenshot gate failed");
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  }, 60000);
 });

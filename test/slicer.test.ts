@@ -36,6 +36,45 @@ describe("parseSlicerOutput", () => {
   });
 });
 
+describe("slicer structure contract", () => {
+  test("the first issue writes the module map and every issue carries an Architecture section", () => {
+    const p = buildSlicerPrompt("PRD", 10);
+    expect(p).toContain("AGENTS.md");
+    expect(p).toContain("module map");
+    expect(p).toContain("## Architecture");
+    expect(p).toContain("thin entrypoints");
+    expect(p).toContain("one app file holding every route and handler is a defect");
+    expect(p).toContain("fail over 800");
+  });
+
+  test("uses the repo's effective quality/ui policy, not fleet defaults", () => {
+    const custom = buildSlicerPrompt("PRD", 10, {
+      quality: { max_file_lines: 500, soft_file_lines: 200 },
+      ui: { enabled: true },
+    });
+    expect(custom).toContain("fail over 500");
+    expect(custom).toContain("warn at 200");
+
+    const disabled = buildSlicerPrompt("PRD", 10, { quality: { enabled: false }, ui: { enabled: false } });
+    expect(disabled).toContain("structure gate is DISABLED");
+    expect(disabled).toContain("UI libraries are DISABLED");
+    expect(disabled).not.toContain("## UI — required");
+  });
+
+  test("web products get a Tailwind + approved-library design foundation and every UI issue a ## UI section", () => {
+    const p = buildSlicerPrompt("PRD", 10);
+    expect(p).toContain("design-foundation issue");
+    expect(p).toContain("Tailwind CSS");
+    expect(p).toContain("components.json");
+    expect(p).toContain("docs/UI_LIBRARY.md");
+    expect(p).toContain("## UI");
+    expect(p).toContain("Never slice UI into one-page form/table appendages");
+    const off = buildSlicerPrompt("PRD", 10, { uiEnabled: false });
+    expect(off).toContain("UI libraries are DISABLED");
+    expect(off).not.toContain("## UI — required");
+  });
+});
+
 describe("graphProblems (create-time graph gate — magpie 8→8 / 13→13)", () => {
   test("a clean backward-only graph has no problems", () => {
     expect(graphProblems(parseSlicerOutput(RAW))).toEqual([]);
@@ -82,7 +121,7 @@ describe("filterNew (dedup by normalized title)", () => {
 
 describe("buildSlicerPrompt", () => {
   test("the foundation-issue rule appears only in parallel mode", () => {
-    expect(buildSlicerPrompt("MY PRD", 25)).not.toContain("foundation issue");
+    expect(buildSlicerPrompt("MY PRD", 25)).not.toContain("goes in an early foundation issue the features depend on");
     const p = buildSlicerPrompt("MY PRD", 25, { parallel: true });
     expect(p).toContain("goes in an early foundation issue the features depend on");
     expect(p).toContain("runs several laps at once");

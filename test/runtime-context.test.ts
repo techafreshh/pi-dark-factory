@@ -58,8 +58,37 @@ describe("buildRuntimeContext (the where-am-I brief)", () => {
     expect(ctx).toContain("English only");
   });
 
+  test("carries the structure budget, the ratchet and the skill pointer", () => {
+    expect(ctx).toContain("structure");
+    expect(ctx).toContain("over 800 lines fail");
+    expect(ctx).toContain("may not grow");
+    expect(ctx).toContain("software-engineering");
+  });
+
   test("the ui router stays silent unless disabled", () => {
     expect(ctx).not.toContain("UI libraries");
+  });
+
+  test("UI issues get the UI contract line and deterministic ui/visual gate names", () => {
+    const uiCtx = buildRuntimeContext(cfg("compose"), {
+      repo: "acme/app",
+      slug: "app",
+      issue: 5,
+      issueTitle: "Build the library page",
+      stage: "implement",
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-5",
+      base: "main",
+      mode: "compose",
+      where: "inside the product's own docker compose worker service",
+      cwd: "/home/factory/state/worktrees/app/issue-5",
+      toolchain: "the worker image provides the runtime",
+      uiIssue: true,
+    });
+    expect(uiCtx).toContain("UI contract: this is a UI issue");
+    expect(uiCtx).toContain("ui (frontend diffs require Tailwind CSS");
+    expect(uiCtx).toContain("visual (desktop + 390×844 screenshots");
   });
 });
 
@@ -105,6 +134,58 @@ describe("ui router suppression (config ui.enabled=false)", () => {
     expect(off).toContain("UI libraries: DISABLED for this repo");
     expect(off).toContain("ignore the `ui` skill");
     expect(off).toContain("never install component libraries");
+  });
+
+  test("quality.enabled=false does not announce the structure gate", () => {
+    const info = {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "x",
+      stage: "implement" as const,
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose" as const,
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+    };
+    const c = buildRuntimeContext({ ...cfg("compose"), quality: { enabled: false } } as any, info);
+    expect(c).toContain("Structure gate: DISABLED");
+    expect(c).not.toContain("source over 800 lines fail");
+    expect(c).not.toContain("may not grow");
+  });
+
+  test("disabled ui/visual gates are not advertised", () => {
+    const info = {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "Build the page",
+      stage: "implement" as const,
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose" as const,
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+      uiIssue: true,
+    };
+    const off = buildRuntimeContext({ ...cfg("compose"), ui: { enabled: false } } as any, info);
+    expect(off).toContain("UI libraries: DISABLED");
+    expect(off).not.toContain("ui (frontend diffs require Tailwind");
+    expect(off).not.toContain("visual (desktop");
+
+    const noGates = buildRuntimeContext(
+      { ...cfg("compose"), ui: { enforce: false, visual_gate: false } } as any,
+      info
+    );
+    expect(noGates).not.toContain("ui (frontend diffs require Tailwind");
+    expect(noGates).not.toContain("visual (desktop");
   });
 });
 

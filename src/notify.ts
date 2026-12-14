@@ -221,6 +221,7 @@ export function evidenceComment(o: {
     /** stored + published screenshots for this attempt */
     evidence?: EvidenceBundle;
   } | null;
+  visual?: { pass: boolean; summary: string; evidence?: EvidenceBundle } | null;
   security?: { pass: boolean; summary: string; note?: string; kind?: "findings" | "error" } | null;
 }): string {
   const lines: string[] = [`## Acceptance evidence — verify${o.attempt ? ` (attempt ${o.attempt})` : ""}`, ""];
@@ -235,6 +236,13 @@ export function evidenceComment(o: {
     if (e.failures.length > 5) lines.push(`- … and ${e.failures.length - 5} more`);
   } else {
     lines.push(`🧪 **e2e gate**: ⏭️ ${e.summary} — the next lap retries`);
+  }
+  if (o.visual) {
+    lines.push(
+      o.visual.pass
+        ? `🖼️ **visual gate**: ✅ ${o.visual.summary}`
+        : `🖼️ **visual gate**: ❌ ${o.visual.summary}`
+    );
   }
   const s = o.security;
   if (!s) {
@@ -251,7 +259,8 @@ export function evidenceComment(o: {
   } else {
     lines.push(`🔒 **penthera** (branch): ⚠️ ${s.summary} — details withheld (this repo sets \`security_public: false\`)`);
   }
-  if (o.e2e?.evidence) lines.push(...renderEvidence(o.e2e.evidence));
+  const evidence = o.e2e?.evidence ?? o.visual?.evidence;
+  if (evidence) lines.push(...renderEvidence(evidence));
   lines.push("", "_Report-only evidence posted at verify time by pi-dark-factory. The post-merge audit on merged main files issue(s); nothing here gates the merge._");
   return lines.join("\n");
 }

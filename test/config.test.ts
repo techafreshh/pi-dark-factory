@@ -114,6 +114,44 @@ describe("merge.ci_grace_seconds", () => {
   });
 });
 
+describe("quality structure budgets", () => {
+  const raw = (quality: any) => ({ repo: "acme/app", models: { default: { provider: "zai", model: "glm" } }, quality });
+
+  test("defaults are the fleet policy and an explicit empty exempt list stays empty", () => {
+    const q = parseRepoConfig(raw(undefined), "test").quality!;
+    expect(q.enabled).toBe(true);
+    expect(q.soft_file_lines).toBe(400);
+    expect(q.max_file_lines).toBe(800);
+    expect(q.max_new_file_lines).toBe(800);
+    expect(q.max_test_lines).toBe(1500);
+    expect(q.exempt!.length).toBeGreaterThan(10);
+    expect(parseRepoConfig(raw({ exempt: [] }), "test").quality!.exempt).toEqual([]);
+  });
+
+  test("accepts per-repo overrides and rejects junk at write time", () => {
+    const q = parseRepoConfig(raw({ max_file_lines: 500, soft_file_lines: 200 }), "test").quality!;
+    expect(q.max_file_lines).toBe(500);
+    expect(q.soft_file_lines).toBe(200);
+    for (const bad of [
+      { max_file_lines: 0 },
+      { max_file_lines: "800" },
+      { soft_file_lines: 1000, max_file_lines: 800 },
+      { exempt: "src/**" },
+      { exempt: ["ok", ""] },
+      { enabled: "true" },
+    ])
+      expect(() => parseRepoConfig(raw(bad), "test")).toThrow(/quality/);
+  });
+
+  test("quality must be a plain object; null resets to defaults", () => {
+    for (const bad of ["no", "false", 123, true, []])
+      expect(() => parseRepoConfig(raw(bad), "test")).toThrow(/quality/);
+    const reset = parseRepoConfig(raw(null), "test").quality!;
+    expect(reset.enabled).toBe(true);
+    expect(reset.max_file_lines).toBe(800);
+  });
+});
+
 describe("loadRepoConfig", () => {
   test("fills defaults and validates", () => {
     const dir = mkdtempSync(join(tmpdir(), "pdfcfg-"));
@@ -135,15 +173,21 @@ describe("loadRepoConfig", () => {
 });
 
 describe("loadRepoConfig ui key", () => {
-  test("ui.enabled defaults TRUE (the router ships fleet-wide) and validates the boolean", () => {
+  test("ui defaults enabled/enforce/visual_gate TRUE and validates every boolean", () => {
     const dir = mkdtempSync(join(tmpdir(), "pdfcfg-"));
     const path = join(dir, "config.json");
-    writeFileSync(path, JSON.stringify({ repo: "acme/app", models: { default: { provider: "zai", model: "glm" } } }));
-    expect(loadRepoConfig(path).ui!.enabled).toBe(true);
-    writeFileSync(path, JSON.stringify({ repo: "acme/app", models: { default: { provider: "zai", model: "glm" } }, ui: { enabled: false } }));
+    const base = { repo: "acme/app", models: { default: { provider: "zai", model: "glm" } } };
+    writeFileSync(path, JSON.stringify(base));
+    expect(loadRepoConfig(path).ui).toEqual({ enabled: true, enforce: true, visual_gate: true });
+    writeFileSync(path, JSON.stringify({ ...base, ui: { enabled: false } }));
     expect(loadRepoConfig(path).ui!.enabled).toBe(false); // explicit opt-out still wins
-    writeFileSync(path, JSON.stringify({ repo: "acme/app", models: { default: { provider: "zai", model: "glm" } }, ui: { enabled: "no" } }));
-    expect(() => loadRepoConfig(path)).toThrow(/ui.enabled must be true or false/);
+    expect(loadRepoConfig(path).ui!.enforce).toBe(true);
+    writeFileSync(path, JSON.stringify({ ...base, ui: { enforce: false, visual_gate: false } }));
+    expect(loadRepoConfig(path).ui).toEqual({ enabled: true, enforce: false, visual_gate: false });
+    for (const key of ["enabled", "enforce", "visual_gate"]) {
+      writeFileSync(path, JSON.stringify({ ...base, ui: { [key]: "no" } }));
+      expect(() => loadRepoConfig(path)).toThrow(new RegExp(`ui\\.${key} must be true or false`));
+    }
   });
 });
 

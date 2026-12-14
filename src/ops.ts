@@ -290,6 +290,10 @@ export async function opsOnboard(
     // config patch after onboarding, once it has a runtime scenario the
     // product can serve from, because they spend tokens / file issues
     acceptance: { e2e: true, prd_check: false, security: false },
+    // deterministic structure gate (docs/code-quality.md): the explicit
+    // defaults make the policy visible at onboarding; omit the block to use
+    // the same values from the loader
+    quality: { enabled: true, soft_file_lines: 400, max_file_lines: 800, max_new_file_lines: 800, max_test_lines: 1500 },
     env: {
       mode: "host",
       compose_file: "docker-compose.yml",
@@ -335,7 +339,7 @@ export async function opsOnboard(
     config_written: ["config.json", "runtime.json", "holdout.json"].map((f) => join(repoCfgDir(stateDir, slug), f)),
     next_steps: [
       "set models in config.json (default tier + per-stage overrides)",
-      "walk every config decision with the operator — env.mode, acceptance (e2e / prd_check / security), ui.enabled, discoveries, web grounding, scheduling, limits — before the first tick",
+      "walk every config decision with the operator — env.mode, acceptance (e2e / prd_check / security), quality (structure budgets), ui.enabled, discoveries, web grounding, scheduling, limits — before the first tick",
       "fill runtime.json + holdout.json probes for this product",
       "declare product secret NAMES in config.json (secrets: [...]) and upload values with dark-factory secrets <slug> --file <local.env>",
       "foreman backlog (or POST /repos/<slug>/backlog) to slice the PRD",
@@ -1519,7 +1523,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
     reasoning_effort: "low",
     messages: [
       { role: "system", content: "You decompose PRDs into build orders for an unattended software factory. Answer ONLY in the requested block format." },
-      { role: "user", content: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel }) },
+      { role: "user", content: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, quality: cfg.quality, ui: cfg.ui }) },
     ],
   });
   const scratch = join(tmpdir(), "pdf-slicer");
@@ -1572,7 +1576,7 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
 
 const CONFIG_PATCH_ALLOW = [
   "models", "env", "timeouts", "merge", "default_branch", "attempts", "skip_labels", "trusted_authors", "secrets", "secrets_stages", "pi", "discoveries", "limits",
-  "scheduling", "acceptance", "ui",
+  "scheduling", "acceptance", "quality", "ui",
 ];
 
 function deepMerge(base: any, patch: any): any {
@@ -1664,9 +1668,18 @@ export async function opsSetConfig(stateDir: string, slug: string, patch: any) {
   // or a truthy string at write time with the field named, same as discoveries
   if (patch.ui !== undefined) {
     if (typeof patch.ui !== "object" || patch.ui === null || Array.isArray(patch.ui))
-      throw new Error("config patch ui must be an object {enabled?: boolean}");
-    if (patch.ui.enabled !== undefined && typeof patch.ui.enabled !== "boolean")
-      throw new Error("config patch ui.enabled must be true or false");
+      throw new Error("config patch ui must be an object {enabled?: boolean; enforce?: boolean; visual_gate?: boolean}");
+    for (const k of ["enabled", "enforce", "visual_gate"] as const) {
+      if (patch.ui[k] !== undefined && typeof patch.ui[k] !== "boolean")
+        throw new Error(`config patch ui.${k} must be true or false`);
+    }
+  }
+  // quality is the structure gate's policy object; a truthy string/array/123
+  // would spread into numeric keys and silently leave the gate ON. null is the
+  // dashboard's explicit "delete the block / reset to defaults" shape.
+  if (patch.quality !== undefined && patch.quality !== null) {
+    if (typeof patch.quality !== "object" || Array.isArray(patch.quality))
+      throw new Error("config patch quality must be an object (or null to reset to defaults)");
   }
   if (patch.models && typeof patch.models === "object") {
     for (const [stage, entry] of Object.entries(patch.models)) {

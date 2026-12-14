@@ -18,6 +18,8 @@ import { evidenceComment } from "../notify";
 import { e2eSuiteDir } from "../acceptance-state";
 import { receipt } from "../receipts";
 import { isMachineMode, type RepoConfig } from "../types";
+import { resolveQuality, runStructureGate, type StructureGateResult } from "../structure";
+import { isUiPath, resolveUiPolicy, runUiGate, uiRouteHints, type UiGateResult } from "../ui-policy";
 
 export interface GateFailure {
   gate: string;
@@ -47,7 +49,22 @@ export interface VerifyOutcome {
   /** the verify-time branch penthera scan — report-only PR evidence, never
    *  a gate and never a filer (the post-merge main scan files issues) */
   security?: SecurityScanResult;
+  /** deterministic structure gate result (docs/code-quality.md) */
+  structure?: StructureGateResult;
+  /** deterministic UI contract gate result (docs/ui-quality.md) */
+  ui?: UiGateResult;
+  /** deterministic screenshot gate result (docs/ui-quality.md) */
+  visual?: VisualGateResult;
   provenance?: VerifyProvenance;
+}
+
+export interface VisualGateResult {
+  pass: boolean;
+  summary: string;
+  shots: EvidenceShot[];
+  /** evidence run directory; each shot.path is relative to it (tour/…) */
+  dir?: string;
+  note?: string;
 }
 
 /**
@@ -70,6 +87,9 @@ export function writeVerifyEvidence(
     scenarios: ScenarioResult[];
     e2e?: { pass: boolean; summary: string; evidence?: { run: string; dir: string; images: number } };
     security?: { pass: boolean; summary: string };
+    structure?: { pass: boolean; summary: string; files: number };
+    ui?: { pass: boolean; summary: string; files: number };
+    visual?: { pass: boolean; summary: string; shots: number; dir?: string };
   }
 ): string {
   const dir = join(stateDir, "repos", slug, "issues", String(issue), "verify-evidence");
@@ -123,10 +143,14 @@ export async function runVerify(
     attempt?: number;
     /** lap id: names the evidence run dir (verify-<lap>-<attempt>-<stamp>) */
     lapId?: number;
+    /** issue text (title/body) for UI classification + screenshot route hints */
+    issueInfo?: { title?: string; body?: string };
   }
 ): Promise<VerifyOutcome> {
   const failures: GateFailure[] = [];
   const scenarios: ScenarioResult[] = [];
+  let structure: StructureGateResult | undefined;
+  let ui: UiGateResult | undefined;
 
   // provenance anchors, captured BEFORE probing: the merge refuses to run if
   // the PR head later differs from the prHead recorded here (TOCTOU guard)
@@ -186,6 +210,71 @@ export async function runVerify(
     }
   }
 
+  // 1c. structure gate (docs/code-quality.md): the changed code files, judged
+  // from git refs against the repo's line budgets with a ratchet. A new file
+  // over the cap, a file crossing it, or growth of an already-over-cap file
+  // fails; an existing giant may shrink or stay flat. This is the gate that
+  // stops the "every lap appends to app.ts" failure mode; the prompts and the
+  // software-engineering skill teach the shape, this proves it.
+  if (paths.length > 0 && resolveQuality(cfg).enabled) {
+    try {
+      structure = opts.machine
+        ? await withSourceLock(cfg.slug, () =>
+            runStructureGate({
+              cwd: sourceDir(opts.stateDir, cfg.slug),
+              baseRef: `origin/${cfg.default_branch}`,
+              headRef: `origin/${branchName(opts.issue)}`,
+              cfg,
+            })
+          )
+        : await runStructureGate({
+            cwd: opts.worktree!,
+            baseRef: `origin/${cfg.default_branch}`,
+            headRef: "HEAD",
+            cfg,
+          });
+      failures.push(...structure.failures);
+    } catch (e: any) {
+      // fail closed: a git read error must not let an unjudged diff merge
+      failures.push({
+        gate: "structure",
+        detail: `could not evaluate the change's structure: ${String(e?.message ?? e).slice(0, 300)}`,
+      });
+    }
+  }
+
+  // 1d. UI contract gate (docs/ui-quality.md): any diff that touches frontend
+  // files must use Tailwind + an approved library recorded in docs/UI_LIBRARY.md
+  // (+ components.json for React/Next). Same git-ref truth as structure.
+  const uiPolicy = resolveUiPolicy(cfg);
+  const uiTouched = paths.some(isUiPath);
+  if (paths.length > 0 && uiTouched && uiPolicy.enabled) {
+    try {
+      ui = opts.machine
+        ? await withSourceLock(cfg.slug, () =>
+            runUiGate({
+              cwd: sourceDir(opts.stateDir, cfg.slug),
+              headRef: `origin/${branchName(opts.issue)}`,
+              paths,
+              cfg,
+            })
+          )
+        : await runUiGate({
+            cwd: opts.worktree!,
+            headRef: "HEAD",
+            paths,
+            cfg,
+          });
+      failures.push(...ui.failures);
+    } catch (e: any) {
+      // fail closed: a git read error must not let an unjudged UI diff merge
+      failures.push({
+        gate: "ui",
+        detail: `could not evaluate the change's UI contract: ${String(e?.message ?? e).slice(0, 300)}`,
+      });
+    }
+  }
+
   // 2. CI gate
   if (opts.pr !== null) {
     const ci = await waitChecks(gh, opts.pr, cfg.merge.required_checks, cfg.timeouts.checks_minutes * 60_000, {
@@ -194,14 +283,15 @@ export async function runVerify(
     if (!ci.pass) failures.push({ gate: "ci", detail: ci.detail });
   }
 
-  // the e2e gate rides the runtime scenario's window via afterProbes; the
-  // holder harvests the lane result across the loop below
+  // the e2e + visual gates ride the runtime scenario's window via afterProbes;
+  // the holders harvest lane results across the loop below
   const e2eHolder: {
     result?: SuiteRunResult;
     infra?: string;
     evidenceMeta?: { run: string; dir: string; manifest: EvidenceManifest };
     evidence?: EvidenceBundle;
   } = {};
+  const visualHolder: { result?: VisualGateResult; evidence?: EvidenceBundle } = {};
   const gateApplies = !!cfg.acceptance?.e2e && e2eSuiteExists(opts.stateDir, cfg.slug) && !!cfg.scenario.runtime;
   if (gateApplies) {
     // one-time notice for the 2026-12-11 default flip: a repo whose stored
@@ -223,11 +313,26 @@ export async function runVerify(
       // a missing/unreadable config is not this check's problem
     }
   }
-  // one evidence run per verify attempt; screenshots land outside the repo
-  const evidenceRun = gateApplies ? newEvidenceRun("verify", { lap: opts.lapId ?? 0, attempt: opts.attempt ?? 1 }) : "";
-  const evidenceRunDir = gateApplies ? evidenceDir(opts.stateDir, cfg.slug, evidenceRun) : "";
+  const visualGateRequested = uiPolicy.visualGate && uiTouched;
+  const visualGateApplies = visualGateRequested && !!cfg.scenario.runtime;
+  if (visualGateRequested && !cfg.scenario.runtime) {
+    failures.push({
+      gate: "visual",
+      detail: `UI change touches ${paths.filter(isUiPath).length} frontend file(s) but scenario.runtime is not configured, so the visual gate cannot boot the product or capture screenshots.`,
+      repair:
+        "Configure scenario.runtime (and its start/readiness) so verify can boot the product and screenshot the changed routes, or explicitly disable the visual gate with ui.visual_gate=false.",
+    });
+  }
+  // one evidence run per verify attempt for either gate; screenshots land outside the repo
+  const evidenceApplies = gateApplies || visualGateApplies;
+  const evidenceRun = evidenceApplies ? newEvidenceRun("verify", { lap: opts.lapId ?? 0, attempt: opts.attempt ?? 1 }) : "";
+  const evidenceRunDir = evidenceApplies ? evidenceDir(opts.stateDir, cfg.slug, evidenceRun) : "";
   // computed inside the runtime scenario loop, consumed by afterProbes
   let runtimeTourRoutes: ReturnType<typeof tourRoutesFor> = [];
+  const extraTourRoutes = (opts.issueInfo ? uiRouteHints(opts.issueInfo) : []).map((path) => ({
+    name: path.replace(/^\/+/, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "page",
+    path,
+  }));
   if (gateApplies && opts.machine) {
     // the box needs the suite before the runtime window opens; a shipping
     // failure is INFRA (the infra rule, not the lap error path)
@@ -237,74 +342,128 @@ export async function runVerify(
       e2eHolder.infra = `could not ship the suite into the box: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
     }
   }
-  const runE2eAfterProbes = async (ctx: { port: number; scratchDir?: string; env?: Record<string, string>; repoDir?: string; probesPassed: boolean }): Promise<void> => {
-    if (e2eHolder.infra) return; // the real cause (a ship failure) must not be blamed on the probes
+  const afterRuntimeProbes = async (ctx: {
+    port: number;
+    scratchDir?: string;
+    env?: Record<string, string>;
+    repoDir?: string;
+    probesPassed: boolean;
+  }): Promise<void> => {
     if (!ctx.probesPassed) {
-      e2eHolder.infra = "skipped: the scenario probes already failed (fail-fast — a broken product wastes the browser)";
+      // the product is broken — the runtime/holdout findings lead the repair;
+      // do not also blame a missing screenshot
+      if (gateApplies) e2eHolder.infra = "skipped: the scenario probes already failed (fail-fast — a broken product wastes the browser)";
+      if (visualGateApplies) {
+        visualHolder.result = {
+          pass: false,
+          summary: "visual: skipped — scenario probes failed before screenshots",
+          shots: [],
+          dir: evidenceRunDir || undefined,
+          note: "probes failed",
+        };
+      }
       return;
     }
-    try {
-      const result = await runSuiteInLane({
-        lane: opts.machine ? "box" : "host",
-        port: ctx.port,
-        suiteDir: opts.machine ? BOX_SUITE_DIR : e2eSuiteDir(opts.stateDir, cfg.slug),
-        timeoutMs: (cfg.acceptance?.e2e_minutes ?? 10) * 60_000,
-        env: ctx.env,
-        machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
-        secretsExports: opts.machine ? renderSecretExports(readDeclaredRepoSecrets(opts.stateDir, cfg), escapeSh) : undefined,
-        evidence: evidenceRunDir ? { runDir: evidenceRunDir } : undefined,
-      });
-      e2eHolder.result = result;
-      // the visual evidence layer: runner artifacts + (on green) the tour.
-      // Every step is best-effort; a screenshot problem is a receipt.
-      if (evidenceRunDir) {
-        const notes = [...(result.evidenceNotes ?? [])];
-        let shots: EvidenceShot[] = [];
-        if (result.pass && cfg.acceptance?.screens !== false) {
-          try {
-            const tour = await captureTour({
-              routes: runtimeTourRoutes,
-              baseUrl: `http://127.0.0.1:${ctx.port}`,
-              outDir: join(evidenceRunDir, "tour"),
-              lane: opts.machine ? "box" : "host",
-              machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
-              env: opts.machine ? undefined : acceptanceSuiteEnv(cfg, opts.stateDir),
-              fullPage: cfg.acceptance?.screens_full_page !== false,
-              mobile: !!cfg.acceptance?.screens_mobile,
-            });
-            shots = tour.shots;
-            if (tour.note) notes.push(tour.note);
-          } catch (e) {
-            notes.push(`tour failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`);
-          }
-        }
+    let suiteResult: SuiteRunResult | undefined;
+    const notes: string[] = [];
+    if (gateApplies) {
+      if (e2eHolder.infra) {
+        // ship failure: recorded as infra; still capture visual evidence if requested
+      } else {
         try {
-          const manifest: EvidenceManifest = {
-            schema: 1,
-            slug: cfg.slug,
-            run: evidenceRun,
-            kind: "verify",
-            issue: opts.issue,
-            attempt: opts.attempt,
-            head: prHead ?? worktreeHead ?? undefined,
-            at: new Date().toISOString(),
-            suite: result.report,
-            artifacts: result.evidenceArtifacts ?? [],
-            tour: shots,
-            notes,
-          };
-          finalizeEvidence(evidenceRunDir, manifest);
-          for (const pruned of pruneEvidence(opts.stateDir, cfg.slug)) receipt(opts.stateDir, `evidence pruned: ${pruned}`, cfg.slug);
-          // publishing waits until the scenario window closes (below): a slow
-          // bucket must never hold the product up
-          e2eHolder.evidenceMeta = { run: evidenceRun, dir: evidenceRunDir, manifest };
-          for (const n of notes.slice(0, 4)) receipt(opts.stateDir, `evidence note: ${n}`, cfg.slug);
+          suiteResult = await runSuiteInLane({
+            lane: opts.machine ? "box" : "host",
+            port: ctx.port,
+            suiteDir: opts.machine ? BOX_SUITE_DIR : e2eSuiteDir(opts.stateDir, cfg.slug),
+            timeoutMs: (cfg.acceptance?.e2e_minutes ?? 10) * 60_000,
+            env: ctx.env,
+            machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
+            secretsExports: opts.machine ? renderSecretExports(readDeclaredRepoSecrets(opts.stateDir, cfg), escapeSh) : undefined,
+            evidence: evidenceRunDir ? { runDir: evidenceRunDir } : undefined,
+          });
+          e2eHolder.result = suiteResult;
+          notes.push(...(suiteResult.evidenceNotes ?? []));
         } catch (e) {
-          receipt(opts.stateDir, `evidence write failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
+          e2eHolder.infra = `transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
         }
       }
-    } catch (e) {
-      e2eHolder.infra = `transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
+    }
+    let shots: EvidenceShot[] = [];
+    let tourNote: string | undefined;
+    const shouldTour =
+      evidenceRunDir &&
+      (visualGateApplies || (!!suiteResult && suiteResult.pass && cfg.acceptance?.screens !== false));
+    if (shouldTour) {
+      try {
+        const tour = await captureTour({
+          routes: runtimeTourRoutes,
+          baseUrl: `http://127.0.0.1:${ctx.port}`,
+          outDir: join(evidenceRunDir, "tour"),
+          lane: opts.machine ? "box" : "host",
+          machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
+          env: opts.machine ? undefined : acceptanceSuiteEnv(cfg, opts.stateDir),
+          fullPage: cfg.acceptance?.screens_full_page !== false,
+          // the visual gate always inspects desktop + 390×844 mobile
+          mobile: visualGateApplies ? true : !!cfg.acceptance?.screens_mobile,
+        });
+        shots = tour.shots;
+        tourNote = tour.note;
+        if (tour.note) notes.push(tour.note);
+      } catch (e) {
+        tourNote = `tour failed: ${e instanceof Error ? e.message.slice(0, 200) : e}`;
+        notes.push(tourNote);
+      }
+    }
+    if (visualGateApplies) {
+      const routes = [...new Set(shots.map((s) => s.route))];
+      const viewports = [...new Set(shots.map((s) => s.viewport))];
+      const hasDesktop = shots.some((s) => s.viewport === "desktop");
+      const hasMobile = shots.some((s) => s.viewport === "mobile");
+      const pass = shots.length > 0 && hasDesktop && hasMobile;
+      visualHolder.result = {
+        pass,
+        summary: pass
+          ? `visual: ${shots.length} screenshot(s) across ${routes.length} route(s) (${viewports.join(" + ")})`
+          : `visual: screenshot gate failed — captured ${shots.length} shot(s)${hasDesktop ? "" : " (no desktop)"}${hasMobile ? "" : " (no mobile)"}${tourNote ? ` — ${tourNote}` : ""}`,
+        shots,
+        dir: evidenceRunDir || undefined,
+        note: tourNote,
+      };
+      if (!pass) {
+        failures.push({
+          gate: "visual",
+          detail: visualHolder.result.summary,
+          repair:
+            `The visual gate requires real desktop (1280×720) and mobile (390×844) screenshots of the changed UI. ${tourNote ? `Capture failed: ${tourNote}. ` : ""}` +
+            "Ensure the app boots, the changed routes render, and agent-browser is available in this lane (host/compose: `foreman host-tools`; machine: re-bake the snapshot). If this repo genuinely cannot be screenshotted, set `ui.visual_gate=false` explicitly with a reason.",
+        });
+      }
+    }
+    if (evidenceRunDir) {
+      try {
+        const manifest: EvidenceManifest = {
+          schema: 1,
+          slug: cfg.slug,
+          run: evidenceRun,
+          kind: "verify",
+          issue: opts.issue,
+          attempt: opts.attempt,
+          head: prHead ?? worktreeHead ?? undefined,
+          at: new Date().toISOString(),
+          suite: suiteResult?.report ?? null,
+          artifacts: suiteResult?.evidenceArtifacts ?? [],
+          tour: shots,
+          notes,
+        };
+        finalizeEvidence(evidenceRunDir, manifest);
+        for (const pruned of pruneEvidence(opts.stateDir, cfg.slug)) receipt(opts.stateDir, `evidence pruned: ${pruned}`, cfg.slug);
+        // publishing waits until the scenario window closes (below): a slow
+        // bucket must never hold the product up
+        e2eHolder.evidenceMeta = { run: evidenceRun, dir: evidenceRunDir, manifest };
+        for (const n of notes.slice(0, 4)) receipt(opts.stateDir, `evidence note: ${n}`, cfg.slug);
+      } catch (e) {
+        receipt(opts.stateDir, `evidence write failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
+      }
     }
   };
 
@@ -322,7 +481,7 @@ export async function runVerify(
     try {
       spec = loadScenario(path);
       spec.port = resolveScenarioPort(spec, cfg.scenario.ports);
-      if (key === "runtime" && gateApplies) runtimeTourRoutes = tourRoutesFor(cfg, opts.stateDir, spec);
+      if (key === "runtime" && (gateApplies || visualGateApplies)) runtimeTourRoutes = tourRoutesFor(cfg, opts.stateDir, spec, extraTourRoutes);
     } catch (e: any) {
       failures.push({ gate: key, detail: `bad scenario file ${path}: ${e.message}` });
       continue;
@@ -347,7 +506,7 @@ export async function runVerify(
         reservedPorts: cfg.scenario.ports,
         // the product's own keys, exported into every in-box scenario command
         secrets: readDeclaredRepoSecrets(opts.stateDir, cfg),
-        afterProbes: key === "runtime" && gateApplies ? (ctx) => runE2eAfterProbes(ctx) : undefined,
+        afterProbes: key === "runtime" && (gateApplies || visualGateApplies) ? (ctx) => afterRuntimeProbes(ctx) : undefined,
       });
     } else {
       const envBuild =
@@ -367,13 +526,22 @@ export async function runVerify(
         wrap: envBuild
           ? { argvPrefix: envBuild.argvPrefix, cleanup: () => sh(envBuild.cleanup!, { timeoutMs: 20000 }) }
           : undefined,
-        afterProbes: key === "runtime" && gateApplies ? (ctx) => runE2eAfterProbes(ctx) : undefined,
+        afterProbes: key === "runtime" && (gateApplies || visualGateApplies) ? (ctx) => afterRuntimeProbes(ctx) : undefined,
       });
     }
     scenarios.push(result);
     if (!result.pass) {
       failures.push({ gate: key, detail: summarizeScenario(result), repair: repairForScenario(result) });
     }
+  }
+
+  if (visualGateApplies && !visualHolder.result) {
+    failures.push({
+      gate: "visual",
+      detail: "visual gate did not run: the runtime scenario never reached the screenshot step.",
+      repair:
+        "Ensure the runtime scenario boots the product to readiness so verify can capture the desktop + mobile screenshots, or explicitly disable the visual gate with ui.visual_gate=false.",
+    });
   }
 
   // the product window is closed — publish the evidence now, bounded so a slow
@@ -400,6 +568,7 @@ export async function runVerify(
       };
       receipt(opts.stateDir, `evidence publish failed (lap unaffected): ${e instanceof Error ? e.message.slice(0, 200) : e}`, cfg.slug);
     }
+    if (visualHolder.result) visualHolder.evidence = e2eHolder.evidence;
   }
 
   // 4. the e2e verdict, harvested from the runtime window's afterProbes seam
@@ -475,6 +644,16 @@ export async function runVerify(
         }
       : undefined,
     security: security ? { pass: security.pass, summary: security.summary } : undefined,
+    structure: structure ? { pass: structure.pass, summary: structure.summary, files: structure.stats.length } : undefined,
+    ui: ui ? { pass: ui.pass, summary: ui.summary, files: ui.files.length } : undefined,
+    visual: visualHolder.result
+      ? {
+          pass: visualHolder.result.pass,
+          summary: visualHolder.result.summary,
+          shots: visualHolder.result.shots.length,
+          dir: visualHolder.result.dir,
+        }
+      : undefined,
   });
 
   // the PR evidence comment (report-only, docs/acceptance.md): the e2e +
@@ -484,7 +663,7 @@ export async function runVerify(
   // evidence comment in place — one comment per PR, not one per attempt
   // (PR #16 review, M5). A failure here is a receipt — it never routes the
   // lap into the error path.
-  if (opts.pr !== null && (e2e || security)) {
+  if (opts.pr !== null && (e2e || security || visualHolder.result)) {
     try {
       const visibility = await repoVisibility(cfg.repo).catch(() => null);
       const viewer = await gh.viewerLogin().catch(() => null);
@@ -493,6 +672,9 @@ export async function runVerify(
         floor: cfg.acceptance?.severity_floor ?? "medium",
         mayDetailSecurity: mayFileSecurityFindings(visibility, cfg),
         e2e: e2e ? { pass: e2e.pass, summary: e2e.summary, failures: e2e.report?.failures, evidence: e2e.evidence } : null,
+        visual: visualHolder.result
+          ? { pass: visualHolder.result.pass, summary: visualHolder.result.summary, evidence: visualHolder.evidence }
+          : null,
         security: security ? { pass: security.pass, summary: security.summary, note: security.note, kind: security.kind } : null,
       });
       // only OUR comment is updated — a same-marker comment by someone else
@@ -505,7 +687,7 @@ export async function runVerify(
       receipt(opts.stateDir, `acceptance evidence comment failed (lap unaffected): ${String(e instanceof Error ? e.message : e).slice(0, 200)}`, cfg.slug);
     }
   }
-  return { pass: failures.length === 0, failures, scenarios, e2e, security, provenance: { worktreeHead, prHead, sidecar } };
+  return { pass: failures.length === 0, failures, scenarios, e2e, security, structure, ui, visual: visualHolder.result, provenance: { worktreeHead, prHead, sidecar } };
 }
 
 /** The e2e gate's repair evidence: the failing tests with their recorded

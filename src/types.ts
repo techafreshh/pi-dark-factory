@@ -233,10 +233,14 @@ export interface RepoConfig {
    *  `[discovery]` issues straight after each review (title-deduped), so the
    *  factory works future-bug candidates like any backlog item. */
   discoveries?: { auto_file?: boolean };
-  /** ui.enabled=false suppresses the pi-skills/ui router for this repo: the
-   *  runtime context tells every stage to build frontend from scratch and
-   *  never install component libraries. */
-  ui?: { enabled?: boolean };
+  /** UI contract (docs/ui-quality.md). enabled=false keeps the legacy escape
+   *  hatch: ignore the pi-skills/ui router and build frontend from scratch
+   *  with the repo's stack (no UI skill injection, no UI gate, no visual gate).
+   *  enforce=true (default) makes verify require Tailwind + an approved UI
+   *  library + docs/UI_LIBRARY.md (+ components.json for React/Next) on any
+   *  diff that touches frontend files. visual_gate=true (default) captures
+   *  desktop + mobile screenshots in verify and hands them to review. */
+  ui?: { enabled?: boolean; enforce?: boolean; visual_gate?: boolean };
   /** spend ceiling: daily_attempts caps implement attempts per repo per UTC
    *  day (default 60; 0 = no ceiling). It counts the ledger's implement
    *  stage runs, so revives, unblocks and infra deferrals cannot reset it.
@@ -296,6 +300,30 @@ export interface RepoConfig {
     /** wall-clock cap of the drain-time acceptance walk (default 25) */
     prd_minutes?: number;
   };
+  /** deterministic changed-file line budgets (src/structure.ts) */
+  quality?: QualityConfig;
+}
+
+/**
+ * The deterministic structure gate (docs/code-quality.md). Every changed code
+ * file is measured against these budgets in verify: a new file over the cap
+ * fails, a file crossing the cap fails, and a file already over the cap may
+ * shrink or stay flat but never grow. Omit the block to use the defaults;
+ * `enabled:false` is the escape hatch for a legacy repo that cannot be gated
+ * yet (the factory will otherwise keep appending to its god files).
+ */
+export interface QualityConfig {
+  enabled?: boolean;
+  /** warn-only line count (receipts/evidence, never a gate) */
+  soft_file_lines?: number;
+  /** hard cap for a source file */
+  max_file_lines?: number;
+  /** hard cap for a source file the diff CREATES (a new file has no legacy) */
+  max_new_file_lines?: number;
+  /** hard cap for a test/spec file; tests are append-heavy by nature */
+  max_test_lines?: number;
+  /** repo-relative globs exempt from the gate (generated, vendored, data) */
+  exempt?: string[];
 }
 
 export type SchedulingPriority = "high" | "normal" | "low";

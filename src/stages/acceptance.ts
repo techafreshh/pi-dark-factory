@@ -46,6 +46,7 @@ import { receipt } from "../receipts";
 import { sh } from "../sh";
 import type { CallStageFn } from "../tick";
 import { isMachineMode, type ModelSpec, type RepoConfig, type StageModels } from "../types";
+import { renderRequiredSkills } from "../skill-policy";
 
 /**
  * PRD-delivery acceptance (docs/acceptance.md) — the loops that check
@@ -75,6 +76,7 @@ Rules:
 - Walk EVERY deliverable the PRD states. For each one, attempt it in the browser the way a user would, and record delivered or missing.
 - If stored e2e suite results are given, weigh them but judge the PRD yourself: a green suite does not make a missing feature delivered, and a failing suite does not make a working feature missing.
 - You may author or extend e2e tests (the \`e2e\` framework: files ending .e2e.ts plus an e2e.config.ts) into the output directory named in your prompt. Only encode behavior you actually SAW work or fail; prefer deterministic Playwright-style assertions, and use agent steps only where a flow truly needs judgment.
+- Judge visible UI quality against the PRD's design direction, not just API behavior: broken layout, misaligned/unpadded pages, missing navigation/information architecture, raw unstyled controls where the stack has a UI library, unreadable typography, missing loading/empty/error/disabled states, or horizontal scroll at 360px are gaps. Capture/screenshot desktop and mobile views while walking and include concrete observations.
 - Change nothing in the repo clone, and never fix code. You are a judge and a test author, not a builder.`;
 
 export const ACCEPTANCE_DAILY_CAP = 2;
@@ -680,9 +682,14 @@ function probePaths(spec: ScenarioSpec): string[] {
   return out;
 }
 
-/** Curated first, then probe paths, readiness and `/`; deduped by path and
- *  capped by acceptance.screens_max. */
-export function tourRoutesFor(cfg: RepoConfig, stateDir: string, spec?: ScenarioSpec): TourRoute[] {
+/** Curated first, then extra (issue-derived) routes, probe paths, readiness
+ *  and `/`; deduped by path and capped by acceptance.screens_max. */
+export function tourRoutesFor(
+  cfg: RepoConfig,
+  stateDir: string,
+  spec?: ScenarioSpec,
+  extraRoutes: TourRoute[] = []
+): TourRoute[] {
   const cap = Math.min(Math.max(cfg.acceptance?.screens_max ?? 8, 1), 20);
   const out: TourRoute[] = [];
   const seen = new Set<string>();
@@ -697,6 +704,9 @@ export function tourRoutesFor(cfg: RepoConfig, stateDir: string, spec?: Scenario
     if (spec.readiness_path) add({ name: "ready", path: spec.readiness_path });
   }
   add({ name: "home", path: "/" });
+  // issue-derived hints come last: they are guesses and may 404, so curated
+  // routes, real probes, readiness and / must not be crowded out of the cap
+  for (const r of extraRoutes) add(r);
   return out.slice(0, cap);
 }
 
@@ -864,6 +874,8 @@ export function buildAcceptancePrompt(
     `## Success tour routes`,
     "",
     `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover, also write a \`screens.json\` into ${o.outDir} — an array like [{"name":"checkout","path":"/checkout","wait_for":"main"}] (path must start with /; wait_for and full_page are optional). The factory stores it in factory state and tours those routes on every green run.`,
+    "",
+    renderRequiredSkills(cfg, { title: "PRD acceptance walk", body: "" }, "acceptance"),
     "",
     `## Output contract (your final message — parseable, no extra prose after it)`,
     "",
