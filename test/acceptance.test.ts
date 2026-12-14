@@ -1294,6 +1294,11 @@ describe("buildAcceptancePrompt", () => {
     expect(p).toContain("http://127.0.0.1:8123");
     expect(p).toContain("VERDICT: DELIVERED");
     expect(p).toContain("Last deterministic run: suite passed: 3 passed, 0 failed");
+    // the prd-acceptance + agent-browser skills are inlined into the acceptance prompt
+    expect(p).toContain("## REQUIRED SKILLS");
+    expect(p).toContain("### SKILL: prd-acceptance");
+    expect(p).toContain("# The PRD acceptance walk");
+    expect(p).toContain("### SKILL: agent-browser");
     // the authoring branch names the LANE's toolchain path
     const p2 = buildAcceptancePrompt(cfg, { prd: "x", url: "u", suiteSummary: "s", outDir: "/o", authoring: true, inBox: true });
     expect(p2).toContain("AUTHOR one this run");

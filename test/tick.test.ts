@@ -924,3 +924,113 @@ describe("expected-secret gate (per-repo product secrets)", () => {
     expect(w.ledger.getIssue(w.cfg.repo, 1)!.state).toBe("merged");
   }, 60000);
 });
+
+describe("fresh web repo (UI skill injection + UI gate + visual review gate)", () => {
+  test("a UI lap gets inlined skills + screenshots and rejects APPROVE without VISUAL: PASS", async () => {
+    const w = makeWorld({ attempts: 2 });
+    w.gh.issues = [
+      {
+        number: 1,
+        title: "Build the home page",
+        body: "## Problem\nA landing page.\n## UI\nHome page at /\n",
+        labels: ["ui"],
+      },
+    ];
+    const p1 = await new Promise<number>((resolve) => {
+      const s = Bun.serve({ port: 0, fetch: () => new Response("x") });
+      const p = s.port!;
+      s.stop(true);
+      resolve(p);
+    });
+    const p2 = await new Promise<number>((resolve) => {
+      const s = Bun.serve({ port: 0, fetch: () => new Response("x") });
+      const p = s.port!;
+      s.stop(true);
+      resolve(p);
+    });
+    w.cfg.scenario = { ports: [p1, p2], runtime: "runtime.json" };
+    writeFileSync(join(w.stateDir, "repos", "toy", "config.json"), JSON.stringify(w.cfg));
+    writeFileSync(
+      join(w.stateDir, "repos", "toy", "runtime.json"),
+      JSON.stringify({
+        name: "runtime",
+        port: "first",
+        start: "python3 -m http.server $PORT --bind 127.0.0.1 --directory $WORKTREE",
+        readiness_path: "/",
+        probes: [
+          {
+            id: "root-200",
+            description: "root answers 200",
+            command: "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/",
+            expect: "status:200",
+          },
+        ],
+      })
+    );
+
+    const bin = join(w.stateDir, "fake-bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "agent-browser"),
+      [
+        "#!/bin/bash",
+        'if [ "$1" = "screenshot" ]; then mkdir -p "$(dirname "$2")"; printf "\\x89PNG\\r\\n\\x1a\\n" > "$2"; fi',
+        "exit 0",
+      ].join("\n")
+    );
+    chmodSync(join(bin, "agent-browser"), 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:/usr/bin:/bin:${oldPath ?? ""}`;
+    try {
+      const implementUi = (cwd: string) => {
+        mkdirSync(join(cwd, "web", "src"), { recursive: true });
+        mkdirSync(join(cwd, "docs"), { recursive: true });
+        writeFileSync(
+          join(cwd, "package.json"),
+          JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+        );
+        writeFileSync(join(cwd, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+        writeFileSync(
+          join(cwd, "docs", "UI_LIBRARY.md"),
+          "# UI library ledger\n## coss (chosen 2026-12-14, issue #1)\n- Why: accessible primitives\n- Installed: npx shadcn@latest add <registry-url>\n"
+        );
+        writeFileSync(join(cwd, "web", "src", "index.css"), '@import "tailwindcss";\n');
+        writeFileSync(join(cwd, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-8\">hello</main>;\n");
+        execSync(`git -C ${cwd} ${GIT_ID} add -A`);
+        execSync(`git -C ${cwd} ${GIT_ID} commit --allow-empty -m 'build home page'`);
+      };
+      const outcome = await tickRepo(w.cfg, w.stateDir, {
+        ledger: w.ledger,
+        gh: w.gh,
+        callStage: makeCallStage(w, {
+          implement: implementUi,
+          reviewPlan: [
+            // first APPROVE lacks the required VISUAL: PASS — tick must reject it
+            "VERDICT: APPROVE\nLooks good in code.",
+            "VERDICT: APPROVE\n## Visual review\nVISUAL: PASS\n- Desktop and mobile home page render with layout and spacing.\n",
+          ],
+        }),
+      });
+      expect(outcome).toBe("merged");
+      // every stage prompt got the inlined UI skill + contract
+      const planPrompt = w.calls.find((c) => c.stage === "plan")!.prompt;
+      const implementPrompt = w.calls.find((c) => c.stage === "implement")!.prompt;
+      const reviewPrompts = w.calls.filter((c) => c.stage === "review").map((c) => c.prompt);
+      expect(planPrompt).toContain("### SKILL: ui");
+      expect(planPrompt).toContain("## UI / layout plan");
+      expect(implementPrompt).toContain("## UI / visual contract");
+      expect(reviewPrompts[0]).toContain("## UI / visual review");
+      expect(reviewPrompts[0]).toContain("Visual gate evidence");
+      expect(reviewPrompts[0]).toContain(".png");
+      // the first review was flipped to REJECT by the visual gate; the second passed
+      expect(w.gh.comments.some((c) => c.includes("VERDICT: REJECT"))).toBe(true);
+      expect(w.gh.comments.some((c) => c.includes("VISUAL: PASS"))).toBe(true);
+      // screenshot evidence survived into factory state
+      const runs = readdirSync(join(w.stateDir, "repos", "toy", "evidence"));
+      expect(runs.length).toBeGreaterThan(0);
+      expect(runs.some((run) => existsSync(join(w.stateDir, "repos", "toy", "evidence", run, "manifest.json")))).toBe(true);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  }, 60000);
+});

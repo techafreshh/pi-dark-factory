@@ -377,7 +377,7 @@ credentials: set/replace individual declared names, remove names, or replace the
 values are write-only). A project page also carries the human control actions (pause/resume,
 tick now, unblock, acceptance walk, security scan; Cleanup lives with them), and a **Settings**
 page edits the **safe settings subset** of the repo config (limits, secrets_stages, scheduling,
-acceptance, timeouts, attempts, skip_labels, discoveries, ui) and **lints** the stored
+acceptance, quality, timeouts, attempts, skip_labels, discoveries, ui) and **lints** the stored
 runtime/holdout scenarios; full config and scenario writes stay operator-only. Needs-you flags
 a lane waiting over an hour for a slot. Routes are hash routes (`#/laps/123`) because
 Caddy strips the `/dashboard` prefix.

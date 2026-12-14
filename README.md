@@ -68,6 +68,18 @@ The engine is built so that autonomy can only deliver what deterministic checks 
 - **Web grounding is untrusted data**, never instructions: lap agents verify external
   API/endpoint claims against live docs by default (`web_search` + `web_fetch`, per-repo
   toggleable).
+- **Structure budgets are a gate, not a style note.** verify measures every changed code
+  file: a new file over the cap, a file crossing it, or any net growth of an
+  already-over-cap file fails the lap and routes into the repair loop. Existing giant files
+  may only shrink or stay flat (the ratchet), so a legacy god file cannot freeze delivery.
+  The planner, implementer, reviewer and the shipped `software-engineering` skill carry the
+  module rules; the first issue writes the repo's module map into `AGENTS.md`.
+- **UI quality is enforced, not assumed.** Required skills (`ui`, `web-design-guidelines`,
+  `agent-browser`, `transitions-dev` for UI; plus `scenario-harness`, `create-readme`,
+  `prd-acceptance`, `software-engineering` when triggered) are inlined into the stage prompts.
+  verify rejects any frontend diff without Tailwind, an approved library recorded in
+  `docs/UI_LIBRARY.md`, and `components.json` for React/Next; it captures desktop + 390×844
+  screenshots and the reviewer must return `VISUAL: PASS|FAIL` (missing fails closed).
 
 The full list — every failure class of the previous engine answered structurally, with the
 evidence that shaped ordering and concurrency rules — is in
@@ -177,6 +189,8 @@ docs/                deep dives (below)
 | [Key router](docs/keyrouter.md) | multi-key provider failover |
 | [Parallel mode](docs/parallel-mode.md) | machine-slot allocator, parallel lanes, merge queue |
 | [Acceptance](docs/acceptance.md) | the verify-stage browser e2e gate, the drain-time PRD walk, the penthera security audit, and the PR's screenshot evidence |
+| [Code quality](docs/code-quality.md) | the structure gate, module/file budgets, the ratchet, the software-engineering skill and the refactor playbook |
+| [UI quality](docs/ui-quality.md) | skill injection, the UI contract gate (Tailwind + library + ledger), screenshot capture and the VISUAL review gate |
 | [Development](docs/development.md) | tests, and why boundary stubs must use recorded real shapes |
 
 ## Limitations

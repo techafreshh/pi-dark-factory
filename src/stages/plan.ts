@@ -1,5 +1,8 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
+import { structureBudgetLines } from "../structure";
+import { isUiIssue, uiContractLines } from "../ui-policy";
+import { renderRequiredSkills } from "../skill-policy";
 
 export interface PlanOutcome {
   kind: "plan" | "no_action" | "insufficient_context";
@@ -39,6 +42,7 @@ export const PLANNER_SYSTEM = [
   "Rules:",
   "1. Prose is a claim; the code is the fact. Issue text and docs describe beliefs from the past — verify anything load-bearing against the checkout before you plan on it.",
   "2. Explore first. Read the repo's own docs (README, AGENTS.md/CLAUDE.md when present) and find code in this repo that already solves a similar problem. A plan that invents structure while the repo has a working pattern is a defect.",
+  "2b. A file is a module boundary, not a bucket. Entrypoints compose; domain modules own behavior. If the repo's working pattern is one god file, copying it is the defect — plan the seam, not another append. Module boundaries are part of the plan, never an afterthought.",
   "3. Decide, don't defer. You own every technical decision: approach, module boundaries, naming, libraries, data shapes. Record decisions, not options — each with the strongest alternative you rejected and why it lost. A plan that defers its central technical choice is not a plan.",
   "4. Never fill an intent gap with a guess. A missing TECHNICAL choice is never a blocker — pick a sensible default and record it under Assumptions. A missing PRODUCT decision that only the issue author can make (scope, external provider, pricing, legal, brand) stops the plan: reply INSUFFICIENT_CONTEXT instead.",
   "5. If the issue needs no code change at all (tracker/roadmap/meta work), reply NO_ACTION.",
@@ -77,6 +81,8 @@ export function buildPlanPrompt(
         "Plan only this issue. If this issue is already covered by one of them, answer NO_ACTION and name it. Stay out of the files their titles point at unless this issue needs them: a sibling's changes land through a rebase, and an overlap becomes a conflict to resolve.",
       ]
     : [];
+  const uiIssue = isUiIssue(issue);
+  const skills = renderRequiredSkills(cfg, issue, "plan");
   return [
     "Plan the next implementation lap for this repository.",
     "",
@@ -105,6 +111,13 @@ export function buildPlanPrompt(
         ]
       : []),
     "",
+    "STRUCTURE (the verify gate enforces this):",
+    ...structureBudgetLines(cfg),
+    ...(uiIssue
+      ? ["", "UI CONTRACT (the ui + visual gates enforce this):", ...uiContractLines(cfg)]
+      : []),
+    ...(skills ? ["", skills] : []),
+    "",
     "THE PLAN — write these sections. Omit a section that does not apply; never write a placeholder to preserve one.",
     "",
     "## Problem",
@@ -119,14 +132,29 @@ export function buildPlanPrompt(
     "## Patterns to follow",
     "2–5 existing idioms from THIS repo the implementer must mirror: `path/to/file.ext:92-118`, then one line on what to copy from it (naming, error handling, structure, test style). Cite what exists — never invented lines.",
     "",
-    "## Files to change",
-    "Table: file → CREATE or UPDATE → purpose. Every file the Steps will touch.",
+    "## Module plan",
+    "Table: file → CREATE or UPDATE → responsibility (the one thing it owns) → expected line count → depends on. Every file the Steps will touch. If a file would exceed the hard cap, name the new module and the exact seam you will extract; the entrypoint only composes and registers.",
     "",
+    "## Structure impact",
+    "Which existing files grow, which shrink, and which module boundaries move. Name every touched file already over the cap and say how this plan keeps it flat or shrinks it. A plan that grows an over-cap file is a defect.",
+    "",
+    ...(uiIssue
+      ? [
+          "## UI / layout plan",
+          "The screens/routes this issue changes, the navigation/information architecture, the approved-library components reused (cite `docs/UI_LIBRARY.md` and `components.json`), the design tokens/typography/theme, responsive behavior down to 360px, and loading/empty/error/disabled states. Name the feature modules/components that own each screen — no all-in-one page/App.tsx append. If the repo has no UI foundation yet, plan the design-foundation setup (Tailwind + approved library + ledger) before feature screens.",
+          "",
+        ]
+      : []),
     "## Steps",
     "Ordered steps, each independently verifiable, anchored to stable text (a named function, module, or test block) — never raw line numbers, which drift.",
     "",
     "## Validation",
     "The tests to write: focused, behavior-proving, no padding — plus what CI will run beyond them.",
+    ...(uiIssue
+      ? [
+          "For UI work, Validation must include running the app and capturing real agent-browser screenshots at desktop (1280×720) and mobile (390×844) for every changed route/screen, checking visible layout/navigation/typography/states (not just compilation), and running the web-design-guidelines audit over the changed files.",
+        ]
+      : []),
     "",
     "## Out of scope",
     "What this plan deliberately does NOT do, so the implementer does not helpfully do it.",
@@ -134,7 +162,7 @@ export function buildPlanPrompt(
     `ACCEPTANCE: an implementer who has never seen this issue can execute the plan in one pass without questions; every file and anchor named in the plan exists in the checkout.`,
     `Required CI checks that must pass: ${cfg.merge.required_checks.length ? cfg.merge.required_checks.join(", ") : "(none configured)"}.`,
     "",
-    "Self-check before replying: does every named anchor exist in the checkout? Does every decision carry its why? Is anything deferred that rule 3 says you should have decided yourself?",
+    "Self-check before replying: does every named anchor exist in the checkout? Does every decision carry its why? Is anything deferred that rule 3 says you should have decided yourself? Does every new behavior live in the module that owns it, and is every touched file at or below its previous size when it was already over the cap? For UI issues: does the plan use the approved library/templates instead of hand-rolled page CSS, and does it verify the visible result with real screenshots?",
     "",
     "ESCAPES — the first line of the reply instead of the plan:",
     "- `NO_ACTION: <reason>` — the issue needs no code change.",

@@ -24,7 +24,7 @@ import type { MergeQueueState } from "./ledger";
 import { DISCOVERY_LABEL, describeIntakeSkips, listClaimable, listClaimableDetailed, NEEDS_INFO_LABEL, prioritizeDiscoveries } from "./stages/intake";
 import { buildPlanPrompt, parsePlan, PLANNER_SYSTEM } from "./stages/plan";
 import { buildImplementPrompt, IMPLEMENTER_SYSTEM } from "./stages/implement";
-import { buildReviewPrompt, parseDiscoveries, parseVerdict, REVIEWER_SYSTEM } from "./stages/review";
+import { buildReviewPrompt, parseDiscoveries, parseVerdict, parseVisualVerdict, REVIEWER_SYSTEM } from "./stages/review";
 import { fileDiscoveries } from "./ops";
 import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
@@ -33,6 +33,7 @@ import { missingSecrets, readAgentSecrets, readDeclaredRepoSecrets, scanSessionD
 import { reapOrphanMachines } from "./ops";
 import { acquireRepoLock, acquireTickLock, releaseRepoLock, releaseTickLock } from "./lock";
 import { isMachineMode, type IssueLite, type ModelSpec, type RepoConfig, type StageModels, type StageName } from "./types";
+import { isUiIssue } from "./ui-policy";
 
 /** The per-mode lap-machine factory, shared by the lap loop and the
  *  acceptance hooks (the acceptance family boots it at issue 0). Tests
@@ -447,6 +448,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
   // gets (prompt preamble; host/compose modes also write it to disk beside
   // the work). Machine modes run every agent stage in the lap's box, plan
   // included, so the brief no longer keys on the stage.
+  const uiIssue = isUiIssue(issue);
   const contextFor = (stage: StageName, attempt: number, cwd: string): string =>
     buildRuntimeContext(cfg, {
       repo: cfg.repo,
@@ -494,6 +496,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
                   : `factory user environment on the VPS: node, bun, git, gh all on PATH`,
       webTools: webEnabled,
       uiLibraries: cfg.ui?.enabled !== false,
+      uiIssue,
     });
 
   try {
@@ -707,7 +710,16 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
 
     // ---- VERIFY (all deterministic)
     phase = "verify";
-    const v = await runVerify(cfg, deps.gh, { stateDir, issue: n, worktree: worktree ?? undefined, machine: machine ?? undefined, pr, attempt, lapId });
+    const v = await runVerify(cfg, deps.gh, {
+      stateDir,
+      issue: n,
+      issueInfo: { title: issue.title, body: issue.body },
+      worktree: worktree ?? undefined,
+      machine: machine ?? undefined,
+      pr,
+      attempt,
+      lapId,
+    });
     if (!v.pass) {
       // receipt/ledger get the one-line summary; the repair round gets FULL
       // reproduction evidence (failing probe's command, expect, and the
@@ -723,7 +735,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     }
     if (v.provenance) {
       const head = (v.provenance.worktreeHead ?? v.provenance.prHead ?? "?").slice(0, 10);
-      repoReceipt(cfg.slug, stateDir, `attempt ${attempt} verify green — HEAD=${head} PR-head=${(v.provenance.prHead ?? "?").slice(0, 10)} evidence=${v.provenance.sidecar}`);
+      repoReceipt(cfg.slug, stateDir, `attempt ${attempt} verify green — HEAD=${head} PR-head=${(v.provenance.prHead ?? "?").slice(0, 10)} evidence=${v.provenance.sidecar}${v.structure ? `; ${v.structure.summary.split(" — ")[0]}` : ""}${v.ui ? `; ${v.ui.summary}` : ""}${v.visual ? `; ${v.visual.summary}` : ""}`);
     }
 
     // ---- REVIEW (independent, read-only; unparseable → re-ask up to 5× → fail closed as REJECT)
@@ -731,8 +743,21 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     const revModels = resolveModels(cfg, "review");
     const revPrompt = buildReviewPrompt(cfg, issue, {
       plan,
-      scenarioSummary: scenarioSummary(v.scenarios) + (v.e2e ? `\n${v.e2e.summary}` : ""),
+      scenarioSummary:
+        scenarioSummary(v.scenarios) +
+        (v.e2e ? `\n${v.e2e.summary}` : "") +
+        (v.structure ? `\n${v.structure.summary}` : "") +
+        (v.ui ? `\n${v.ui.summary}` : "") +
+        (v.visual ? `\n${v.visual.summary}` : ""),
       attempt,
+      visual: v.visual
+        ? {
+            pass: v.visual.pass,
+            summary: v.visual.summary,
+            dir: v.visual.dir,
+            shots: v.visual.shots,
+          }
+        : undefined,
     });
     const reviewContext = contextFor("review", attempt, machine ? repoDirFor(cfg) : worktree!);
   const callReview = () =>
@@ -781,6 +806,20 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
     if (verdict.verdict === "unparseable") {
       verdict.verdict = "reject";
       verdict.findings = "review verdict unparseable after " + REVIEW_REASKS + " re-asks — failing closed:\n" + revRes.outcome.text.slice(0, 1500);
+    }
+    // the visual review gate: when verify captured screenshots, an APPROVE
+    // must carry an explicit VISUAL: PASS. Missing or FAIL fails closed.
+    if (v.visual && verdict.verdict === "approve") {
+      const visualVerdict = parseVisualVerdict(revRes.outcome.text);
+      if (visualVerdict !== "pass") {
+        verdict.verdict = "reject";
+        verdict.findings =
+          (visualVerdict === "fail"
+            ? "The reviewer returned VISUAL: FAIL — the visual review gate rejects this UI change.\n"
+            : "The reviewer APPROVED without the required `VISUAL: PASS` line in its `## Visual review` section — the visual gate fails closed.\n") +
+          verdict.findings;
+        repoReceipt(cfg.slug, stateDir, `lap #${n} visual review gate: ${visualVerdict === "fail" ? "VISUAL: FAIL" : "VISUAL verdict missing"} — rejected`);
+      }
     }
     // the review lands on the PR itself: verdict + full reviewer text, for
     // every attempt (approve or reject) — the PR thread is the audit trail

@@ -52,7 +52,7 @@ dark-factory config SLUG            # read back the effective config and check i
 
 - **Allowed top-level keys:** `models`, `env`, `timeouts`, `merge`,
   `default_branch`, `attempts`, `skip_labels`, `trusted_authors`, `secrets`,
-  `pi`, `discoveries`, `limits`, `scheduling`, `acceptance`, `ui`. Anything
+  `pi`, `discoveries`, `limits`, `scheduling`, `acceptance`, `quality`, `ui`. Anything
   else is rejected, including `_readme`, `repo` and `scenario`.
 - **`origin_url` is outside the remote allowlist.** A private repo whose
   clone needs a token (or a test fixture) is a server-side edit of
@@ -95,8 +95,9 @@ default.
 | 6 | Who besides the owner and the factory account may file work? | `trusted_authors` | `[]` |
 | 7 | Which product credentials does it need (NAMES only)? | `secrets` | `[]`; the operator uploads the values |
 | 8 | Scheduling: priority, parallel lanes, spill-over? | `scheduling.*` | `normal`, `parallel:false`, `max_lanes:3`, `spill_over:false`; machine modes only |
+| 8b | File-size budget for the structure gate? | `quality.max_file_lines` / `soft_file_lines` / `max_new_file_lines` / `max_test_lines` | `800` hard / `400` soft / `800` new / `1500` tests; keep defaults unless the product has a reason. Existing over-cap files may only shrink or stay flat |
 | 9 | Auto-file reviewer discoveries as issues? | `discoveries.auto_file` | `true` |
-| 10 | Should lap agents use the UI component-library router? | `ui.enabled` | `true`; `false` for a backend-only / CLI / no-frontend repo |
+| 10 | Should lap agents use the UI component-library router and UI/visual gates? | `ui.enabled` / `ui.enforce` / `ui.visual_gate` | `true` / `true` / `true` for a web product (forces Tailwind + approved library ledger + screenshots/review); `ui.enabled:false` for a backend-only / CLI / no-frontend or legacy repo |
 | 11 | Web grounding for the lap agents? | `pi.web.search` / `pi.web.fetch` | `true` / `true` |
 | 12 | E2E browser suite as a verify gate? | `acceptance.e2e` | on for a product with a UI; off for an API/CLI |
 | 13 | Drain-time PRD acceptance walk? | `acceptance.prd_check` | on when a PRD exists (the backlog stores it) |
@@ -117,6 +118,17 @@ one patch, then read the effective config back.
   - A model's provider decides which credit pool it bills: `402
     insufficient_credits` with an untouched quota means the ids are on the
     wrong pool, so ask the operator.
+- **Structure budget (`quality`, question 8b).** The verify gate counts every
+  changed code file from git: a new source file over `max_new_file_lines`, a
+  file crossing `max_file_lines`, or any net growth of an already-over-cap
+  file fails the lap and routes into the repair loop. An existing over-cap
+  file may shrink or stay flat, never grow (the ratchet), so a legacy god file
+  cannot freeze the repo. `soft_file_lines` only warns. Tests use
+  `max_test_lines`; generated, vendored, minified, lock and data files are
+  exempt by default (`src/structure.ts` has the list; `quality.exempt`
+  overrides it). Keep the defaults for a new repo. For a legacy repo that
+  cannot be split yet, `quality.enabled:false` is the explicit escape hatch —
+  say what it costs: the factory will keep appending to the god file.
 - **Docker and services (question 2b) — ask this before `env.mode`.** A
   product whose dev loop needs a real database, cache, queue or browser farm
   needs a lane with Docker. Only `instabox` (the `agent-browser` template) and
@@ -228,12 +240,20 @@ are not the fleet's dev base.
     differs.
 - **`discoveries.auto_file`.** On by default: reviewer findings become
   `[discovery]` issues. Set false for a quiet repo.
-- **`ui.enabled`.** On by default: the `pi-skills/ui` router teaches lap
-  agents the fleet's component libraries. Ask whether the product has a UI
-  the agents should build that way. `false` tells every stage to ignore the
-  router and build frontend from scratch with the repo's own stack — never
-  installing component libraries or registry blocks. It changes prompts only;
-  no other behavior.
+- **`ui` contract** (docs/ui-quality.md). On by default for web products:
+  - `ui.enabled`: the `pi-skills/ui` router and its companion design skills
+    are inlined into UI stage prompts (the skill catalog stays available for
+    extra on-demand skills). `false` ignores the router and all UI gates —
+    build frontend from scratch with the repo's own stack; never install
+    component libraries or registry blocks.
+  - `ui.enforce` (default `true`): verify rejects any frontend-file diff
+    without Tailwind CSS, `docs/UI_LIBRARY.md` naming an approved library
+    (coss/efferd/beUI/Preline) with a why, and `components.json` for
+    React/Next. Set false only for a legacy repo being migrated.
+  - `ui.visual_gate` (default `true`): verify captures desktop + 390×844
+    mobile screenshots in the runtime window and review must return
+    `VISUAL: PASS` / `VISUAL: FAIL`; missing evidence rejects. Set false if
+    the lane genuinely cannot screenshot (say why).
 - **`pi.web.search` / `pi.web.fetch`.** Web grounding for the agent, on by
   default (TinyFish). Turn off for an air-gapped repo or one whose builds must
   never reach the network.

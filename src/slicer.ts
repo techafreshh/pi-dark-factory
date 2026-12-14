@@ -1,3 +1,6 @@
+import { DEFAULT_QUALITY, structureBudgetText } from "./structure";
+import { uiContractLines } from "./ui-policy";
+
 export interface SlicedIssue {
   title: string;
   body: string;
@@ -44,7 +47,12 @@ export function parseSlicerOutput(text: string): SlicedIssue[] {
   return out;
 }
 
-export function buildSlicerPrompt(prd: string, maxIssues: number, opts: { parallel?: boolean } = {}): string {
+export function buildSlicerPrompt(
+  prd: string,
+  maxIssues: number,
+  opts: { parallel?: boolean; uiEnabled?: boolean } = {}
+): string {
+  const uiEnabled = opts.uiEnabled !== false;
   return [
     "You are the backlog slicer of an unattended software factory — an engineering lead decomposing the product document below into a build order that autonomous implementation laps can execute one issue at a time.",
     "",
@@ -57,7 +65,20 @@ export function buildSlicerPrompt(prd: string, maxIssues: number, opts: { parall
     "",
     "INVARIANTS:",
     "- The FIRST issue must make the product runnable end-to-end from a clean clone (a walking skeleton with the core loop, however minimal — real server, real health endpoint, no stubs and no invented external services).",
+    "- The FIRST issue must also create `AGENTS.md` (or `docs/ARCHITECTURE.md`) with the module map: folder responsibilities, dependency direction, and the file-size budget. Its walking skeleton must use thin entrypoints (an app/router file that only composes) and domain modules; one app file holding every route and handler is a defect from day one.",
+    ...(uiEnabled
+      ? [
+          "- If the product has a web frontend, the FIRST issue (or an explicit design-foundation issue immediately after it that every feature UI issue depends on) MUST install Tailwind CSS + an approved UI library per the factory `ui` skill: React/Next → the shadcn family (coss primitives, efferd blocks, beUI motion; `components.json` registries), plain Tailwind → Preline free blocks. It must create `components.json` (React/Next) and `docs/UI_LIBRARY.md` (the pick, why, installed components), and establish design tokens, typography (clean sans for UI, serif for reading where appropriate), an app shell with navigation/information architecture, responsive layout down to 360px, and loading/empty/error/disabled states.",
+          "- Never slice UI into one-page form/table appendages: each UI issue names the screens/routes, feature module/component boundaries, and approved-library components it reuses. A feature issue that would pile every screen into one `App.tsx`/page file must split the screen modules first as part of the issue.",
+        ]
+      : ["- UI libraries are DISABLED for this onboarding (ui.enabled=false): slice frontend work to build from scratch with the product's own stack; never plan component-library installs."]),
     "- Every issue is independently implementable from its own text alone: its body carries the full context.",
+    "- Every issue body must carry an `## Architecture` section naming the module that owns the behavior, the entrypoints that must stay thin, and the modules it must not touch. An issue that would append a large feature to an entrypoint must split the module first as part of the issue.",
+    ...(uiEnabled
+      ? [
+          "- Every issue that changes user-visible frontend must also carry a `## UI` section: screens/routes, navigation/IA placement, approved-library components reused from `docs/UI_LIBRARY.md`/`components.json`, tokens/typography/theme, responsive behavior to 360px, loading/empty/error/disabled states, and visible acceptance criteria.",
+        ]
+      : []),
     "- An issue must be small enough for one implementation session; split anything bigger.",
     "- Dependencies only reference EARLIER issues, by their 1-based index in your output. Dependency honesty: list a DEPENDS only when this issue cannot be implemented or demonstrated without an earlier one — wanting a tidy build order is not a dependency.",
     ...(opts.parallel
@@ -68,9 +89,21 @@ export function buildSlicerPrompt(prd: string, maxIssues: number, opts: { parall
     "- The final issue delivers the complete product described in the document.",
     "- Nothing new is a valid slice: only what the product document asks for.",
     "",
+    "STRUCTURE BUDGET — the factory's verify gate enforces it:",
+    ...structureBudgetText(DEFAULT_QUALITY),
+    "",
+    "UI CONTRACT — the factory's ui + visual gates enforce it on web products:",
+    ...uiContractLines({ ui: { enabled: uiEnabled } }),
+    "",
     "ISSUE BODY CONTRACT — every issue body must contain these sections:",
     "## Problem — what and why, in two sentences.",
     "## Behavior — the user-visible behavior, concretely.",
+    "## Architecture — the module that owns the behavior, entrypoints that must stay thin, and the module/route/component boundaries this issue must create or respect.",
+    ...(uiEnabled
+      ? [
+          "## UI — required when the issue changes user-visible frontend: screens/routes, layout/IA, components reused from docs/UI_LIBRARY.md, tokens/typography/theme, responsive 360px behavior, loading/empty/error/disabled states, and visible acceptance checks (screenshots desktop + 390px mobile).",
+        ]
+      : []),
     "## Acceptance — 2–5 Given/When/Then bullets that are mechanically checkable: status codes, exact strings, file paths, counts, timings. Ban the vague: `works correctly`, `handles errors`, `etc.`, `as appropriate`.",
     "## Notes — files/modules likely touched and integration points (optional).",
     "An acceptance bullet must be specific enough to become an automated black-box probe — the factory verifies every delivery with real HTTP probes.",

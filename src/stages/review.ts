@@ -1,5 +1,8 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
+import { structureBudgetLines } from "../structure";
+import { isUiIssue, resolveUiPolicy, uiContractLines } from "../ui-policy";
+import { renderRequiredSkills } from "../skill-policy";
 
 export type Verdict = "approve" | "reject" | "unparseable";
 
@@ -38,6 +41,14 @@ export function parseDiscoveries(reviewText: string): Discovery[] {
     });
   }
   return out.slice(0, 10);
+}
+
+/** UI laps require the reviewer to state an explicit visual verdict when the
+ *  visual gate captured screenshots. Missing is treated as failure by tick. */
+export function parseVisualVerdict(text: string): "pass" | "fail" | "missing" {
+  const m = text.match(/^[ \t]*VISUAL\s*:\s*(PASS|FAIL)\b/im);
+  if (!m) return "missing";
+  return m[1].toLowerCase() === "pass" ? "pass" : "fail";
 }
 
 export function parseVerdict(text: string): { verdict: Verdict; findings: string } {
@@ -79,8 +90,23 @@ export const REVIEWER_SYSTEM = [
 export function buildReviewPrompt(
   cfg: RepoConfig,
   issue: { number: number; title: string; body: string },
-  opts: { plan: string; scenarioSummary: string; attempt: number }
+  opts: {
+    plan: string;
+    scenarioSummary: string;
+    attempt: number;
+    /** deterministic screenshot evidence captured by verify for UI diffs */
+    visual?: {
+      pass: boolean;
+      summary: string;
+      dir?: string;
+      shots?: { route: string; name: string; path: string; viewport: string }[];
+    };
+  }
 ): string {
+  const uiIssue = isUiIssue(issue);
+  const uiPolicy = resolveUiPolicy(cfg);
+  const skills = renderRequiredSkills(cfg, issue, "review");
+  const visualShots = opts.visual?.shots ?? [];
   return [
     `Review the implementation of GitHub issue #${issue.number} — ${issue.title}.`,
     "",
@@ -92,6 +118,33 @@ export function buildReviewPrompt(
     "",
     "## Deterministic verification results (already passed before you)",
     opts.scenarioSummary,
+    ...(opts.visual
+      ? [
+          "",
+          "Visual gate evidence:",
+          `- ${opts.visual.summary}`,
+          ...visualShots.map(
+            (s) =>
+              `- screenshot (${s.viewport}) ${s.route}: ${opts.visual?.dir ? `${opts.visual.dir}/${s.path}` : s.path}`
+          ),
+        ]
+      : []),
+    ...(uiIssue && uiPolicy.enabled
+      ? [
+          "",
+          "## UI / visual review (required for this UI issue)",
+          ...uiContractLines(cfg),
+          "- Read `docs/UI_LIBRARY.md` and the changed UI source (`git diff`, components, tokens, layouts). When screenshots were captured, inspect them with the read tool (desktop and 390×844 mobile) — do not approve from compilation alone.",
+          "- HIGH findings that MUST reject: raw/unstyled native controls where Tailwind + the approved library exist; missing page layout/max-width/padding/alignment; mismatched fonts/tokens/inconsistent theme; no navigation/app shell/IA; one monolithic page/App.tsx with all screens stacked; horizontal overflow at 360px; missing loading/empty/error/disabled states; hand-rolled inline/plain CSS instead of Tailwind + library components; missing `docs/UI_LIBRARY.md` ledger update or `components.json`; mixing two libraries inside one component or vendoring paid/Pro blocks.",
+          "- Visual quality is part of the issue contract: slop is not dismissed as polish. If the visible result is broken, unstructured or unreadable, REJECT with concrete file:line corrections.",
+          ...(visualShots.length > 0 || opts.visual
+            ? [
+                "- End with a `## Visual review` section whose first line is exactly `VISUAL: PASS` or `VISUAL: FAIL`, followed by one bullet per screenshot/route naming what you saw (layout, hierarchy, navigation, typography, states, mobile). `VISUAL: FAIL` MUST pair with `VERDICT: REJECT`; a missing `VISUAL:` line fails the lap closed.",
+              ]
+            : []),
+        ]
+      : []),
+    ...(skills ? ["", skills] : []),
     "",
     "## How to inspect",
     `- The worktree you are in contains the branch \`factory/issue-${issue.number}\` with the implementation.`,
@@ -111,7 +164,12 @@ export function buildReviewPrompt(
     "3. Tests — the delivered behavior is pinned by tests that would fail if it regressed. A test that cannot fail, or one that only restates the implementation, is not coverage.",
     "4. Conventions — the diff mirrors the repo's house style (the plan's `Patterns to follow` is the reference).",
     "5. Simplify lens — judge whether the change is more structure than the outcome needs: an abstraction with exactly one caller, config/indirection with no second behavior, a file whose size outruns its function. Flag each as a MEDIUM finding that NAMES the smaller shape (the concrete inline/merge/resize that would do the same job); decline to flag when the structure is already earning its keep — a second caller is plausible in this repo's near future, or it carries real invariants.",
-    "6. Safety on touched paths — no secrets, no unvalidated input, no newly exposed route or data without the issue asking for it.",
+    "6. Structure budget — a new source file over the hard cap, a file crossing the cap, or any net growth of an already-over-cap file is a HIGH finding and MUST push the verdict to REJECT (unless the issue is explicitly a refactor that shrinks the file). A file that owns several unrelated responsibilities is a HIGH finding even under the cap. Inherited debt in untouched code is a DISCOVERY, not a finding — do not reject for a pre-existing god file this diff neither created nor grew.",
+    "7. UI / visual quality — for UI issues judge the visible product against the UI contract, approved library, tokens and screenshots (layout, IA/navigation, typography, spacing, responsive 375/390px, states, a11y). Structural slop or broken rendering is a HIGH finding that MUST reject; do not approve a UI diff on compilation or API probes alone.",
+    "8. Safety on touched paths — no secrets, no unvalidated input, no newly exposed route or data without the issue asking for it.",
+    "",
+    "## Structure budget (enforced by verify; judge the diff against it)",
+    ...structureBudgetLines(cfg),
     "",
     "## Findings format (one per finding)",
     "`[CRITICAL|HIGH|MEDIUM] file:line — what is wrong and its consequence → the smallest correction.`",
@@ -121,7 +179,9 @@ export function buildReviewPrompt(
     "First line exactly `VERDICT: APPROVE` or `VERDICT: REJECT`.",
     "- APPROVE only when every acceptance item is MET and nothing you found is worth a round of repairs.",
     "- Simplify-lens findings are quality signals, never gates: they must not push the verdict to REJECT on their own. When overconstruction is all you found, APPROVE and attach the MEDIUM findings naming the smaller shape.",
-    "- Then, in order: `What's good` (one or two lines); the acceptance-coverage list; numbered findings (write `none` on a clean approve).",
+    "- Structure-budget violations are different: they are HIGH, they name the changed file and its line count, and they reject. A clean behavior is not a license to grow a god file.",
+    "- UI/visual violations are likewise HIGH and reject: a clean API/probe is not a license to ship a broken or structureless page.",
+    "- Then, in order: `What's good` (one or two lines); the acceptance-coverage list; numbered findings (write `none` on a clean approve); `## Visual review` with `VISUAL: PASS|FAIL` when the visual gate applied.",
     "",
     "## DISCOVERIES (real, out-of-scope)",
     "After the verdict, list up to 10 adjacent observations you noticed while reading the code but did NOT treat as findings — one line each, exactly:",

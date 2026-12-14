@@ -27,6 +27,51 @@ export function skillsSourceDir(): string {
  *  into pi-skills/ — refuse rather than bloat every stage's ssh stdin. */
 const MAX_B64_BYTES = 4 * 1024 * 1024;
 
+/** Names of the skill directories currently shipped in pi-skills/. */
+export function availableSkillNames(dir: string = skillsSourceDir()): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith(".") && existsSync(join(dir, e.name, "SKILL.md")))
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** Read one skill's SKILL.md body (frontmatter stripped), or null when the
+ *  skill is absent. Used to inline required skills into stage prompts: Pi's
+ *  native discovery only advertises the catalog, so an agent can ignore a
+ *  skill forever unless the stage prompt carries its content. */
+export function readSkillContent(name: string, dir: string = skillsSourceDir()): string | null {
+  try {
+    const raw = readFileSync(join(dir, name, "SKILL.md"), "utf8");
+    const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
+    return body || raw.trim();
+  } catch {
+    return null;
+  }
+}
+
+/** Render the required skills as a prompt section. Empty when no requested
+ *  skill exists in the tree, so callers can append unconditionally. */
+export function renderSkillsBlock(names: string[]): string {
+  const unique = [...new Set(names.filter(Boolean))];
+  const found = unique
+    .map((name) => ({ name, content: readSkillContent(name) }))
+    .filter((x): x is { name: string; content: string } => !!x.content);
+  if (found.length === 0) return "";
+  return [
+    "## REQUIRED SKILLS (inlined — apply before acting)",
+    "",
+    "The following factory skills are required for this stage. Their full instructions are inlined below — apply them concretely and name the skill(s) you used in your stage summary. The `<skills>` catalog in your system prompt remains available for additional on-demand skills.",
+    "",
+    ...found.flatMap(({ name, content }) => [`### SKILL: ${name} (pi-skills/${name}/SKILL.md)`, "", content, ""]),
+  ]
+    .join("\n")
+    .trimEnd();
+}
+
 /**
  * base64 (single line) of a gzipped tar of the whole skills tree, or null
  * when the directory is absent, empty, or dotfiles-only. Sync on purpose:

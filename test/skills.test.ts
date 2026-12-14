@@ -71,6 +71,12 @@ describe("collectSkillsB64 (factory skills channel)", () => {
     const readme = readFileSync(join(skillsSourceDir(), "create-readme", "SKILL.md"), "utf8");
     expect(readme).toContain("README.md");
     expect(readme).toContain("GFM");
+    const swe = readFileSync(join(skillsSourceDir(), "software-engineering", "SKILL.md"), "utf8");
+    expect(swe).toContain("name: software-engineering");
+    expect(swe).toContain("The ratchet");
+    expect(swe).toContain("Split by seam");
+    expect(swe).toContain("Fastify");
+    expect(swe).toContain("Inherited debt");
   });
 });
 
@@ -139,11 +145,14 @@ describe("repo operator skills (.agents/skills — the installer reads these)", 
       "acceptance.security",
       "acceptance.security_public",
       "ui.enabled",
+      "ui.enforce",
+      "ui.visual_gate",
       "discoveries.auto_file",
       "pi.web.search",
       "scheduling",
       "trusted_authors",
       "secrets",
+      "quality.max_file_lines",
     ])
       expect(onboarding).toContain(key);
     // the per-mode env table is the anti-trap: boxd's loader default is an old
@@ -161,8 +170,16 @@ describe("repo operator skills (.agents/skills — the installer reads these)", 
     // loader defaults (the agent starts from these templates)
     for (const file of ["config.example.json", "config.docker-cloud.example.json"]) {
       const tpl = JSON.parse(readFileSync(join(base, "templates", file), "utf8"));
-      for (const key of ["acceptance", "ui", "discoveries", "scheduling", "secrets"]) expect(tpl[key], `${file} ${key}`).toBeDefined();
+      for (const key of ["acceptance", "ui", "discoveries", "scheduling", "secrets", "quality"]) expect(tpl[key], `${file} ${key}`).toBeDefined();
+      expect(tpl.ui.enforce, `${file} ui.enforce`).toBe(true);
+      expect(tpl.ui.visual_gate, `${file} ui.visual_gate`).toBe(true);
     }
+    const repoConfig = JSON.parse(readFileSync(join(import.meta.dir, "..", "templates", "repo.config.json"), "utf8"));
+    expect(repoConfig.ui).toMatchObject({ enabled: true, enforce: true, visual_gate: true });
+    const uiDoc = readFileSync(join(import.meta.dir, "..", "docs", "ui-quality.md"), "utf8");
+    expect(uiDoc).toContain("VISUAL: PASS");
+    expect(uiDoc).toContain("docs/UI_LIBRARY.md");
+    expect(uiDoc).toContain("ui.visual_gate");
   });
 
   test("operations docs carry the stops an operator must recognize", () => {

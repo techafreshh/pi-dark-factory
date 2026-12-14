@@ -58,8 +58,37 @@ describe("buildRuntimeContext (the where-am-I brief)", () => {
     expect(ctx).toContain("English only");
   });
 
+  test("carries the structure budget, the ratchet and the skill pointer", () => {
+    expect(ctx).toContain("structure");
+    expect(ctx).toContain("over 800 lines fail");
+    expect(ctx).toContain("may not grow");
+    expect(ctx).toContain("software-engineering");
+  });
+
   test("the ui router stays silent unless disabled", () => {
     expect(ctx).not.toContain("UI libraries");
+  });
+
+  test("UI issues get the UI contract line and deterministic ui/visual gate names", () => {
+    const uiCtx = buildRuntimeContext(cfg("compose"), {
+      repo: "acme/app",
+      slug: "app",
+      issue: 5,
+      issueTitle: "Build the library page",
+      stage: "implement",
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-5",
+      base: "main",
+      mode: "compose",
+      where: "inside the product's own docker compose worker service",
+      cwd: "/home/factory/state/worktrees/app/issue-5",
+      toolchain: "the worker image provides the runtime",
+      uiIssue: true,
+    });
+    expect(uiCtx).toContain("UI contract: this is a UI issue");
+    expect(uiCtx).toContain("ui (frontend diffs require Tailwind CSS");
+    expect(uiCtx).toContain("visual (desktop + 390×844 screenshots");
   });
 });
 

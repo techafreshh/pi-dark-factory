@@ -45,6 +45,7 @@ const SETTINGS_PATCH_ALLOW = new Set([
   "secrets_stages",
   "scheduling",
   "acceptance",
+  "quality",
   "timeouts",
   "attempts",
   "skip_labels",

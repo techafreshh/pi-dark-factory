@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { MACHINE_MODES, SECURITY_SEVERITIES, isMachineMode, type ModelEntry, type ModelSpec, type RepoConfig, type StageModels } from "./types";
 import { SECRET_NAME_RE, isReservedSecretName } from "./secrets";
+import { DEFAULT_QUALITY } from "./structure";
 
 const DEFAULTS = {
   attempts: 3,
@@ -18,8 +19,11 @@ const DEFAULTS = {
   // {"discoveries":{"auto_file":false}} — explicit beats absent.
   discoveries: { auto_file: true },
   // the pi-skills/ui router ships to every lap for the same reason auto_file
-  // is ON — per-repo opt-out is an explicit {"ui":{"enabled":false}} patch
-  ui: { enabled: true },
+  // is ON — per-repo opt-out is an explicit {"ui":{"enabled":false}} patch.
+  // enforce + visual_gate are the deterministic UI contract and screenshot
+  // review gates (docs/ui-quality.md); both default ON so a fresh repo gets
+  // a real UI system from lap one.
+  ui: { enabled: true, enforce: true, visual_gate: true },
   // implement attempts per repo per UTC day. 60 sits above every repo-day of
   // the three weeks to 2026-11-09 (median 12, p90 34) except the three of the
   // 2026-11-02 discovery storm (67-73), which the owner later reined in
@@ -54,6 +58,11 @@ const DEFAULTS = {
     screens_mobile: false,
     screens_full_page: true,
   },
+  // deterministic structure gate (docs/code-quality.md): ON by default so a
+  // fresh repo gets the ratchet from its first lap. The numbers are the
+  // fleet policy; a repo overrides them through the quality block. A legacy
+  // repo that cannot be gated yet opts out explicitly (enabled:false).
+  quality: DEFAULT_QUALITY,
   skip_labels: [] as string[],
   env: {
     mode: "host" as const,
@@ -217,6 +226,7 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     limits: { ...DEFAULTS.limits, ...(raw.limits ?? {}) },
     scheduling: { ...DEFAULTS.scheduling, ...(raw.scheduling ?? {}) },
     acceptance: { ...DEFAULTS.acceptance, ...(raw.acceptance ?? {}) },
+    quality: { ...DEFAULTS.quality, ...(raw.quality ?? {}) },
     pi: {
       ...DEFAULTS.pi,
       ...raw.pi,
@@ -265,8 +275,10 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
   // to close (same fail-fast rule as the roster checks: reject at write time)
   if (cfg.discoveries!.auto_file !== undefined && typeof cfg.discoveries!.auto_file !== "boolean")
     throw new Error(`config discoveries.auto_file must be true or false (got ${JSON.stringify(cfg.discoveries!.auto_file)})`);
-  if (cfg.ui!.enabled !== undefined && typeof cfg.ui!.enabled !== "boolean")
-    throw new Error(`config ui.enabled must be true or false (got ${JSON.stringify(cfg.ui!.enabled)})`);
+  for (const k of ["enabled", "enforce", "visual_gate"] as const) {
+    if (cfg.ui![k] !== undefined && typeof cfg.ui![k] !== "boolean")
+      throw new Error(`config ui.${k} must be true or false (got ${JSON.stringify(cfg.ui![k])})`);
+  }
   // a typo'd shape here would widen or silently empty the trust list, so it
   // fails fast like the boolean flags above
   if (!Array.isArray(cfg.trusted_authors) || cfg.trusted_authors.some((a) => typeof a !== "string" || !/^[^\s]+$/.test(a)))
@@ -301,6 +313,7 @@ export function parseRepoConfig(raw: any, where: string): RepoConfig {
     throw new Error(`config limits.daily_cost_usd must be a non-negative number of dollars, 0 for no ceiling (got ${JSON.stringify(dailyCost)})`);
   validateScheduling(cfg);
   validateAcceptance(cfg);
+  validateQuality(cfg);
   const web = cfg.pi.web!;
   for (const k of ["search", "fetch"] as const) {
     if (web[k] !== undefined && typeof web[k] !== "boolean")
@@ -359,4 +372,25 @@ function validateAcceptance(cfg: RepoConfig) {
   }
   if (a.screens_max !== undefined && (!Number.isInteger(a.screens_max) || a.screens_max < 1 || a.screens_max > 20))
     throw new Error(`config acceptance.screens_max must be a whole number from 1 to 20 (got ${JSON.stringify(a.screens_max)})`);
+}
+
+/** quality (docs/code-quality.md) — the structure gate's budgets. A typo'd
+ *  string or a negative cap must fail at write time, not silently disable or
+ *  invert the ratchet. soft <= hard keeps the warning meaningful. */
+function validateQuality(cfg: RepoConfig) {
+  const q = cfg.quality!;
+  if (q.enabled !== undefined && typeof q.enabled !== "boolean")
+    throw new Error(`config quality.enabled must be true or false (got ${JSON.stringify(q.enabled)})`);
+  for (const k of ["soft_file_lines", "max_file_lines", "max_new_file_lines", "max_test_lines"] as const) {
+    if (q[k] !== undefined && (!Number.isInteger(q[k]) || q[k]! < 1 || q[k]! > 100_000))
+      throw new Error(`config quality.${k} must be a whole number of lines from 1 to 100000 (got ${JSON.stringify(q[k])})`);
+  }
+  if (q.soft_file_lines !== undefined && q.max_file_lines !== undefined && q.soft_file_lines > q.max_file_lines)
+    throw new Error(
+      `config quality.soft_file_lines (${q.soft_file_lines}) must be <= quality.max_file_lines (${q.max_file_lines}) — the warning cannot sit above the hard cap`
+    );
+  if (!Array.isArray(q.exempt) || q.exempt.some((g) => typeof g !== "string" || !g.trim()))
+    throw new Error(`config quality.exempt must be an array of non-empty glob strings (got ${JSON.stringify(q.exempt)})`);
+  // dedupe + clone so a parsed config never aliases the shared DEFAULTS array
+  q.exempt = [...new Set(q.exempt.map((g) => g.trim()))];
 }

@@ -1,5 +1,8 @@
 import type { RepoConfig } from "../types";
 import { webToggle } from "../webtools";
+import { structureBudgetLines } from "../structure";
+import { isUiIssue, uiContractLines } from "../ui-policy";
+import { renderRequiredSkills } from "../skill-policy";
 
 export const IMPLEMENTER_SYSTEM = [
 
@@ -9,6 +12,7 @@ export const IMPLEMENTER_SYSTEM = [
   "Verification after you is fully deterministic: git gates, CI checks, and black-box runtime scenarios. Self-reported success is never trusted — only real, committed, pushed work counts.",
   "The plan is the work order, the code is the fact: before trusting anything the plan says about the current code, verify it in the worktree. Where reality disagrees with the plan, follow reality and note the deviation.",
   "No one is watching this run: nothing you print survives except your commits and your final summary. Spend no output narrating progress to a watcher who does not exist.",
+  "A file is a module boundary, not a bucket. Entrypoints compose; domain modules own behavior. If the plan points at a god file, extract the seam instead of appending to it.",
 ].join("\n");
 
 export function buildImplementPrompt(
@@ -27,13 +31,15 @@ export function buildImplementPrompt(
         "- A finding you will not fix: mark `declined: <one-line reason>` in your final summary — silence is not a disposition.",
         "- Gate findings come with reproduction facts: the failing probe's exact command, what it expected, and the response body the server actually returned. REPRODUCE the probe against your own running server before changing code, fix the code path, then re-run the probe — do not guess from the probe's name.",
         "- If a finding says the changed gate rejected the attempt (uncommitted changes / no commits): your previous edits persist in the worktree — run git status, finish that work, and git add -A && git commit ALL of it before you finish.",
-        "Fix in the smallest possible way: no new patterns, no drive-by refactors; re-run whatever proves the fix before moving on.",
+        "Fix in the smallest possible way: no new patterns, no drive-by refactors — EXCEPT a structure-gate finding: extracting the seam it names is the required fix, not a drive-by refactor; and EXCEPT a ui/visual-gate finding: installing Tailwind + the approved library, fixing layout/structure/styling, and adding the ledger/components are the required fix. Re-run whatever proves the fix before moving on.",
         "",
         "FINDINGS:",
         "",
         opts.findings,
       ]
     : [];
+  const uiIssue = isUiIssue(issue);
+  const skills = renderRequiredSkills(cfg, issue, "implement", { findings: opts.findings });
   return [
     `Implement GitHub issue #${issue.number} — ${issue.title}`,
     "",
@@ -51,6 +57,24 @@ export function buildImplementPrompt(
     "4. Write the tests from the plan's `Validation`: focused, behavior-proving, no padding. A change without the tests the plan names is an incomplete change.",
     "5. Respect the plan's `Out of scope` — do not build things it deliberately excluded. A step that turns out unnecessary: skip it and say why in the summary, rather than shipping noise.",
     "6. Commit small and clearly; `git add` specific files, never `-A`. Every comment in code must justify its existence — narration commits are noise.",
+    "7. Before touching a file, check its size (`wc -l <file>`). If it is already over the hard cap, do not grow it: extract the relevant section into a module first, then add. If the plan missed that split, make it and note the deviation.",
+    "8. New behavior goes in the module that owns it. Entrypoints only compose and register; never create a new god file or append a feature to one. Split by responsibility, not by line count.",
+    "",
+    "## Structure budget (the verify gate enforces it)",
+    ...structureBudgetLines(cfg),
+    ...(uiIssue
+      ? [
+          "",
+          "## UI / visual contract (the ui + visual gates and reviewer enforce it)",
+          ...uiContractLines(cfg),
+          "- Before editing UI: read `docs/UI_LIBRARY.md` and `components.json` (when present); reuse the approved library's components and the repo's tokens. Install components into the PROJECT via the CLI/registry commands from the `ui` skill; own the landed source; never vendor paid/Pro blocks, add MCP config, or mix two libraries inside one component.",
+          "- If this is the first UI issue / foundation lap: install Tailwind + the approved library, create/update `components.json` (React/Next) and `docs/UI_LIBRARY.md` (reason + installed components), and establish the app shell/navigation/tokens before feature screens.",
+          "- Build real page structure: app shell and navigation/information architecture, consistent typography/colors/spacing from tokens, responsive layout down to 360px with no horizontal scroll, and loading/empty/error/disabled states. Raw unstyled controls, inline-style-only pages, and one giant page/App.tsx are defects.",
+          "- Verify visibly: run the app, use `agent-browser` to open each changed route at desktop (1280×720) and 390×844 mobile, inspect nav/layout/content, and capture screenshots if the environment allows. Run the `web-design-guidelines` audit over your changed files and fix its real findings. Report what you saw under a `Visual check:` line in your final summary.",
+        ]
+      : []),
+    ...(skills ? ["", skills] : []),
+    "",
     "",
     "INVARIANTS:",
     "- Work ONLY inside the current directory (your worktree). Never touch files outside it.",
@@ -86,6 +110,7 @@ export function buildImplementPrompt(
     "2. Deviations from the plan (or `none`).",
     "3. Finding dispositions (repair rounds only) — fixed / declined with reason.",
     "4. How each acceptance item is satisfied.",
+    ...(uiIssue ? ["5. Visual check: routes/viewports you opened, what you saw, and the web-design-guidelines findings you fixed."] : []),
     "The push and the PR are handled for you.",
   ].join("\n");
 }

@@ -14,6 +14,7 @@ const SETTINGS_KEYS = [
   "secrets_stages",
   "scheduling",
   "acceptance",
+  "quality",
   "timeouts",
   "attempts",
   "skip_labels",

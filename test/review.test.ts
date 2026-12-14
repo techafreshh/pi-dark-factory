@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildReviewPrompt, parseDiscoveries } from "../src/stages/review";
+import { buildReviewPrompt, parseDiscoveries, parseVisualVerdict, parseVerdict } from "../src/stages/review";
 
 const cfg = { default_branch: "main", pi: { web: { search: false, fetch: false } } } as any;
 
@@ -30,6 +30,68 @@ describe("review prompt (archon-steal #5 simplify lens)", () => {
     expect(p).toContain("the Nth sibling of a class a previous fix already addressed, file it minor");
     expect(p).toContain("Pure observations with nothing to fix stay in your prose");
     expect(p).toContain("The cap is a ceiling, never a quota");
+  });
+});
+
+describe("structure lens (the gate's review counterpart)", () => {
+  test("structural growth is a HIGH finding that rejects; simplify findings stay non-gating", () => {
+    const p = buildReviewPrompt(cfg, { number: 1, title: "t", body: "b" }, { plan: "p", scenarioSummary: "s", attempt: 1 });
+    expect(p).toContain("Structure budget");
+    expect(p).toContain("MUST push the verdict to REJECT");
+    expect(p).toContain("Inherited debt in untouched code is a DISCOVERY");
+    expect(p).toContain("Structure-budget violations are different");
+    // the old simplify-lens contract must survive the new paragraph
+    expect(p).toContain("quality signals, never gates");
+    expect(p).toContain("APPROVE and attach the MEDIUM findings");
+  });
+});
+
+describe("UI / visual review contract", () => {
+  test("UI issues get inlined skills, visual criteria, screenshot paths and the VISUAL verdict requirement", () => {
+    const p = buildReviewPrompt(
+      cfg,
+      { number: 8, title: "Build the library page", body: "## UI\nlibrary screen" },
+      {
+        plan: "p",
+        scenarioSummary: "s",
+        attempt: 1,
+        visual: {
+          pass: true,
+          summary: "visual: 2 screenshots across 1 route",
+          dir: "/state/evidence/verify-1",
+          shots: [
+            { route: "/library", name: "library", path: "tour/01-library.png", viewport: "desktop" },
+            { route: "/library", name: "library", path: "tour/01-library-mobile.png", viewport: "mobile" },
+          ],
+        },
+      }
+    );
+    expect(p).toContain("## REQUIRED SKILLS");
+    expect(p).toContain("### SKILL: ui");
+    expect(p).toContain("### SKILL: web-design-guidelines");
+    expect(p).toContain("## UI / visual review");
+    expect(p).toContain("HIGH findings that MUST reject");
+    expect(p).toContain("/state/evidence/verify-1/tour/01-library.png");
+    expect(p).toContain("/state/evidence/verify-1/tour/01-library-mobile.png");
+    expect(p).toContain("VISUAL: PASS` or `VISUAL: FAIL");
+    expect(p).toContain("7. UI / visual quality");
+  });
+
+  test("non-UI prompts do not get the UI review section", () => {
+    const p = buildReviewPrompt(cfg, { number: 2, title: "Fix parser", body: "bug" }, { plan: "p", scenarioSummary: "s", attempt: 1 });
+    expect(p).not.toContain("## UI / visual review");
+  });
+
+  test("parseVisualVerdict is lenient about surrounding text but requires PASS|FAIL", () => {
+    expect(parseVisualVerdict("VERDICT: APPROVE\n## Visual review\nVISUAL: PASS\n- looks good")).toBe("pass");
+    expect(parseVisualVerdict("x\n  visual : fail")).toBe("fail");
+    expect(parseVisualVerdict("VERDICT: APPROVE\nno visual line")).toBe("missing");
+    expect(parseVisualVerdict("VISUAL: MAYBE")).toBe("missing");
+  });
+
+  test("the normal verdict parser is unchanged", () => {
+    expect(parseVerdict("VERDICT: APPROVE\nok").verdict).toBe("approve");
+    expect(parseVerdict("VERDICT: REJECT\nbad").verdict).toBe("reject");
   });
 });
 

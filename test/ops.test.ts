@@ -222,12 +222,16 @@ describe("opsModels + roster validation (live model discovery — no hardcoded r
       expect(reread.fallback).toEqual([]);
     }));
 
-  test("a config patch flips the ui router (an onboarding decision) and rejects a non-boolean", async () => {
+  test("a config patch flips the ui router and UI gates and rejects non-booleans", async () => {
     seedConfig();
     const r = await opsSetConfig(state, "demo", { ui: { enabled: false } });
     expect(r.config.ui.enabled).toBe(false);
     expect(opsGetConfig(state, "demo").config.ui?.enabled).toBe(false);
+    const g = await opsSetConfig(state, "demo", { ui: { enabled: true, enforce: false, visual_gate: false } });
+    expect(g.config.ui).toMatchObject({ enabled: true, enforce: false, visual_gate: false });
     await expect(opsSetConfig(state, "demo", { ui: { enabled: "no" } })).rejects.toThrow(/ui\.enabled must be true or false/);
+    await expect(opsSetConfig(state, "demo", { ui: { enforce: "no" } })).rejects.toThrow(/ui\.enforce must be true or false/);
+    await expect(opsSetConfig(state, "demo", { ui: { visual_gate: 1 } })).rejects.toThrow(/ui\.visual_gate must be true or false/);
     await expect(opsSetConfig(state, "demo", { ui: true })).rejects.toThrow(/ui must be an object/);
   });
 });
