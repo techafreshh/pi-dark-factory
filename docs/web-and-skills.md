@@ -46,8 +46,12 @@ directories). The shipped skills today: `agent-browser` (visual/runtime UI verif
 it and install from the approved shadcn-registry family (coss primitives, efferd blocks,
 beUI motion) or Preline for plain-Tailwind/non-React repos — exact registry URLs and
 No-MCP HTTP access paths are in the skill, choices per project are recorded in the repo's
-`docs/UI_LIBRARY.md` ledger, and `ui.enabled: false` in a repo config voids it via a
-runtime-context line (build from scratch, never install libraries) — plus its three
+`docs/UI_LIBRARY.md` ledger, the repo-root `DESIGN.md` is the PRD-derived visual brief
+(drafted during onboarding by the `design` verb), and React 19+ repos may add an
+exact-pinned `@ui-sdk/*` behavior layer for custom composite widgets (bundled docs under
+`node_modules`, recorded in the ledger, never a styled-library replacement).
+`ui.enabled: false` in a repo config voids it via a runtime-context line (build from
+scratch, never install libraries) — plus its three
 companions: `transitions-dev` (12 tuned CSS transition snippets with reduced-motion
 guards — the motion source for non-React stacks), `web-design-guidelines` (audits changed
 files against Vercel's LIVE-fetched a11y/interaction rulebook before a UI lap finishes),

@@ -36,10 +36,28 @@ The fix has four layers:
      "tailwindcss"` directives);
    - `docs/UI_LIBRARY.md` recording an approved library (`coss`, `efferd`,
      `beUI`, `Preline`) with a `Why:` rationale;
-   - `components.json` for React/Next repos.
+   - `components.json` for React/Next repos;
+   - a valid repo-root `DESIGN.md` — the project-owned, PRD-derived visual
+     brief (`src/design.ts`: Visual direction, concrete Color tokens,
+     Typography, Layout and spacing, Components, Motion, Responsive behavior,
+     Do / Don't; no placeholders or copied brand identities). Onboarding sets
+     it up with the `design` verb (drafts from the PRD with the plan model,
+     validates via the same `evaluateDesignDoc` rules, `--lint` for edits);
+     the onboarding flow commits it before the backlog/first lap and the gate
+     is the backstop for older repos.
    Failures enter the existing repair loop with a repair text naming the shape
    of the fix. Git read errors fail closed. `ui.enabled=false` disables the
    prompt injection and all UI gates for legacy/no-frontend repos.
+
+   **`@ui-sdk/*` additive behavior layer.** For custom composite widgets the
+   approved styled library does not ship (pickers, kanban, rating/steppers,
+   command palettes), React 19+ repos may add `@ui-sdk/core` + `@ui-sdk/react`
+   as a headless behavior layer under their Tailwind/styled components. The
+   gate requires exact-pinned versions (no `^`/`~`/`latest`) and a
+   `@ui-sdk` behavior-layer record (with `Why:`) in `docs/UI_LIBRARY.md`; it
+   never satisfies the approved-library ledger requirement on its own. The
+   `ui` skill carries the install/docs/testing rules (bundled `llms.txt`
+   docs, `@ui-sdk/core/testing`, no `npx skills` installer, no MCP).
 3. **A visual gate in verify**. On UI diffs, verify reuses `captureTour`
    (desktop 1280×720 + mobile 390×844) in the runtime product-up window —
    even when no e2e suite exists — using routes from `screens.json`, scenario
@@ -59,11 +77,13 @@ The fix has four layers:
 
 The plan/implement prompts and slicer encode the same contract: web projects
 must install Tailwind + an approved library in the walking skeleton or an
-early design-foundation issue, create `components.json` + `docs/UI_LIBRARY.md`,
-establish tokens/typography/app shell/navigation/IA/responsive 360px/states,
-and every UI issue carries a `## UI` section naming screens/routes, component
-reuse and visible acceptance. The acceptance walk also judges visible UI
-quality against the PRD's design direction, not only API endpoints.
+early design-foundation issue, create `components.json` + `docs/UI_LIBRARY.md`
++ `DESIGN.md` (from the PRD design direction, or keep the onboarding-committed
+brief as source of truth), establish tokens/typography/app shell/navigation/IA/
+responsive 360px/states, and every UI issue carries a `## UI` section naming
+screens/routes, component reuse from `DESIGN.md`/`docs/UI_LIBRARY.md` and
+visible acceptance. The acceptance walk also judges visible UI quality
+against the PRD's design direction and `DESIGN.md`, not only API endpoints.
 
 ## Config
 
@@ -81,11 +101,15 @@ yet opts out explicitly, with a reason recorded next to the change.
 
 ## Tests
 
-`test/ui-policy.test.ts` covers policy resolution, path/issue classification,
-route hints, contract lines, and the git gate (missing
-Tailwind/ledger/components.json fail; complete setup passes; non-UI diff
-skipped; `ui.enabled=false` skips). Prompt-contract tests pin skill inlining
-and UI sections in slicer/plan/implement/review/acceptance/runtime-context;
-`test/verify.test.ts` / `test/tick.test.ts` cover the UI gate, visual gate with
-a fake `agent-browser`, screenshot paths in review, and rejection when
-`VISUAL: PASS` is missing/FAIL.
+`test/design.test.ts` covers `evaluateDesignDoc` (valid/incomplete/placeholder),
+the PRD→`DESIGN.md` prompt, generation retries and `opsDesignDraft`/lint;
+`test/darkfactory-cli.test.ts` and `test/factoryd.test.ts` cover the `design`
+verb/route. `test/ui-policy.test.ts` covers policy resolution, path/issue
+classification, route hints, contract lines, and the git gate (missing
+Tailwind/ledger/components.json/DESIGN.md fail; @ui-sdk pins/ledger rules;
+complete setup passes; non-UI diff skipped; `ui.enabled=false` skips).
+Prompt-contract tests pin skill inlining and UI sections in
+slicer/plan/implement/review/acceptance/runtime-context; `test/verify.test.ts`
+/ `test/tick.test.ts` cover the UI gate, visual gate with a fake
+`agent-browser`, screenshot paths in review, and rejection when `VISUAL: PASS`
+is missing/FAIL.

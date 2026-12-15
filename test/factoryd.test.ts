@@ -232,6 +232,110 @@ describe("factoryd (remote-control API)", () => {
   });
 });
 
+describe("factoryd onboarding design routes", () => {
+  const h = { "x-api-key": "test-key", "content-type": "application/json" };
+  const repoDir = join(dir, "repos", "design");
+  const VALID = `# Design — Toy
+
+## Visual direction
+Calm reading workspace: clear hierarchy, whitespace, one warm accent.
+
+## Color tokens
+Background #f8fafc, surface #ffffff, text #0f172a, primary #4f46e5, accent #f59e0b, destructive #dc2626, border #e2e8f0, focus #6366f1.
+
+## Typography
+UI sans: Inter, system-ui, sans-serif; reading: Georgia, serif; mono: ui-monospace. Scale 12/14/16/20/28px; weights 400/600/700.
+
+## Layout and spacing
+Spacing 4/8/12/16/24/32px; radius 8px; max width 1120px; sidebar app shell with top nav on mobile; card borders and subtle shadow.
+
+## Components
+Buttons, inputs, cards, tables use coss via shadcn; loading skeleton, empty, error, disabled states required.
+
+## Motion
+150ms ease-out transitions; prefers-reduced-motion disables transforms.
+
+## Responsive behavior
+Breakpoints sm 640px, md 768px, lg 1024px; sidebar collapses below 640px; 360px/390px mobile has no horizontal scroll.
+
+## Do / Don't
+- Do keep visible focus rings and AA contrast.
+- Don't use inline styles or raw unstyled controls.
+`;
+
+  test("setup an onboarded repo for design route tests", () => {
+    mkdirSync(repoDir, { recursive: true });
+    writeFileSync(
+      join(repoDir, "config.json"),
+      JSON.stringify({
+        repo: "acme/design",
+        slug: "design",
+        default_branch: "main",
+        models: { default: { provider: "x", model: "y" } },
+        scenario: { ports: [] },
+        env: { mode: "host" },
+      })
+    );
+  });
+
+  test("POST /design/lint validates content without a model call", async () => {
+    const ok = await fetch(base + "repos/design/design/lint", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: VALID }),
+    });
+    expect(ok.status).toBe(200);
+    const okBody = (await ok.json()) as any;
+    expect(okBody.pass).toBe(true);
+    expect(okBody.sections.length).toBe(8);
+
+    const bad = await fetch(base + "repos/design/design/lint", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: "# Design\n## Visual direction\nnope" }),
+    });
+    expect(bad.status).toBe(200);
+    const badBody = (await bad.json()) as any;
+    expect(badBody.pass).toBe(false);
+    expect(badBody.issues.length).toBeGreaterThan(0);
+  });
+
+  test("POST /design validates the body shape and answers 404 for an unknown repo", async () => {
+    const noBody = await fetch(base + "repos/design/design", { method: "POST", headers: h, body: "{}" });
+    expect(noBody.status).toBe(422);
+    expect(((await noBody.json()) as any).error).toContain("prd_text");
+
+    const ghost = await fetch(base + "repos/ghost/design", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ prd_text: "A PRD" }),
+    });
+    expect(ghost.status).toBe(404);
+    expect(((await ghost.json()) as any).error).toContain("not onboarded");
+
+    const noContent = await fetch(base + "repos/design/design/lint", { method: "POST", headers: h, body: "{}" });
+    expect(noContent.status).toBe(422);
+  });
+
+  test("design routes are gated by the API key and not exposed to a scoped dashboard key", async () => {
+    expect((await fetch(base + "repos/design/design", { method: "POST", body: "{}" })).status).toBe(401);
+    process.env.DASHBOARD_API_KEY = "dash-key-test";
+    const s2 = startFactoryd({ stateDir: dir, port: 0, key: "primary-test" });
+    const b2 = `http://127.0.0.1:${s2.port}/`;
+    try {
+      const r = await fetch(b2 + "repos/design/design", {
+        method: "POST",
+        headers: { "x-api-key": "dash-key-test", "content-type": "application/json" },
+        body: JSON.stringify({ prd_text: "x" }),
+      });
+      expect(r.status).toBe(403);
+    } finally {
+      s2.stop(true);
+      delete process.env.DASHBOARD_API_KEY;
+    }
+  });
+});
+
 describe("factoryd per-repo secrets routes", () => {
   const h = { "x-api-key": "test-key", "content-type": "application/json" };
   const repoDir = join(dir, "repos", "sec");

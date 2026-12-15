@@ -67,6 +67,9 @@ describe("slicer structure contract", () => {
     expect(p).toContain("Tailwind CSS");
     expect(p).toContain("components.json");
     expect(p).toContain("docs/UI_LIBRARY.md");
+    expect(p).toContain("DESIGN.md");
+    expect(p).toContain("PRD-derived");
+    expect(p).toContain("@ui-sdk");
     expect(p).toContain("## UI");
     expect(p).toContain("Never slice UI into one-page form/table appendages");
     const off = buildSlicerPrompt("PRD", 10, { uiEnabled: false });

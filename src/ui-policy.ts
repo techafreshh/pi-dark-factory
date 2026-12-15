@@ -1,4 +1,5 @@
 import { sh } from "./sh";
+import { DESIGN_MD_PATH, evaluateDesignDoc } from "./design";
 import type { RepoConfig } from "./types";
 
 /**
@@ -11,6 +12,11 @@ import type { RepoConfig } from "./types";
  *   - any diff touching frontend files must have Tailwind + an approved UI
  *     library ledger (`docs/UI_LIBRARY.md`), plus `components.json` for
  *     React/Next;
+ *   - a repo-root `DESIGN.md` visual brief derived from the PRD (checked by
+ *     the same `evaluateDesignDoc` rules the onboarding `design` verb lints);
+ *   - `@ui-sdk/*` is accepted only as a version-pinned additive behavior
+ *     layer recorded in the ledger — never as a substitute for the styled
+ *     library or Tailwind;
  *   - verify captures real desktop + mobile screenshots and review must
  *     inspect them (`VISUAL: PASS`).
  */
@@ -91,7 +97,9 @@ export function uiContractLines(cfg: Pick<RepoConfig, "ui">): string[] {
   ].filter(Boolean);
   return [
     "- Web frontends use Tailwind CSS + an approved library from the `ui` skill: React/Next → the shadcn family (coss primitives, efferd blocks, beUI motion; `components.json` registries); plain Tailwind → Preline. Never hand-roll page CSS or inline-style pages when this stack exists.",
-    "- A web project's walking skeleton or an early design-foundation issue installs Tailwind + the approved library, creates `components.json` (React/Next) and `docs/UI_LIBRARY.md` (the pick + why + installed components), and establishes tokens, typography (clean sans for UI, serif for reading where appropriate), an app shell/navigation/IA, responsive 360px layout, and loading/empty/error/disabled states.",
+    "- Every web repo carries a repo-root `DESIGN.md` — a project-owned, PRD-derived visual brief (never a copied brand): visual direction, concrete color tokens, typography, layout/spacing, components, motion, responsive behavior (360px) and Do/Don't rules. It is the visual source of truth; the onboarding `design` verb drafts it, or the design-foundation issue creates/updates it from the PRD design direction. The UI contract gate checks it on UI diffs.",
+    "- A web project's walking skeleton or an early design-foundation issue installs Tailwind + the approved library, creates `components.json` (React/Next) and `docs/UI_LIBRARY.md` (the pick + why + installed components), and establishes tokens, typography (clean sans for UI, serif for reading where appropriate), an app shell/navigation/IA, responsive 360px layout, and loading/empty/error/disabled states following `DESIGN.md`.",
+    "- Custom composite widgets the approved library does not ship may use the version-pinned `@ui-sdk/*` behavior layer (React 19+ only) alongside the styled library: exact versions (no ^/~), read the bundled docs under `node_modules/@ui-sdk/`, test with `@ui-sdk/core/testing`, record it as a behavior layer in `docs/UI_LIBRARY.md`, never install via `npx skills` or MCP, and never let it replace Tailwind or the approved styled library.",
     "- One component, one library source; never vendor paid/Pro blocks or add MCP servers. Screens/components live in feature modules — never pile every screen into one page or one `App.tsx`.",
     ...(enforcement.length > 0
       ? [`- verify enforces this on UI diffs: ${enforcement.join("; and ")}.`]
@@ -113,7 +121,10 @@ export interface UiGateResult {
   tailwind: boolean;
   ledger: boolean;
   componentsJson: boolean;
+  design: boolean;
+  designIssues: string[];
   libraries: string[];
+  behaviorLibraries: string[];
   manifests: string[];
 }
 
@@ -140,6 +151,39 @@ const APPROVED_LIBS: { re: RegExp; name: string }[] = [
 const TAILWIND_DIRECTIVE_RE = /@import\s+["']tailwindcss(?:\/[^"']*)?["']|@tailwind\s+(?:base|components|utilities)|@tailwindcss\//i;
 const TAILWIND_CONFIG_RE = /(^|\/)(tailwind|postcss)\.config\.(js|cjs|mjs|ts)$/i;
 const LEDGER_WHY_RE = /^\s*[-*]?\s*Why\s*:/im;
+const UI_SDK_DEP_RE = /^@ui-sdk\//;
+const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+/** A behavior-layer entry in docs/UI_LIBRARY.md: a heading naming ui-sdk with
+ *  its own Why line before the next heading. */
+function hasUiSdkLedgerRecord(ledgerText: string): boolean {
+  // examples inside fenced code blocks are documentation, not ledger entries
+  const withoutFences = ledgerText.replace(/```[\s\S]*?```/g, "");
+  return withoutFences
+    .split(/^(?=#{1,3}\s)/m)
+    .some((sec) => /^#{1,3}[^\n]*(?:@ui-sdk|\bui-sdk\b)[^\n]*/im.test(sec) && /\bWhy\s*:/i.test(sec));
+}
+
+/** First numeric component of a dependency spec (`^19.0.0` → 19). */
+function dependencyMajor(spec: string | undefined): number | null {
+  if (!spec) return null;
+  const m = /^(?:\^|~|>=|>|=)?\s*v?(\d+)/.exec(spec.trim());
+  return m ? Number(m[1]) : null;
+}
+
+function dependencyVersions(manifestText: string): Record<string, string> {
+  try {
+    const raw = JSON.parse(manifestText);
+    const out: Record<string, string> = {};
+    for (const block of [raw?.dependencies, raw?.devDependencies, raw?.peerDependencies]) {
+      if (block && typeof block === "object" && !Array.isArray(block))
+        for (const [k, v] of Object.entries(block)) out[k] = typeof v === "string" ? v : JSON.stringify(v);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 /** UI route paths named in an issue (e.g. `/library`, `/items/:id/read`) —
  *  used as extra screenshot hints for the visual gate. `/api/...` is
@@ -205,7 +249,10 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
       tailwind: false,
       ledger: false,
       componentsJson: false,
+      design: false,
+      designIssues: [],
       libraries: [],
+      behaviorLibraries: [],
       manifests: [],
     };
   }
@@ -218,7 +265,10 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
       tailwind: false,
       ledger: false,
       componentsJson: false,
+      design: false,
+      designIssues: [],
       libraries: [],
+      behaviorLibraries: [],
       manifests: [],
     };
   }
@@ -231,13 +281,17 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
       tailwind: false,
       ledger: false,
       componentsJson: false,
+      design: false,
+      designIssues: [],
       libraries: [],
+      behaviorLibraries: [],
       manifests: [],
     };
   }
 
   const manifests: string[] = [];
   const deps = new Set<string>();
+  const depVersions: Record<string, string> = {};
   let manifestTextAll = "";
   for (const p of manifestPathsFor(opts.paths)) {
     const text = await showAtRef(opts.cwd, opts.headRef, p);
@@ -245,6 +299,7 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     manifests.push(p);
     manifestTextAll += "\n" + text;
     for (const key of dependencyKeys(text)) deps.add(key);
+    Object.assign(depVersions, dependencyVersions(text));
   }
 
   const react = deps.has("next") || deps.has("react") || deps.has("react-dom") || uiFiles.some((p) => /\.(tsx|jsx)$/i.test(p));
@@ -308,6 +363,14 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     }
   }
 
+  const designText = await showAtRef(opts.cwd, opts.headRef, DESIGN_MD_PATH);
+  const designCheck = evaluateDesignDoc(designText);
+  const design = designCheck.pass;
+  const designIssues = designCheck.issues;
+  const uiSdkDeps = Object.entries(depVersions).filter(([name]) => UI_SDK_DEP_RE.test(name));
+  const behaviorLibraries = uiSdkDeps.length > 0 ? ["@ui-sdk"] : [];
+  const uiSdkRecorded = hasUiSdkLedgerRecord(ledgerText ?? "");
+
   const failures: UiGateFailure[] = [];
   const repairIntro =
     "The UI contract gate rejected this change. The factory requires a real UI system on web frontends — Tailwind + an approved library from the inlined `ui` skill. ";
@@ -341,11 +404,52 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
         "Run the library install through `npx shadcn@latest add <registry-url>` (or create the shadcn-compatible `components.json` with the approved registry entry) so vendored components live in the project, and commit the file.",
     });
   }
+  if (!design) {
+    failures.push({
+      gate: "ui",
+      detail: `repo-root DESIGN.md check failed: ${designIssues.join("; ")}`,
+      repair:
+        repairIntro +
+        "Commit a project-owned DESIGN.md at the repo root derived from the PRD (never a copied brand), with Visual direction, Color tokens (concrete values), Typography, Layout and spacing, Components, Motion, Responsive behavior, and Do / Don't sections. Onboarding drafts it with `dark-factory design <slug> --prd-file <PRD>` (or `foreman design <slug> --prd <PRD>`); validate edits with `--lint --file DESIGN.md`; see `templates/DESIGN.md`.",
+    });
+  }
+  if (uiSdkDeps.length > 0) {
+    const reactMajor = dependencyMajor(depVersions["react"]);
+    if (reactMajor === null || reactMajor < 19) {
+      failures.push({
+        gate: "ui",
+        detail: `@ui-sdk requires React 19+ (the repo declares react ${depVersions["react"] ?? "(none)"}).`,
+        repair:
+          repairIntro +
+          "Use @ui-sdk only on a React 19+ repo (upgrade React deliberately as its own change, or use the approved styled library / accessible markup instead). Do not add @ui-sdk to a React 18-or-older repo.",
+      });
+    }
+    const unpinned = uiSdkDeps.filter(([, v]) => !EXACT_VERSION_RE.test(v));
+    if (unpinned.length > 0) {
+      failures.push({
+        gate: "ui",
+        detail: `@ui-sdk dependencies must be pinned to exact versions (no ^, ~ or latest): ${unpinned.map(([n, v]) => `${n}@${v}`).join(", ")}.`,
+        repair:
+          repairIntro +
+          "Pin the ui-sdk packages to exact versions (for example `bun add --exact @ui-sdk/core@<ver> @ui-sdk/react@<ver>` or the repo package manager's equivalent) and commit the manifest + lockfile.",
+      });
+    }
+    if (!uiSdkRecorded) {
+      failures.push({
+        gate: "ui",
+        detail: "package.json depends on @ui-sdk/* but docs/UI_LIBRARY.md has no @ui-sdk behavior-layer record with a Why line.",
+        repair:
+          repairIntro +
+          "Add a behavior-layer entry to `docs/UI_LIBRARY.md`: `## @ui-sdk (behavior layer, chosen <date>, issue #<n>)` with `- Why: ...`, `- Installed: <exact versions>`, `- Used: <custom widget modules>`. Keep the approved styled library as the ledger's primary entry — @ui-sdk never satisfies that requirement on its own.",
+      });
+    }
+  }
 
   const pass = failures.length === 0;
   const libLabel = libraries.length ? libraries.join(", ") : "no approved library";
+  const behaviorLabel = behaviorLibraries.length ? ` + ${behaviorLibraries.join(", ")} behavior layer` : "";
   const summary = pass
-    ? `ui: ${uiFiles.length} frontend file(s) checked; tailwind + ${libLabel}${react ? " + components.json" : ""} ok`
+    ? `ui: ${uiFiles.length} frontend file(s) checked; tailwind + ${libLabel}${react ? " + components.json" : ""} + DESIGN.md${behaviorLabel} ok`
     : `ui: ${failures.length} UI contract violation(s) in ${uiFiles.length} frontend file(s)`;
-  return { pass, failures, files: uiFiles, summary, tailwind, ledger, componentsJson, libraries, manifests };
+  return { pass, failures, files: uiFiles, summary, tailwind, ledger, componentsJson, design, designIssues, libraries, behaviorLibraries, manifests };
 }

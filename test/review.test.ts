@@ -78,10 +78,13 @@ describe("UI / visual review contract", () => {
     expect(p).toContain("### SKILL: web-design-guidelines");
     expect(p).toContain("## UI / visual review");
     expect(p).toContain("HIGH findings that MUST reject");
+    expect(p).toContain("DESIGN.md");
+    expect(p).toContain("@ui-sdk");
     expect(p).toContain("/state/evidence/verify-1/tour/01-library.png");
     expect(p).toContain("/state/evidence/verify-1/tour/01-library-mobile.png");
     expect(p).toContain("VISUAL: PASS` or `VISUAL: FAIL");
     expect(p).toContain("7. UI / visual quality");
+    expect(p).toContain("drift from DESIGN.md");
   });
 
   test("non-UI prompts do not get the UI review section", () => {

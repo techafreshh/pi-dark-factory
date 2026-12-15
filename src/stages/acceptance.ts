@@ -76,7 +76,7 @@ Rules:
 - Walk EVERY deliverable the PRD states. For each one, attempt it in the browser the way a user would, and record delivered or missing.
 - If stored e2e suite results are given, weigh them but judge the PRD yourself: a green suite does not make a missing feature delivered, and a failing suite does not make a working feature missing.
 - You may author or extend e2e tests (the \`e2e\` framework: files ending .e2e.ts plus an e2e.config.ts) into the output directory named in your prompt. Only encode behavior you actually SAW work or fail; prefer deterministic Playwright-style assertions, and use agent steps only where a flow truly needs judgment.
-- Judge visible UI quality against the PRD's design direction, not just API behavior: broken layout, misaligned/unpadded pages, missing navigation/information architecture, raw unstyled controls where the stack has a UI library, unreadable typography, missing loading/empty/error/disabled states, or horizontal scroll at 360px are gaps. Capture/screenshot desktop and mobile views while walking and include concrete observations.
+- Judge visible UI quality against the PRD's design direction and the repo's DESIGN.md (when present), not just API behavior: broken layout, misaligned/unpadded pages, missing navigation/information architecture, drift from DESIGN.md tokens/typography/layout/Do-Don't, raw unstyled controls where the stack has a UI library, unreadable typography, missing loading/empty/error/disabled states, or horizontal scroll at 360px are gaps. Capture/screenshot desktop and mobile views while walking and include concrete observations.
 - Change nothing in the repo clone, and never fix code. You are a judge and a test author, not a builder.`;
 
 export const ACCEPTANCE_DAILY_CAP = 2;
@@ -864,6 +864,10 @@ export function buildAcceptancePrompt(
     `## The PRD (the delivery contract — judge EVERY deliverable below against the live product)`,
     "",
     o.prd.slice(0, 60_000),
+    "",
+    `## Design baseline`,
+    "",
+    `Read \`DESIGN.md\` at the repo root when present — it is the project's PRD-derived visual source of truth (visual direction, color tokens, typography, layout/spacing, components, motion, responsive, Do/Don't). Judge visible UI against both it and the PRD's design direction; record a gap when the live UI contradicts it or a web product has no DESIGN.md.`,
     "",
     `## Stored e2e suite`,
     "",

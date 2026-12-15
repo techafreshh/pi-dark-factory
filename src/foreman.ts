@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { readFileSync, writeFileSync } from "node:fs";
-import { opsAcceptanceRun, opsBacklog, opsBake, opsCleanup, opsHostTools, opsLogs, opsOnboard, opsPrdSet, opsSecurityScan, opsStatus, opsUnblock } from "./ops";
+import { opsAcceptanceRun, opsBacklog, opsBake, opsCleanup, opsDesignDraft, opsDesignLint, opsHostTools, opsLogs, opsOnboard, opsPrdSet, opsSecurityScan, opsStatus, opsUnblock } from "./ops";
 import { opsBaseBake, opsBaseList } from "./basebake";
 import { updateBakeStatus } from "./bakejobs";
 import { acquireBakeLock, releaseBakeLock, repoLockHeld } from "./lock";
@@ -35,6 +35,9 @@ Commands:
                                        reap leftover pdf-* lap machines (all machine platforms),
                                        report disk
   prd <slug> --prd <path>             store/replace the PRD the acceptance walks judge
+  design <slug> --prd <path>          draft a PRD-derived DESIGN.md during onboarding
+                                         [--notes TEXT] [--out FILE]
+  design <slug> --lint --file <path>  validate a DESIGN.md against the UI gate rules
   acceptance <slug>                   run the drain-time PRD acceptance walk now
                                          (docs/acceptance.md; bypasses the daily cap)
   security-scan <slug>                penthera scan of merged main; findings file issues
@@ -247,6 +250,34 @@ async function main() {
       if (!s || !prd) throw new Error("prd needs <slug> and --prd <path>");
       const r = opsPrdSet(stateDir, s, readFileSync(prd, "utf8"));
       console.log(`prd stored at ${r.path} (acceptance generation ${r.gen})`);
+      break;
+    }
+    case "design": {
+      const s = pos[0];
+      if (!s) throw new Error("design needs <slug>");
+      if (flags.lint === true) {
+        const file = typeof flags.file === "string" ? flags.file : undefined;
+        if (!file) throw new Error("design --lint needs --file <path>");
+        const r = opsDesignLint(readFileSync(file, "utf8"));
+        if (r.pass) console.log(`DESIGN.md valid (${r.chars} chars): ${r.sections.join(", ")}`);
+        else {
+          console.log(`DESIGN.md invalid (${r.chars} chars):`);
+          for (const issue of r.issues) console.log(`- ${issue}`);
+          process.exitCode = 1;
+        }
+        break;
+      }
+      const prd = typeof flags.prd === "string" ? flags.prd : undefined;
+      if (!prd) throw new Error("design needs --prd <path> (or --lint --file <path>)");
+      const r = await opsDesignDraft(stateDir, s, readFileSync(prd, "utf8"), typeof flags.notes === "string" ? flags.notes : undefined);
+      const outFile = typeof flags.out === "string" ? flags.out : undefined;
+      if (outFile) {
+        writeFileSync(outFile, r.content.endsWith("\n") ? r.content : r.content + "\n");
+        console.log(`wrote ${outFile} (${r.chars} chars, ${r.attempts} attempt(s)) — review, then commit DESIGN.md at the repo root`);
+      } else {
+        console.log(r.content);
+      }
+      for (const w of r.warnings) console.log(`warn: ${w}`);
       break;
     }
     case "acceptance": {

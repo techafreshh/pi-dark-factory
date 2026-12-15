@@ -56,6 +56,14 @@ describe("collectSkillsB64 (factory skills channel)", () => {
     expect(skill).toContain("efferd.com/r/{style}/{name}.json");
     expect(skill).toContain("UI libraries: DISABLED for"); // names the runtime-context line it obeys
     expect(skill).toContain("ui.enabled=false");
+    // DESIGN.md visual brief + additive @ui-sdk behavior layer rules
+    expect(skill).toContain("DESIGN.md");
+    expect(skill).toContain("PRD-derived");
+    expect(skill).toContain("@ui-sdk");
+    expect(skill).toContain("React 19+");
+    expect(skill).toContain("@ui-sdk/core/testing");
+    expect(skill).toContain("docs/llms.txt");
+    expect(skill).toContain("@ui-sdk/core@<x.y.z>");
   });
 
   test("the shipped tree carries the companion skills (audit, motion, readme)", () => {
@@ -180,6 +188,22 @@ describe("repo operator skills (.agents/skills — the installer reads these)", 
     expect(uiDoc).toContain("VISUAL: PASS");
     expect(uiDoc).toContain("docs/UI_LIBRARY.md");
     expect(uiDoc).toContain("ui.visual_gate");
+    expect(uiDoc).toContain("DESIGN.md");
+    expect(uiDoc).toContain("@ui-sdk");
+    // onboarding sets up the design baseline before backlog/first lap
+    expect(onboarding).toContain("Stage 2b — Design baseline");
+    expect(onboarding).toContain("DESIGN.md");
+    expect(onboarding).toContain("dark-factory design SLUG --prd-file PRD.md");
+    expect(onboarding).toContain("design SLUG --lint --file DESIGN.md");
+    expect(onboarding).toContain("commit `DESIGN.md`");
+    const cliRef = readFileSync(join(base, "references", "cli.md"), "utf8");
+    expect(cliRef).toContain("design SLUG --prd-file F");
+    expect(cliRef).toContain("design SLUG --lint --file F");
+    // the shipped template carries the full skeleton
+    const designTpl = readFileSync(join(import.meta.dir, "..", "templates", "DESIGN.md"), "utf8");
+    expect(designTpl).toContain("## Visual direction");
+    expect(designTpl).toContain("## Color tokens");
+    expect(designTpl).toContain("## Do / Don't");
   });
 
   test("operations docs carry the stops an operator must recognize", () => {

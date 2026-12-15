@@ -142,7 +142,7 @@ export function buildPlanPrompt(
     ...(uiIssue
       ? [
           "## UI / layout plan",
-          "The screens/routes this issue changes, the navigation/information architecture, the approved-library components reused (cite `docs/UI_LIBRARY.md` and `components.json`), the design tokens/typography/theme, responsive behavior down to 360px, and loading/empty/error/disabled states. Name the feature modules/components that own each screen — no all-in-one page/App.tsx append. If the repo has no UI foundation yet, plan the design-foundation setup (Tailwind + approved library + ledger) before feature screens.",
+          "The screens/routes this issue changes, the navigation/information architecture, the approved-library components reused (cite `docs/UI_LIBRARY.md`, `components.json` and the repo-root `DESIGN.md`), the design tokens/typography/theme from `DESIGN.md`, responsive behavior down to 360px, and loading/empty/error/disabled states. Name the feature modules/components that own each screen — no all-in-one page/App.tsx append. If the repo has no UI foundation yet, plan the design-foundation setup (`DESIGN.md` from the issue's PRD design direction + Tailwind + approved library + ledger) before feature screens; if `DESIGN.md` is missing on an existing repo, plan to add it from the existing UI patterns and issue direction. Custom composite widgets may use the version-pinned `@ui-sdk/*` behavior layer only per the `ui` skill.",
           "",
         ]
       : []),
@@ -165,7 +165,7 @@ export function buildPlanPrompt(
     "",
     "Self-check before replying: does every named anchor exist in the checkout? Does every decision carry its why? Is anything deferred that rule 3 says you should have decided yourself? Does every new behavior live in the module that owns it, and is every touched file at or below its previous size when it was already over the cap?" +
       (uiIssue
-        ? " For UI issues: does the plan use the approved library/templates instead of hand-rolled page CSS, and does it verify the visible result with real screenshots?"
+        ? " For UI issues: does the plan follow `DESIGN.md` (tokens/typography/layout/Do-Don't), use the approved library/templates instead of hand-rolled page CSS, and verify the visible result with real screenshots?"
         : ""),
     "",
     "ESCAPES — the first line of the reply instead of the plan:",

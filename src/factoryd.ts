@@ -11,7 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
-import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
+import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDesignDraft, opsDesignLint, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
 import { repoLockHeld, RepoBusyError } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
@@ -420,6 +420,22 @@ export function startFactoryd(opts: FactorydOpts) {
             return fail(422, "body must be {prd_text} — the client reads the PRD from the product repo and ships its text");
           }
           return respond(opsPrdSet(opts.stateDir, slug, body.prd_text));
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/design\/lint$/.test(path)) {
+          // deterministic DESIGN.md validation (no model call, no writes)
+          const body = await readJson(req);
+          if (typeof body.content !== "string") return fail(422, "body must be {content: '<DESIGN.md markdown>'}");
+          return respond(opsDesignLint(body.content));
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/design$/.test(path)) {
+          // onboarding design baseline: draft a validated PRD-derived DESIGN.md
+          // with the repo's plan model (spends tokens; the client shows and commits it)
+          const body = await readJson(req);
+          if (typeof body.prd_text !== "string" || !body.prd_text.trim())
+            return fail(422, "body must be {prd_text, notes?} — the client reads the PRD from the product repo and ships its text");
+          return respond(
+            await opsDesignDraft(opts.stateDir, slug, body.prd_text, typeof body.notes === "string" ? body.notes : undefined)
+          );
         }
         if (req.method === "POST" && tickEnd === undefined && path.endsWith("/acceptance/run")) {
           // the drain-time PRD acceptance walk on demand — runs an agent stage

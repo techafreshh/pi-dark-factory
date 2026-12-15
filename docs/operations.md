@@ -65,8 +65,10 @@ Machine images are remote too: `dark-factory base list`, `dark-factory base ensu
 poll its status, so an E2B/Daytona build never holds the laptop's connection open.
 
 Then run the sibling **`dark-factory` skill** and say "onboard <owner/name>": it PRD-checks
-the repo, writes the repo config (mode included) and real runtime/holdout scenarios with
-you, slices the PRD into the dependency-ordered backlog, and fires the first lap. From
+the repo, writes the repo config (mode included), drafts the repo-root `DESIGN.md` design
+baseline from the PRD with you (`dark-factory design`, validated with `--lint`, committed
+before the first lap) and real runtime/holdout scenarios, slices the PRD into the
+dependency-ordered backlog, and fires the first lap. From
 then on laps happen every 15 minutes without you; you read receipts in `laps.log` or on
 GitHub, and the only manual moment is answering a `factory:needs-info` question.
 Machine repos use the shared dev base (`foreman base bake`) or bake their own golden
@@ -92,6 +94,8 @@ bun src/foreman.ts base list                    # aliases and their per-platform
 bun src/foreman.ts unblock <slug> <issue>        # [--prune] drop the ledger row (± PR/branch/worktree)
 bun src/foreman.ts cleanup                      # dep caches, stale pi workers, orphaned machines, disk
 bun src/foreman.ts prd <slug> --prd <path>      # store/replace the PRD the acceptance walks judge
+bun src/foreman.ts design <slug> --prd <path>   # onboarding: draft a PRD-derived DESIGN.md [--notes T] [--out F]
+bun src/foreman.ts design <slug> --lint --file DESIGN.md  # validate a DESIGN.md against the UI gate
 bun src/foreman.ts acceptance <slug>            # run the drain-time PRD walk now (docs/acceptance.md)
 bun src/foreman.ts security-scan <slug>         # penthera scan of merged main; findings file issues
 bun src/foreman.ts host-tools                   # install/verify the host browser + scanner toolchain

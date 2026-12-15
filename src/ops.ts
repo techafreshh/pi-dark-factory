@@ -11,7 +11,7 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync as mvSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadRepoConfig, parseModelString, parseRepoConfig, resolveModels } from "./config";
+import { loadRepoConfig, parseModelString, parseRepoConfig } from "./config";
 import { buildStageCmd } from "./env";
 import { Gh, repoDefaultBranch, type GhApi } from "./gh";
 import { deleteRemoteBranch, ensureSource, removeWorktree, supersedeIssueFiles } from "./gitws";
@@ -40,11 +40,15 @@ import { runPrdAcceptance } from "./stages/acceptance";
 import { agentEnv } from "./agentenv";
 import { patchRepoSecrets, readDeclaredRepoSecrets, secretsStatus, writeRepoSecrets, type SecretsPatch } from "./secrets";
 import { modelsJsonPath } from "./models-admin";
+import { streamChatCompletion } from "./modelchat";
+import type { DesignDraftOpts } from "./design";
 import { isMachineMode, type RepoConfig } from "./types";
 
 // the model-admin write verbs live in models-admin.ts; re-exported here so the
 // daemon and CLI keep one import surface for ops
 export { ModelAdminError, modelsOverview as opsModels, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert } from "./models-admin";
+export { opsDesignDraft, opsDesignLint } from "./design";
+export type { DesignDraftOpts };
 
 const repoCfgDir = (stateDir: string, slug: string) => join(stateDir, "repos", slug);
 const wtRoot = (stateDir: string, slug: string) => join(stateDir, "worktrees", slug);
@@ -340,6 +344,7 @@ export async function opsOnboard(
     next_steps: [
       "set models in config.json (default tier + per-stage overrides)",
       "walk every config decision with the operator — env.mode, acceptance (e2e / prd_check / security), quality (structure budgets), ui.enabled, discoveries, web grounding, scheduling, limits — before the first tick",
+      "design baseline: draft DESIGN.md from the PRD with `design <slug> --prd-file <PRD>` (or `foreman design <slug> --prd <PRD>`), lint it with `--lint --file DESIGN.md`, review with the operator and commit DESIGN.md at the repo root (skipped only when ui.enabled=false)",
       "fill runtime.json + holdout.json probes for this product",
       "declare product secret NAMES in config.json (secrets: [...]) and upload values with dark-factory secrets <slug> --file <local.env>",
       "foreman backlog (or POST /repos/<slug>/backlog) to slice the PRD",
@@ -1501,64 +1506,16 @@ const SLICER_TIMEOUT_MS = 900_000;
  * Plain HTTP fails fast with the upstream error and retries cleanly.
  */
 async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<ReturnType<typeof parseSlicerOutput>> {
-  const models = resolveModels(cfg, "plan");
-  const providers = JSON.parse(readFileSync(modelsJsonPath(), "utf8")) as {
-    providers: Record<string, { baseUrl: string; apiKey: string }>;
-  };
-  const provider = providers.providers[models.base.provider];
-  if (!provider?.baseUrl) throw new Error(`slicer: provider ${models.base.provider} has no baseUrl in ~/.pi/agent/models.json`);
-  // Two cliffs live below, both proven the hard way:
-  // 1. non-streaming POSTs: the ClinePass pool hangs forever on big reasoning
-  //    prompts (zero bytes, no error) while streaming the same request answers
-  //    immediately — opencode never trips this because it always streams.
-  // 2. Bun.fetch -> Bun.serve streaming POST (client and keyrouter are both
-  //    Bun) deadlocks the same way, even though curl against the identical
-  //    endpoint streams fine — so this call shells out to curl.
-  const body = JSON.stringify({
-    model: models.base.model,
-    max_tokens: 16384,
-    stream: true,
-    // default-effort reasoning on these models can outburn max_tokens with
-    // zero content deltas (the slicer prompt is big); low finishes in ~30s
-    reasoning_effort: "low",
-    messages: [
-      { role: "system", content: "You decompose PRDs into build orders for an unattended software factory. Answer ONLY in the requested block format." },
-      { role: "user", content: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, quality: cfg.quality, ui: cfg.ui }) },
-    ],
+  const text = await streamChatCompletion({
+    cfg,
+    stage: "plan",
+    system: "You decompose PRDs into build orders for an unattended software factory. Answer ONLY in the requested block format.",
+    user: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, quality: cfg.quality, ui: cfg.ui }),
+    maxTokens: 16384,
+    reasoningEffort: "low",
+    timeoutMs: SLICER_TIMEOUT_MS,
+    label: "slicer",
   });
-  const scratch = join(tmpdir(), "pdf-slicer");
-  mkdirSync(scratch, { recursive: true });
-  const bodyFile = join(scratch, `body-${Date.now()}.json`);
-  const outFile = join(scratch, `raw-${Date.now()}.sse`);
-  writeFileSync(bodyFile, body);
-  try {
-    const res = await sh(
-      ["curl", "-sN", "--max-time", String(Math.floor(SLICER_TIMEOUT_MS / 1000)),
-       "-X", "POST", `${provider.baseUrl}/chat/completions`,
-       "-H", "content-type: application/json",
-       "-H", `authorization: Bearer ${provider.apiKey}`,
-       "--data-binary", `@${bodyFile}`, "-o", outFile],
-      { timeoutMs: SLICER_TIMEOUT_MS + 15_000 }
-    );
-    if (res.code !== 0) throw new Error(`slicer curl exited ${res.code}`);
-  } finally {
-    try { rmSync(bodyFile); } catch {}
-  }
-  let text = "";
-  for (const rawLine of readFileSync(outFile, "utf8").split("\n")) {
-    const line = rawLine.trim();
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      const ev = JSON.parse(payload) as any;
-      // both the bare OpenAI shape and the pass pool's {"data":{...}} wrapper
-      const delta = ev?.choices?.[0]?.delta?.content ?? ev?.data?.choices?.[0]?.delta?.content;
-      if (typeof delta === "string" && delta) text += delta;
-    } catch { /* keep-alive or split frame */ }
-  }
-  try { rmSync(outFile); } catch {}
-  if (!text.trim()) throw new Error("slicer failed: empty streamed completion (check provider quota/max_tokens)");
   const parsed = parseSlicerOutput(text);
   if (parsed.length === 0) {
     // parse returned nothing — park the raw model output where the operator

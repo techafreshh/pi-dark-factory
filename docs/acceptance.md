@@ -36,7 +36,9 @@ or file issues; the `security_public` sub-flag defaults ON):
 - `state/repos/<slug>/prd.md` — the delivery contract. Written by `backlog`
   slicing (the slice bumps the **acceptance generation**; a new backlog is a
   new contract, so a stale PASS never outlives its generation). Replaceable
-  without re-slicing via `POST /repos/<slug>/prd` (`dark-factory prd`).
+  without re-slicing via `POST /repos/<slug>/prd` (`dark-factory prd`). The
+  repo's committed `DESIGN.md` (drafted at onboarding with `design`) is the
+  visual companion the PRD walk reads alongside the PRD.
 - `state/repos/<slug>/e2e/` — the authored suite (`e2e.config.ts` +
   `*.e2e.ts`). Authored by the acceptance agent during the first walk; runs
   are deterministic afterwards. The implementing agent can never tune against

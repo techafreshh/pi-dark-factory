@@ -26,6 +26,8 @@ describe("parseArgs", () => {
   });
   test("kebab flags normalize and unknown flags error", () => {
     expect(parseArgs(["backlog", "app", "--prd-file", "PRD.md", "--max", "10"]).max).toBe("10");
+    expect(parseArgs(["design", "app", "--prd-file", "PRD.md", "--notes", "warm, calm", "--out", "DESIGN.md"]).notes).toBe("warm, calm");
+    expect((parseArgs(["design", "app", "--lint", "--file", "DESIGN.md"]) as any).lint).toBe(true);
     expect((parseArgs(["status", "--raw"]) as any).raw).toBe(true);
     expect(parseArgs(["status", "--wat"])?.error).toContain("unknown flag");
   });
@@ -640,5 +642,109 @@ describe("secrets verb (per-repo product credentials)", () => {
     const out: string[] = [];
     expect(await run(["secrets", "--help"], { ...silence(), out: (s) => out.push(String(s)) })).toBe(0);
     expect(out.join("")).toContain("dark-factory config SLUG --json");
+  });
+});
+
+describe("design verb (onboarding DESIGN.md baseline)", () => {
+  test("drafts from the PRD, sends notes, and writes --out locally", async () => {
+    const out: string[] = [];
+    const calls: string[] = [];
+    let sent: any = null;
+    const prdFile = join(tmp(), "PRD.md");
+    const outFile = join(tmp(), "DESIGN.md");
+    writeFileSync(prdFile, "# PRD\n\nA calm reading app.\n");
+    const content = "# Design — Reader\n\n## Visual direction\nCalm.\n";
+    const api = async (method: string, path: string, body: any) => {
+      calls.push(`${method} ${path}`);
+      sent = body;
+      return {
+        status: 200,
+        body: {
+          slug: "app",
+          content,
+          chars: content.length,
+          attempts: 1,
+          valid: true,
+          sections: ["Visual direction"],
+          warnings: ["config ui.enabled=false — the gate ignores DESIGN.md"],
+        },
+      };
+    };
+    const code = await run(["design", "app", "--prd-file", prdFile, "--notes", "warm, dark mode", "--out", outFile], {
+      ...silence(),
+      out: (s) => out.push(String(s)),
+      api,
+    });
+    expect(code).toBe(0);
+    expect(calls).toEqual(["POST /repos/app/design"]);
+    expect(sent.prd_text).toContain("A calm reading app");
+    expect(sent.notes).toBe("warm, dark mode");
+    expect(readFileSync(outFile, "utf8")).toBe(content);
+    expect(out.join("")).toContain("wrote " + outFile);
+    expect(out.join("")).toContain("1 attempt(s)");
+    expect(out.join("")).toContain("warn: config ui.enabled=false");
+  });
+
+  test("prints the markdown draft when --out is not given", async () => {
+    const out: string[] = [];
+    const prdFile = join(tmp(), "PRD.md");
+    writeFileSync(prdFile, "PRD text");
+    const content = "# Design — Reader\n\n## Color tokens\n#f8fafc #4f46e5";
+    const api = async () => ({
+      status: 200,
+      body: { slug: "app", content, chars: content.length, attempts: 2, valid: true, sections: ["Color tokens"] },
+    });
+    const code = await run(["design", "app", "--prd-file", prdFile], { ...silence(), out: (s) => out.push(String(s)), api });
+    expect(code).toBe(0);
+    expect(out.join("")).toContain(content);
+  });
+
+  test("--lint validates a local DESIGN.md and maps the verdict to the exit code", async () => {
+    const file = join(tmp(), "DESIGN.md");
+    writeFileSync(file, "# Design — X\n");
+    const calls: string[] = [];
+    let sent: any = null;
+    const okApi = async (method: string, path: string, body: any) => {
+      calls.push(`${method} ${path}`);
+      sent = body;
+      return { status: 200, body: { pass: true, issues: [], sections: ["Visual direction"], chars: 14 } };
+    };
+    const out: string[] = [];
+    const ok = await run(["design", "app", "--lint", "--file", file], { ...silence(), out: (s) => out.push(String(s)), api: okApi });
+    expect(ok).toBe(0);
+    expect(calls).toEqual(["POST /repos/app/design/lint"]);
+    expect(sent.content).toBe("# Design — X\n");
+    expect(out.join("")).toContain("DESIGN.md valid");
+
+    const badApi = async () => ({
+      status: 200,
+      body: { pass: false, issues: ["DESIGN.md is missing the Color tokens section"], sections: [], chars: 14 },
+    });
+    const badOut: string[] = [];
+    const bad = await run(["design", "app", "--lint", "--file", file], { ...silence(), out: (s) => badOut.push(String(s)), api: badApi });
+    expect(bad).toBe(1);
+    expect(badOut.join("")).toContain("DESIGN.md invalid");
+    expect(badOut.join("")).toContain("Color tokens");
+  });
+
+  test("missing arguments fail before any request", async () => {
+    let called = false;
+    const api = async () => {
+      called = true;
+      return { status: 200, body: {} };
+    };
+    const err: string[] = [];
+    expect(await run(["design", "app"], { ...silence(), err: (s) => err.push(String(s)), api })).toBe(1);
+    expect(err.join("")).toContain("--prd-file is required");
+    expect(await run(["design", "app", "--lint"], { ...silence(), err: (s) => err.push(String(s)), api })).toBe(1);
+    expect(err.join("")).toContain("--file is required");
+    expect(called).toBe(false);
+  });
+
+  test("--help needs no connection and documents both modes", async () => {
+    const out: string[] = [];
+    expect(await run(["design", "--help"], { ...silence(), out: (s) => out.push(String(s)) })).toBe(0);
+    expect(out.join("")).toContain("design SLUG --prd-file F");
+    expect(out.join("")).toContain("--lint --file F");
   });
 });

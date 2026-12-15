@@ -52,7 +52,7 @@ const ISSUE_STATE_COLOR = {
 };
 const section = (P, label) => `\n\n${P.header(`── ${label} ` + "─".repeat(Math.max(2, 46 - label.length)))}`;
 
-const VALUE_FLAGS = ["--repo", "--tail", "--issue", "--json", "--file", "--branch", "--prd-file", "--max", "--url", "--key", "--format", "--platform", "--name", "--seed", "--seed-kind", "--alias", "--from"];
+const VALUE_FLAGS = ["--repo", "--tail", "--issue", "--json", "--file", "--branch", "--prd-file", "--max", "--url", "--key", "--format", "--platform", "--name", "--seed", "--seed-kind", "--alias", "--from", "--notes", "--out"];
 const BOOL_FLAGS = ["--raw", "--follow", "-f", "--think", "--lint", "--dump", "--test", "--create", "--prune", "--force", "--status", "--help", "-h", "--wait", "--yes"];
 
 export function parseArgs(argv) {
@@ -479,6 +479,7 @@ async function cmdOnboard(a, ctx) {
   ctx.out("wrote:");
   for (const f of body.config_written ?? []) ctx.out(`  ${f}`);
   ctx.out("next: push your config decisions with the config verb (models, env, required_checks);");
+  ctx.out("next: draft the design baseline with `design SLUG --prd-file PRD.md --out DESIGN.md`, review it and commit DESIGN.md;");
   ctx.out("next: push scenarios with the scenario verb;");
   ctx.out("then backlog + tick.");
   return 0;
@@ -667,6 +668,48 @@ async function cmdPrd(a, ctx) {
   }
   const { body } = await ctx.api("POST", `/repos/${encodeURIComponent(slug)}/prd`, { prd_text: prd });
   ctx.out(`prd stored at ${body.path} (acceptance generation ${body.gen})`);
+  return 0;
+}
+
+/* ── onboarding design baseline (DESIGN.md) ─────────────────────────────── */
+
+async function cmdDesign(a, ctx) {
+  const slug = a._[0];
+  const enc = encodeURIComponent(slug);
+  if (a.lint) {
+    if (!a.file) throw new Error("--file is required with --lint");
+    let content;
+    try {
+      content = readFileSync(a.file, "utf8");
+    } catch {
+      throw new Error(`DESIGN.md file not found: ${a.file}`);
+    }
+    const { body } = await ctx.api("POST", `/repos/${enc}/design/lint`, { content });
+    if (body.pass) {
+      ctx.out(`DESIGN.md valid (${body.chars} chars): ${(body.sections ?? []).join(", ")}`);
+      return 0;
+    }
+    ctx.out(`DESIGN.md invalid (${body.chars} chars):`);
+    for (const issue of body.issues ?? []) ctx.out(`- ${issue}`);
+    return 1;
+  }
+  if (!a["prd-file"]) throw new Error("--prd-file is required (or use --lint --file F)");
+  let prd;
+  try {
+    prd = readFileSync(a["prd-file"], "utf8");
+  } catch {
+    throw new Error(`PRD file not found: ${a["prd-file"]}`);
+  }
+  const req = { prd_text: prd };
+  if (a.notes !== undefined) req.notes = a.notes;
+  const { body } = await ctx.api("POST", `/repos/${enc}/design`, req, { timeout: TIMEOUT_SLOW });
+  if (a.out) {
+    writeFileSync(a.out, body.content.endsWith("\n") ? body.content : body.content + "\n");
+    ctx.out(`wrote ${a.out} (${body.chars} chars, ${body.attempts} attempt(s)) — review, then commit DESIGN.md at the repo root`);
+  } else {
+    ctx.out(body.content);
+  }
+  for (const w of body.warnings ?? []) ctx.out(`  warn: ${w}`);
   return 0;
 }
 
@@ -873,6 +916,7 @@ const VERBS = {
   unblock: { min: 2, fn: cmdUnblock },
   cleanup: { min: 0, fn: cmdCleanup },
   prd: { min: 1, fn: cmdPrd },
+  design: { min: 1, fn: cmdDesign },
   secrets: { min: 1, fn: cmdSecrets },
   acceptance: { min: 1, fn: cmdAcceptance },
   "security-scan": { min: 1, fn: cmdSecurityScan },
@@ -968,7 +1012,15 @@ and auto-reconnects 5s after drops (the server caps a stream at 4h); --think
 includes the model's reasoning text; --issue pins one issue. Ctrl-C stops.`,
   onboard: `onboard OWNER/NAME
 Write the config template, scenario templates and a port pair. Idempotent
-("already" when done). Then: config → scenario → backlog → tick.`,
+("already" when done). Then: config → design → scenario → backlog → tick.`,
+  design: `design SLUG --prd-file F [--notes TEXT] [--out FILE]
+Draft the repo-root DESIGN.md design baseline from the PRD with the repo's
+plan model (spends tokens). The draft is validated against the UI gate rules
+before it is returned; show it to the operator, iterate with --notes, and
+commit it at the repo root (--out writes it locally).
+design SLUG --lint --file F
+Validate an edited DESIGN.md against the same rules as verify (no model
+call, no write). Exit 1 with the missing sections/values when invalid.`,
   config: `config SLUG [--json PATCH]
 Read the COMPLETE effective config (nothing filtered — a filtered readback
 once hid env.instabox.* and thinking). With --json, deep-merge a patch:
@@ -1068,6 +1120,8 @@ pause SLUG / unpause SLUG        pull a repo off / put it back on the tick wheel
 unblock SLUG ISSUE [--prune] [--force]               drop a ledger row (optionally close PR/branch)
 cleanup                          prune caches, kill stale pi workers
 prd SLUG --prd-file F            store/replace the PRD the acceptance walks judge
+design SLUG --prd-file F [--notes N] [--out DESIGN.md]   draft the PRD-derived DESIGN.md
+design SLUG --lint --file DESIGN.md                      validate a DESIGN.md
 secrets SLUG [--file F]          per-repo product secrets: names/status, or upload values
 acceptance SLUG [--status]       run (or read) the drain-time PRD acceptance walk
 security-scan SLUG               penthera scan of merged main, findings become issues

@@ -6,6 +6,34 @@ import { join } from "node:path";
 import { writeVerifyEvidence, runVerify } from "../src/stages/verify";
 import { parseRepoConfig } from "../src/config";
 
+const DESIGN_MD = `# Design — Toy
+
+## Visual direction
+Calm reading workspace: clear hierarchy, whitespace, one warm accent.
+
+## Color tokens
+Background #f8fafc, surface #ffffff, text #0f172a, primary #4f46e5, accent #f59e0b, destructive #dc2626, border #e2e8f0, focus #6366f1.
+
+## Typography
+UI sans: Inter, system-ui, sans-serif; reading: Georgia, serif; mono: ui-monospace. Scale 12/14/16/20/28px; weights 400/600/700.
+
+## Layout and spacing
+Spacing 4/8/12/16/24/32px; radius 8px; max width 1120px; sidebar app shell with top nav on mobile; card borders and subtle shadow.
+
+## Components
+Buttons, inputs, cards, tables use coss via shadcn; loading skeleton, empty, error, disabled states required.
+
+## Motion
+150ms ease-out transitions; prefers-reduced-motion disables transforms.
+
+## Responsive behavior
+Breakpoints sm 640px, md 768px, lg 1024px; sidebar collapses below 640px; 360px/390px mobile has no horizontal scroll.
+
+## Do / Don't
+- Do keep visible focus rings and AA contrast.
+- Don't use inline styles or raw unstyled controls.
+`;
+
 let dir: string | null = null;
 afterEach(() => {
   if (dir) {
@@ -178,8 +206,9 @@ describe("runVerify UI contract gate", () => {
       join(wt, "docs", "UI_LIBRARY.md"),
       "# UI library ledger\n## coss (chosen 2026-12-14, issue #1)\n- Why: accessible primitives for the UI\n- Installed: npx shadcn@latest add <registry-url>\n"
     );
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
-    execSync("git add -A && git commit -m 'add tailwind lib ledger'", { cwd: wt });
+    execSync("git add -A && git commit -m 'add tailwind lib ledger design'", { cwd: wt });
     const good = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
     expect(good.failures.some((f) => f.gate === "ui")).toBe(false);
     expect(good.ui?.pass).toBe(true);
@@ -224,6 +253,7 @@ describe("runVerify visual gate", () => {
     writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m base", { cwd: wt });
     execSync(`git remote add origin ${origin}`, { cwd: wt });
@@ -301,6 +331,7 @@ describe("runVerify visual gate", () => {
     writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m base", { cwd: wt });
     execSync(`git remote add origin ${origin}`, { cwd: wt });

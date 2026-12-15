@@ -215,6 +215,9 @@ cd ~/pi-dark-factory
 bun src/foreman.ts onboard <owner>/<repo>
 # 1. edit ~/state/repos/<slug>/config.json: models, env.mode (+ the env block for that mode)
 # 2. edit ~/state/repos/<slug>/runtime.json and holdout.json: real setup/start/probes
+# 2b. design baseline: draft DESIGN.md from the PRD, review, lint and commit it in the repo
+bun src/foreman.ts design <slug> --prd <path-to-PRD> --out DESIGN.md   # spends tokens (plan model)
+bun src/foreman.ts design <slug> --lint --file DESIGN.md
 # 3. product credentials: add their NAMES to config secrets: [...], put the values in
 #    ~/state/repos/<slug>/secrets.env (chmod 600) — or upload from a laptop:
 #    dark-factory secrets <slug> --file <local.env>
@@ -372,6 +375,8 @@ Route map. `GET /health` is open; everything else needs `X-Api-Key`.
 | `POST /repos/<slug>/scenario/test` `{kind, branch?}` | run the stored scenario without a lap |
 | `POST /repos/<slug>/prove-gates` · `POST /repos/<slug>/discoveries` `{file}` | gate audit / harvested findings |
 | `POST /repos/<slug>/backlog` `{prd_text, dry_run, max}` | slice a PRD (the dry run still runs the slicer) |
+| `POST /repos/<slug>/design` `{prd_text, notes?}` | onboarding: draft a validated PRD-derived `DESIGN.md` (spends tokens) |
+| `POST /repos/<slug>/design/lint` `{content}` | validate a `DESIGN.md` against the UI gate rules (no model call, no write) |
 | `POST /repos/<slug>/tick` | start a repo tick now; 409 if one is live |
 | `POST /repos/<slug>/pause` · `/unpause` · `/unblock` `{issue, prune?, force?}` | drive the repo |
 | `POST /cleanup` | caches, stale workers, orphaned machines |

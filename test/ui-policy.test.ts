@@ -85,13 +85,51 @@ describe("uiRouteHints", () => {
   });
 });
 
+const DESIGN_MD = `# Design — Toy product
+
+## Visual direction
+Warm, calm workspace for focused reading; principles: clear hierarchy, generous whitespace, one playful accent.
+
+## Color tokens
+- Background: #f8fafc
+- Surface: #ffffff
+- Text: #0f172a
+- Primary: #4f46e5
+- Accent: #f59e0b
+- Destructive: #dc2626
+- Border: #e2e8f0
+
+## Typography
+UI sans: Inter, system-ui, sans-serif; reading: Georgia, serif; mono: ui-monospace. Scale 12/14/16/20/28px, weights 400/600/700.
+
+## Layout and spacing
+Spacing scale 4/8/12/16/24/32px; radius 8px; max width 1120px; app shell with left sidebar navigation; cards use subtle border and shadow.
+
+## Components
+Buttons, inputs, cards and tables use coss via the shadcn registry; loading skeleton, empty, error and disabled states required. See docs/UI_LIBRARY.md.
+
+## Motion
+150ms ease-out transitions for hover/press; prefers-reduced-motion disables transforms.
+
+## Responsive behavior
+Breakpoints sm 640px, md 768px, lg 1024px; below 640px the sidebar collapses into a top nav; 360px/390px mobile has no horizontal scroll.
+
+## Do / Don't
+- Do keep visible focus rings and AA contrast.
+- Don't use inline styles or raw unstyled controls.
+`;
+
 describe("uiContractLines", () => {
-  test("enabled contract requires Tailwind + library + ledger + components; disabled keeps the escape hatch", () => {
+  test("enabled contract requires Tailwind + library + ledger + components + DESIGN.md; disabled keeps the escape hatch", () => {
     const on = uiContractLines(cfg()).join("\n");
     expect(on).toContain("Tailwind CSS");
     expect(on).toContain("docs/UI_LIBRARY.md");
     expect(on).toContain("components.json");
     expect(on).toContain("Preline");
+    expect(on).toContain("DESIGN.md");
+    expect(on).toContain("@ui-sdk");
+    expect(on).toContain("React 19+");
+    expect(on).toContain("PRD-derived");
     const off = uiContractLines(cfg({ enabled: false })).join("\n");
     expect(off).toContain("DISABLED");
     expect(off).toContain("never install component libraries");
@@ -138,6 +176,8 @@ describe("requiredSkillNames / renderRequiredSkills", () => {
     expect(block).toContain("## REQUIRED SKILLS");
     expect(block).toContain("### SKILL: ui");
     expect(block).toContain("The UI router");
+    expect(block).toContain("DESIGN.md");
+    expect(block).toContain("@ui-sdk");
     expect(block).toContain("### SKILL: web-design-guidelines");
     expect(block).toContain("Review files for compliance");
   });
@@ -177,22 +217,23 @@ const gate = (wt: string, paths: string[], config = cfg()) =>
   runUiGate({ cwd: wt, headRef: "HEAD", paths, cfg: config });
 
 describe("runUiGate (real git)", () => {
-  test("a UI diff without Tailwind/library ledger/components.json fails with actionable repairs", async () => {
+  test("a UI diff without Tailwind/library ledger/components.json/DESIGN.md fails with actionable repairs", async () => {
     const { wt } = repo();
     mkdirSync(join(wt, "web", "src"), { recursive: true });
     writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     const r = await gate(wt, ["web/src/App.tsx"]);
     expect(r.pass).toBe(false);
-    expect(r.failures.map((f) => f.gate)).toEqual(["ui", "ui", "ui"]);
+    expect(r.failures.map((f) => f.gate)).toEqual(["ui", "ui", "ui", "ui"]);
     const text = r.failures.map((f) => `${f.detail} ${f.repair}`).join("\n");
     expect(text).toContain("Tailwind");
     expect(text).toContain("docs/UI_LIBRARY.md");
     expect(text).toContain("components.json");
-    expect(r.summary).toContain("3 UI contract violation");
+    expect(text).toContain("DESIGN.md");
+    expect(r.summary).toContain("4 UI contract violation");
   });
 
-  test("Tailwind + docs/UI_LIBRARY.md + components.json passes; non-UI diffs skip; disabled gates skip", async () => {
+  test("Tailwind + docs/UI_LIBRARY.md + components.json + DESIGN.md passes; non-UI diffs skip; disabled gates skip", async () => {
     const { wt } = repo();
     mkdirSync(join(wt, "web", "src"), { recursive: true });
     writeFileSync(
@@ -205,15 +246,18 @@ describe("runUiGate (real git)", () => {
       join(wt, "docs", "UI_LIBRARY.md"),
       "# UI library ledger\n## beUI (chosen 2026-12-14, issue #1)\n- Why: animated primitives needed\n- Installed: npx shadcn@latest add @beui/card\n"
     );
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
     writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m 'complete ui'", { cwd: wt });
-    const paths = ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "web/src/index.css"];
+    const paths = ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"];
     const ok = await gate(wt, paths);
     expect(ok.pass).toBe(true);
     expect(ok.tailwind).toBe(true);
     expect(ok.ledger).toBe(true);
     expect(ok.componentsJson).toBe(true);
+    expect(ok.design).toBe(true);
+    expect(ok.designIssues).toEqual([]);
     expect(ok.libraries).toEqual(["beUI"]);
 
     const backend = await gate(wt, ["server/src/app.ts"]);
@@ -227,6 +271,119 @@ describe("runUiGate (real git)", () => {
     const enforceOff = await gate(wt, ["web/src/App.tsx"], cfg({ enforce: false }));
     expect(enforceOff.pass).toBe(true);
     expect(enforceOff.summary).toContain("ui.enforce=false");
+  });
+
+  test("repo-root DESIGN.md is required, must be complete, and rejects placeholders", async () => {
+    const { wt } = repo();
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    writeFileSync(
+      join(wt, "package.json"),
+      JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+    );
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    execSync("git add -A && git commit -m 'ui without design'", { cwd: wt });
+    const paths = ["web/src/App.tsx", "DESIGN.md"];
+
+    const missing = await gate(wt, paths);
+    expect(missing.pass).toBe(false);
+    expect(missing.design).toBe(false);
+    expect(missing.failures.some((f) => f.detail.includes("DESIGN.md"))).toBe(true);
+
+    writeFileSync(join(wt, "DESIGN.md"), "# Design — TODO\n\n" + DESIGN_MD.slice(DESIGN_MD.indexOf("## Visual direction")).replace(/#[0-9a-f]{6}/g, "#000000"));
+    execSync("git add -A && git commit -m 'placeholder design'", { cwd: wt });
+    const placeholder = await gate(wt, paths);
+    expect(placeholder.pass).toBe(false);
+    expect(placeholder.design).toBe(false);
+
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD.replace("## Motion\n150ms ease-out transitions for hover/press; prefers-reduced-motion disables transforms.\n", ""));
+    execSync("git add -A && git commit -m 'incomplete design'", { cwd: wt });
+    const incomplete = await gate(wt, paths);
+    expect(incomplete.pass).toBe(false);
+    expect(incomplete.designIssues.join("\n")).toContain("Motion");
+
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+    execSync("git add -A && git commit -m 'complete design'", { cwd: wt });
+    const ok = await gate(wt, paths);
+    expect(ok.pass).toBe(true);
+    expect(ok.design).toBe(true);
+  });
+
+  test("@ui-sdk is an additive behavior layer: exact pins + ledger record required; never satisfies the styled-library ledger", async () => {
+    const { wt } = repo();
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    const manifest = (ver: string, react = "^19.0.0") =>
+      JSON.stringify(
+        { name: "toy", dependencies: { react, "@ui-sdk/core": ver, "@ui-sdk/react": ver }, devDependencies: { tailwindcss: "^4.0.0" } },
+        null,
+        2
+      );
+    writeFileSync(join(wt, "package.json"), manifest("0.1.0"));
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n"
+    );
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    execSync("git add -A && git commit -m 'ui-sdk without ledger'", { cwd: wt });
+    const paths = ["web/src/App.tsx", "package.json", "docs/UI_LIBRARY.md", "DESIGN.md", "components.json"];
+
+    const noRecord = await gate(wt, paths);
+    expect(noRecord.pass).toBe(false);
+    expect(noRecord.behaviorLibraries).toEqual(["@ui-sdk"]);
+    expect(noRecord.failures.some((f) => f.detail.includes("@ui-sdk") && f.detail.includes("UI_LIBRARY"))).toBe(true);
+
+    // an example inside a fenced block is documentation, not a ledger record
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n```markdown\n## @ui-sdk (behavior layer, example)\n- Why: example only\n```\n"
+    );
+    execSync("git add -A && git commit -m 'fenced example'", { cwd: wt });
+    const fenced = await gate(wt, paths);
+    expect(fenced.pass).toBe(false);
+    expect(fenced.failures.some((f) => f.detail.includes("@ui-sdk") && f.detail.includes("UI_LIBRARY"))).toBe(true);
+
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n## @ui-sdk (behavior layer, chosen 2026-12-14, issue #1)\n- Why: custom icon picker needs popup/roving focus\n- Installed: bun add --exact @ui-sdk/core@0.1.0 @ui-sdk/react@0.1.0\n"
+    );
+    execSync("git add -A && git commit -m 'ledger record'", { cwd: wt });
+    const ok = await gate(wt, paths);
+    expect(ok.pass).toBe(true);
+    expect(ok.behaviorLibraries).toEqual(["@ui-sdk"]);
+    expect(ok.libraries).toEqual(["coss"]);
+    expect(ok.summary).toContain("@ui-sdk");
+
+    writeFileSync(join(wt, "package.json"), manifest("^0.1.0"));
+    execSync("git add -A && git commit -m 'ranged ui-sdk'", { cwd: wt });
+    const unpinned = await gate(wt, paths);
+    expect(unpinned.pass).toBe(false);
+    expect(unpinned.failures.some((f) => f.detail.includes("exact"))).toBe(true);
+
+    // @ui-sdk is React 19+ only — the gate enforces what the docs/skill say
+    writeFileSync(join(wt, "package.json"), manifest("0.1.0", "18.3.1"));
+    execSync("git add -A && git commit -m 'react 18 with ui-sdk'", { cwd: wt });
+    const oldReact = await gate(wt, paths);
+    expect(oldReact.pass).toBe(false);
+    expect(oldReact.failures.some((f) => f.detail.includes("React 19+") && f.detail.includes("18.3.1"))).toBe(true);
+
+    // @ui-sdk alone never satisfies the approved styled-library ledger
+    writeFileSync(join(wt, "package.json"), manifest("0.1.0"));
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## @ui-sdk (behavior layer, issue #1)\n- Why: custom widget behavior\n"
+    );
+    execSync("git add -A && git commit -m 'ui-sdk only ledger'", { cwd: wt });
+    const onlyBehavior = await gate(wt, paths);
+    expect(onlyBehavior.pass).toBe(false);
+    expect(onlyBehavior.ledger).toBe(false);
+    expect(onlyBehavior.libraries).toEqual([]);
   });
 
   test("a bare tailwindcss word or an unlabelled 'why' does not satisfy the contract", async () => {
@@ -273,9 +430,11 @@ describe("runUiGate (real git)", () => {
       join(wt, "docs", "UI_LIBRARY.md"),
       "# UI library ledger\n## Preline (chosen 2026-12-14, issue #1)\n- Why: plain Tailwind static site\n- Installed: copied free component markup\n"
     );
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
     execSync("git add -A && git commit -m 'static ui'", { cwd: wt });
-    const r = await gate(wt, ["public/index.html", "public/styles.css", "package.json", "docs/UI_LIBRARY.md"]);
+    const r = await gate(wt, ["public/index.html", "public/styles.css", "package.json", "docs/UI_LIBRARY.md", "DESIGN.md"]);
     expect(r.pass).toBe(true);
+    expect(r.design).toBe(true);
     expect(r.libraries).toEqual(["Preline"]);
   });
 
