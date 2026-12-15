@@ -11,7 +11,7 @@ import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync as mvSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadRepoConfig, parseModelString, parseRepoConfig, resolveModels } from "./config";
+import { loadRepoConfig, parseModelString, parseRepoConfig } from "./config";
 import { buildStageCmd } from "./env";
 import { Gh, repoDefaultBranch, type GhApi } from "./gh";
 import { deleteRemoteBranch, ensureSource, removeWorktree, supersedeIssueFiles } from "./gitws";

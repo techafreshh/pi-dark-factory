@@ -120,6 +120,10 @@ describe("evaluateDesignDoc", () => {
     const d = evaluateDesignDoc(noDoDont);
     expect(d.pass).toBe(false);
     expect(d.issues.join(" ")).toContain("Do / Don't");
+
+    // HTML guidance comments are not content and must not fail the placeholder scan
+    const withComment = VALID.replace("## Motion", "<!-- TODO: revisit motion after the round-2 UI pass -->\n\n## Motion");
+    expect(evaluateDesignDoc(withComment).pass).toBe(true);
   });
 
   test("the shipped template guides a manual draft but fails until filled in", () => {
@@ -206,7 +210,7 @@ describe("generateDesignDoc", () => {
 });
 
 describe("opsDesignDraft / opsDesignLint", () => {
-  function stateWithRepo() {
+  function stateWithRepo(ui?: Record<string, unknown>) {
     const dir = mkdtempSync(join(tmpdir(), "pdfdesign-"));
     dirs.push(dir);
     const repoDir = join(dir, "repos", "toy");
@@ -219,6 +223,7 @@ describe("opsDesignDraft / opsDesignLint", () => {
         default_branch: "main",
         models: { default: { provider: "x", model: "y" } },
         env: { mode: "host" },
+        ...(ui ? { ui } : {}),
       })
     );
     return dir;
@@ -241,6 +246,13 @@ describe("opsDesignDraft / opsDesignLint", () => {
     const state = stateWithRepo();
     await expect(opsDesignDraft(state, "ghost", "PRD", undefined, { complete: async () => VALID })).rejects.toThrow(/not onboarded/);
     await expect(opsDesignDraft(state, "toy", "  ", undefined, { complete: async () => VALID })).rejects.toThrow(/prd_text is empty/);
+  });
+
+  test("warns when ui.enabled=false — the verb still drafts, but the gate will ignore it", async () => {
+    const state = stateWithRepo({ enabled: false });
+    const r = await opsDesignDraft(state, "toy", "PRD text", undefined, { complete: async () => VALID });
+    expect(r.warnings.length).toBe(1);
+    expect(r.warnings[0]).toContain("ui.enabled=false");
   });
 
   test("opsDesignLint mirrors the gate rules", () => {

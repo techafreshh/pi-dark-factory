@@ -157,9 +157,18 @@ const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 /** A behavior-layer entry in docs/UI_LIBRARY.md: a heading naming ui-sdk with
  *  its own Why line before the next heading. */
 function hasUiSdkLedgerRecord(ledgerText: string): boolean {
-  return ledgerText
+  // examples inside fenced code blocks are documentation, not ledger entries
+  const withoutFences = ledgerText.replace(/```[\s\S]*?```/g, "");
+  return withoutFences
     .split(/^(?=#{1,3}\s)/m)
     .some((sec) => /^#{1,3}[^\n]*(?:@ui-sdk|\bui-sdk\b)[^\n]*/im.test(sec) && /\bWhy\s*:/i.test(sec));
+}
+
+/** First numeric component of a dependency spec (`^19.0.0` → 19). */
+function dependencyMajor(spec: string | undefined): number | null {
+  if (!spec) return null;
+  const m = /^(?:\^|~|>=|>|=)?\s*v?(\d+)/.exec(spec.trim());
+  return m ? Number(m[1]) : null;
 }
 
 function dependencyVersions(manifestText: string): Record<string, string> {
@@ -405,6 +414,16 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     });
   }
   if (uiSdkDeps.length > 0) {
+    const reactMajor = dependencyMajor(depVersions["react"]);
+    if (reactMajor === null || reactMajor < 19) {
+      failures.push({
+        gate: "ui",
+        detail: `@ui-sdk requires React 19+ (the repo declares react ${depVersions["react"] ?? "(none)"}).`,
+        repair:
+          repairIntro +
+          "Use @ui-sdk only on a React 19+ repo (upgrade React deliberately as its own change, or use the approved styled library / accessible markup instead). Do not add @ui-sdk to a React 18-or-older repo.",
+      });
+    }
     const unpinned = uiSdkDeps.filter(([, v]) => !EXACT_VERSION_RE.test(v));
     if (unpinned.length > 0) {
       failures.push({

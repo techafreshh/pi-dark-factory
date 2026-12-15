@@ -657,7 +657,18 @@ describe("design verb (onboarding DESIGN.md baseline)", () => {
     const api = async (method: string, path: string, body: any) => {
       calls.push(`${method} ${path}`);
       sent = body;
-      return { status: 200, body: { slug: "app", content, chars: content.length, attempts: 1, valid: true, sections: ["Visual direction"] } };
+      return {
+        status: 200,
+        body: {
+          slug: "app",
+          content,
+          chars: content.length,
+          attempts: 1,
+          valid: true,
+          sections: ["Visual direction"],
+          warnings: ["config ui.enabled=false — the gate ignores DESIGN.md"],
+        },
+      };
     };
     const code = await run(["design", "app", "--prd-file", prdFile, "--notes", "warm, dark mode", "--out", outFile], {
       ...silence(),
@@ -671,6 +682,7 @@ describe("design verb (onboarding DESIGN.md baseline)", () => {
     expect(readFileSync(outFile, "utf8")).toBe(content);
     expect(out.join("")).toContain("wrote " + outFile);
     expect(out.join("")).toContain("1 attempt(s)");
+    expect(out.join("")).toContain("warn: config ui.enabled=false");
   });
 
   test("prints the markdown draft when --out is not given", async () => {

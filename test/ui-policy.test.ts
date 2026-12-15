@@ -315,9 +315,9 @@ describe("runUiGate (real git)", () => {
   test("@ui-sdk is an additive behavior layer: exact pins + ledger record required; never satisfies the styled-library ledger", async () => {
     const { wt } = repo();
     mkdirSync(join(wt, "web", "src"), { recursive: true });
-    const manifest = (ver: string) =>
+    const manifest = (ver: string, react = "^19.0.0") =>
       JSON.stringify(
-        { name: "toy", dependencies: { react: "^19.0.0", "@ui-sdk/core": ver, "@ui-sdk/react": ver }, devDependencies: { tailwindcss: "^4.0.0" } },
+        { name: "toy", dependencies: { react, "@ui-sdk/core": ver, "@ui-sdk/react": ver }, devDependencies: { tailwindcss: "^4.0.0" } },
         null,
         2
       );
@@ -339,6 +339,16 @@ describe("runUiGate (real git)", () => {
     expect(noRecord.behaviorLibraries).toEqual(["@ui-sdk"]);
     expect(noRecord.failures.some((f) => f.detail.includes("@ui-sdk") && f.detail.includes("UI_LIBRARY"))).toBe(true);
 
+    // an example inside a fenced block is documentation, not a ledger record
+    writeFileSync(
+      join(wt, "docs", "UI_LIBRARY.md"),
+      "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n```markdown\n## @ui-sdk (behavior layer, example)\n- Why: example only\n```\n"
+    );
+    execSync("git add -A && git commit -m 'fenced example'", { cwd: wt });
+    const fenced = await gate(wt, paths);
+    expect(fenced.pass).toBe(false);
+    expect(fenced.failures.some((f) => f.detail.includes("@ui-sdk") && f.detail.includes("UI_LIBRARY"))).toBe(true);
+
     writeFileSync(
       join(wt, "docs", "UI_LIBRARY.md"),
       "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n## @ui-sdk (behavior layer, chosen 2026-12-14, issue #1)\n- Why: custom icon picker needs popup/roving focus\n- Installed: bun add --exact @ui-sdk/core@0.1.0 @ui-sdk/react@0.1.0\n"
@@ -355,6 +365,13 @@ describe("runUiGate (real git)", () => {
     const unpinned = await gate(wt, paths);
     expect(unpinned.pass).toBe(false);
     expect(unpinned.failures.some((f) => f.detail.includes("exact"))).toBe(true);
+
+    // @ui-sdk is React 19+ only — the gate enforces what the docs/skill say
+    writeFileSync(join(wt, "package.json"), manifest("0.1.0", "18.3.1"));
+    execSync("git add -A && git commit -m 'react 18 with ui-sdk'", { cwd: wt });
+    const oldReact = await gate(wt, paths);
+    expect(oldReact.pass).toBe(false);
+    expect(oldReact.failures.some((f) => f.detail.includes("React 19+") && f.detail.includes("18.3.1"))).toBe(true);
 
     // @ui-sdk alone never satisfies the approved styled-library ledger
     writeFileSync(join(wt, "package.json"), manifest("0.1.0"));

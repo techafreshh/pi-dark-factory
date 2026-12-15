@@ -709,6 +709,7 @@ async function cmdDesign(a, ctx) {
   } else {
     ctx.out(body.content);
   }
+  for (const w of body.warnings ?? []) ctx.out(`  warn: ${w}`);
   return 0;
 }
 

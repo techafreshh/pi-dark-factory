@@ -54,6 +54,12 @@ function parseSections(text: string): { heading: string; body: string }[] {
   return out.map((s) => ({ heading: s.heading, body: s.body.replace(/<!--[\s\S]*?-->/g, "").trim() }));
 }
 
+/** Drop HTML guidance comments before content checks, so a complete document
+ *  may keep `<!-- ... -->` notes without tripping the placeholder scan. */
+function visibleMarkdown(text: string): string {
+  return text.replace(/<!--[\s\S]*?-->/g, "");
+}
+
 function colorTokenCount(body: string): number {
   const hex = new Set((body.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).map((h) => h.toLowerCase()));
   const vars = body.match(/--[a-zA-Z0-9-]+\s*:/g) ?? [];
@@ -96,10 +102,11 @@ const PLACEHOLDER_RE = /\b(TBD|TODO|FIXME|PLACEHOLDER)\b|<(?:product|replace|you
 export function evaluateDesignDoc(text: string | null | undefined): DesignDocCheck {
   const raw = (text ?? "").trim();
   if (!raw) return { pass: false, issues: [`${DESIGN_MD_PATH} is missing — the repo has no committed PRD-derived design brief`], sections: [] };
+  const visible = visibleMarkdown(raw);
   const issues: string[] = [];
-  if (raw.length < 200) issues.push(`${DESIGN_MD_PATH} is too short to be a usable design brief (needs concrete tokens, type, layout and rules)`);
-  if (PLACEHOLDER_RE.test(raw)) issues.push(`${DESIGN_MD_PATH} still contains placeholders (TODO/TBD/<...>) — fill in real product-specific content`);
-  const sections = parseSections(raw);
+  if (visible.trim().length < 200) issues.push(`${DESIGN_MD_PATH} is too short to be a usable design brief (needs concrete tokens, type, layout and rules)`);
+  if (PLACEHOLDER_RE.test(visible)) issues.push(`${DESIGN_MD_PATH} still contains placeholders (TODO/TBD/<...>) — fill in real product-specific content`);
+  const sections = parseSections(visible);
   const found: string[] = [];
   for (const req of SECTION_REQUIREMENTS) {
     const matches = sections.filter((s) => req.matchHeading([s.heading]));
@@ -242,14 +249,18 @@ export async function opsDesignDraft(
   prdText: string,
   notes?: string | null,
   opts: DesignDraftOpts = {}
-): Promise<{ slug: string; content: string; chars: number; attempts: number; valid: true; sections: string[] }> {
+): Promise<{ slug: string; content: string; chars: number; attempts: number; valid: true; sections: string[]; warnings: string[] }> {
   const cfgPath = join(stateDir, "repos", slug, "config.json");
   if (!existsSync(cfgPath)) throw new Error(`repo ${slug} is not onboarded`);
   const cfg = loadRepoConfig(cfgPath);
   if (!(prdText ?? "").trim()) throw new Error("design: prd_text is empty — pass the repo PRD with --prd-file");
+  const warnings =
+    cfg.ui?.enabled === false
+      ? ["config ui.enabled=false — DESIGN.md is generated but the verify UI gate will ignore it until UI is enabled"]
+      : [];
   const r = await generateDesignDoc(cfg, prdText, notes, opts);
   receipt(stateDir, `design: draft generated for ${slug} (${r.content.length} chars, ${r.attempts} attempt(s))`, slug);
-  return { slug, content: r.content, chars: r.content.length, attempts: r.attempts, valid: true, sections: r.check.sections };
+  return { slug, content: r.content, chars: r.content.length, attempts: r.attempts, valid: true, sections: r.check.sections, warnings };
 }
 
 /** Pure validator exposed by the design lint route / CLI `--lint`. */

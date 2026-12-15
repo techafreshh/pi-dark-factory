@@ -277,6 +277,7 @@ async function main() {
       } else {
         console.log(r.content);
       }
+      for (const w of r.warnings) console.log(`warn: ${w}`);
       break;
     }
     case "acceptance": {
