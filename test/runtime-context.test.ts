@@ -88,6 +88,8 @@ describe("buildRuntimeContext (the where-am-I brief)", () => {
     });
     expect(uiCtx).toContain("UI contract: this is a UI issue");
     expect(uiCtx).toContain("ui (frontend diffs require Tailwind CSS");
+    expect(uiCtx).toContain("docs/UI_LIBRARY.md + DESIGN.md");
+    expect(uiCtx).toContain("@ui-sdk");
     expect(uiCtx).toContain("visual (desktop + 390×844 screenshots");
   });
 });

@@ -10,8 +10,12 @@ stages in order and stop at any failure.
 2. **Find a PRD.** Look for one in the tree; `.agents/PRDs/PRD.md` is the
    convention. If none exists, offer to draft one, get approval, and commit
    it. No PRD, no backlog.
-3. `gh issue list`: is the backlog empty or already sliced?
-4. Confirm the `gh` auth can write issues on the repo.
+3. **Find the design baseline.** Check the repo root for `DESIGN.md` and note
+   whether it exists (and whether it looks current against the PRD). Stage 2b
+   creates or confirms it before any lap; a repo with `ui.enabled=false` may
+   skip that stage with the reason recorded.
+4. `gh issue list`: is the backlog empty or already sliced?
+5. Confirm the `gh` auth can write issues on the repo.
 
 ## Stage 1 — Preflight
 
@@ -97,7 +101,7 @@ default.
 | 8 | Scheduling: priority, parallel lanes, spill-over? | `scheduling.*` | `normal`, `parallel:false`, `max_lanes:3`, `spill_over:false`; machine modes only |
 | 8b | File-size budget for the structure gate? | `quality.max_file_lines` / `soft_file_lines` / `max_new_file_lines` / `max_test_lines` | `800` hard / `400` soft / `800` new / `1500` tests; keep defaults unless the product has a reason. Existing over-cap files may only shrink or stay flat |
 | 9 | Auto-file reviewer discoveries as issues? | `discoveries.auto_file` | `true` |
-| 10 | Should lap agents use the UI component-library router and UI/visual gates? | `ui.enabled` / `ui.enforce` / `ui.visual_gate` | `true` / `true` / `true` for a web product (forces Tailwind + approved library ledger + screenshots/review); `ui.enabled:false` for a backend-only / CLI / no-frontend or legacy repo |
+| 10 | Should lap agents use the UI component-library router and UI/visual gates? | `ui.enabled` / `ui.enforce` / `ui.visual_gate` | `true` / `true` / `true` for a web product (forces Tailwind + approved library ledger + DESIGN.md + screenshots/review); `ui.enabled:false` for a backend-only / CLI / no-frontend or legacy repo |
 | 11 | Web grounding for the lap agents? | `pi.web.search` / `pi.web.fetch` | `true` / `true` |
 | 12 | E2E browser suite as a verify gate? | `acceptance.e2e` | on for a product with a UI; off for an API/CLI |
 | 13 | Drain-time PRD acceptance walk? | `acceptance.prd_check` | on when a PRD exists (the backlog stores it) |
@@ -246,10 +250,21 @@ are not the fleet's dev base.
     extra on-demand skills). `false` ignores the router and all UI gates —
     build frontend from scratch with the repo's own stack; never install
     component libraries or registry blocks.
+  - **Design baseline (`DESIGN.md`)** — Stage 2b sets it up during onboarding:
+    a repo-root, project-owned, PRD-derived visual brief (visual direction,
+    concrete color tokens, typography, layout/spacing, components, motion,
+    responsive, Do/Don't — never a copied brand). The `design` verb drafts it
+    with the repo's plan model, `--lint` validates it; the operator reviews and
+    it is committed to the repo before backlog/first lap. Repos with
+    `ui.enabled=false` skip it.
   - `ui.enforce` (default `true`): verify rejects any frontend-file diff
     without Tailwind CSS, `docs/UI_LIBRARY.md` naming an approved library
-    (coss/efferd/beUI/Preline) with a why, and `components.json` for
-    React/Next. Set false only for a legacy repo being migrated.
+    (coss/efferd/beUI/Preline) with a why, a valid `DESIGN.md`, and
+    `components.json` for React/Next. Set false only for a legacy repo being
+    migrated. `@ui-sdk/*` is accepted only as an optional additive behavior
+    layer for custom composite widgets on React 19+ repos: exact-pinned
+    versions and a behavior-layer record in `docs/UI_LIBRARY.md` (it never
+    replaces Tailwind or the styled library).
   - `ui.visual_gate` (default `true`): verify captures desktop + 390×844
     mobile screenshots in the runtime window and review must return
     `VISUAL: PASS` / `VISUAL: FAIL`; missing evidence rejects. Set false if
@@ -303,6 +318,39 @@ configured alias, saves `<slug>-base` and switches the repo's config to it.
 - **A real gap:** ask the operator for a new versioned base
   (`foreman base bake`), never a per-repo fork of the shared alias.
 - **Never re-bake a shared alias for one repo.**
+
+## Stage 2b — Design baseline (DESIGN.md)
+
+Every onboarded repo with UI enabled (`ui.enabled`, default true) must have a
+repo-root `DESIGN.md` committed before the backlog/first lap: the
+project-owned, PRD-derived visual source of truth. Never copy a named brand's
+identity or exact palette/typography.
+
+1. If the repo already has `DESIGN.md` (Stage 0), show it to the operator,
+   confirm it is current against the PRD, and skip regeneration unless asked
+   (updates go through `--notes` or direct edits + lint). If `ui.enabled=false`,
+   skip this stage and say why.
+2. Ask 2–4 concise design questions and record the answers as notes: visual
+   direction/vibe, light/dark/both, typography feel, and optional
+   inspiration/references (inspiration only — never imitate a brand's exact
+   look).
+3. **Get a yes before spending tokens** (the draft runs the repo's plan
+   model):
+   ```bash
+   dark-factory design SLUG --prd-file PRD.md --notes "..." --out DESIGN.md
+   ```
+   Show the draft to the operator; iterate with `--notes` or edit it directly.
+4. Validate the final file with the same rules verify enforces:
+   `dark-factory design SLUG --lint --file DESIGN.md` (exit 1 lists the
+   missing sections/values).
+5. Get approval, then commit `DESIGN.md` at the repo root on the default
+   branch (or a PR if the repo uses protected branches — same path as the PRD
+   commit). Confirm it exists on GitHub
+   (`gh api repos/OWNER/NAME/contents/DESIGN.md`).
+6. Do not advance to Stage 4 backlog or Stage 5 first lap without a committed
+   `DESIGN.md` (unless `ui.enabled=false`). The verify UI gate also requires
+   it on every UI diff, so an older repo missing it gets it through the repair
+   loop.
 
 ## Stage 3 — Scenarios (the acceptance contract)
 

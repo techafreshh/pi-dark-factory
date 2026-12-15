@@ -77,9 +77,13 @@ The engine is built so that autonomy can only deliver what deterministic checks 
 - **UI quality is enforced, not assumed.** Required skills (`ui`, `web-design-guidelines`,
   `agent-browser`, `transitions-dev` for UI; plus `scenario-harness`, `create-readme`,
   `prd-acceptance`, `software-engineering` when triggered) are inlined into the stage prompts.
-  verify rejects any frontend diff without Tailwind, an approved library recorded in
-  `docs/UI_LIBRARY.md`, and `components.json` for React/Next; it captures desktop + 390×844
-  screenshots and the reviewer must return `VISUAL: PASS|FAIL` (missing fails closed).
+  Onboarding drafts a PRD-derived, project-owned `DESIGN.md` (the `design` verb + lint) and
+  commits it to the repo; verify rejects any frontend diff without Tailwind, an approved
+  library recorded in `docs/UI_LIBRARY.md`, a valid `DESIGN.md`, and `components.json` for
+  React/Next; it captures desktop + 390×844 screenshots and the reviewer must return
+  `VISUAL: PASS|FAIL` (missing fails closed). Custom composite widgets on React 19+ repos may
+  use a version-pinned `@ui-sdk/*` behavior layer recorded in the ledger — never a styled-
+  library replacement.
 
 The full list — every failure class of the previous engine answered structurally, with the
 evidence that shaped ordering and concurrency rules — is in
@@ -124,8 +128,9 @@ npx @techafresh/dark-factory setup https://<your-domain> <edge-key>
 npx @techafresh/dark-factory doctor
 ```
 
-and run the sibling **`dark-factory` skill**: it PRD-checks the repo, writes the config and real
-runtime/holdout scenarios with you, slices the PRD into the backlog, and fires the first lap.
+and run the sibling **`dark-factory` skill**: it PRD-checks the repo, writes the config, drafts
+the repo-root `DESIGN.md` design baseline with you (`dark-factory design`), writes real
+runtime/holdout scenarios, slices the PRD into the backlog, and fires the first lap.
 From then on laps happen every 15 minutes without you.
 
 ## Commands
@@ -142,6 +147,8 @@ bun src/foreman.ts base list                    # aliases → per-platform snaps
 bun src/foreman.ts unblock <slug> <issue>        # [--prune] drop the ledger row (± PR/branch/worktree)
 bun src/foreman.ts cleanup                      # dep caches, stale pi workers, orphaned machines, disk
 bun src/foreman.ts prd <slug> --prd <path>      # store/replace the PRD the acceptance walks judge
+bun src/foreman.ts design <slug> --prd <path>   # draft a PRD-derived DESIGN.md at onboarding [--out F]
+bun src/foreman.ts design <slug> --lint --file DESIGN.md  # validate a DESIGN.md against the UI gate
 bun src/foreman.ts acceptance <slug>            # run the drain-time PRD acceptance walk now
 bun src/foreman.ts security-scan <slug>         # penthera scan of merged main; findings file issues
 bun src/foreman.ts host-tools                   # install/verify the host browser + scanner toolchain

@@ -997,6 +997,36 @@ describe("fresh web repo (UI skill injection + UI gate + visual review gate)", (
           join(cwd, "docs", "UI_LIBRARY.md"),
           "# UI library ledger\n## coss (chosen 2026-12-14, issue #1)\n- Why: accessible primitives\n- Installed: npx shadcn@latest add <registry-url>\n"
         );
+        writeFileSync(
+          join(cwd, "DESIGN.md"),
+          `# Design — Toy
+
+## Visual direction
+Calm reading workspace: clear hierarchy, whitespace, one warm accent.
+
+## Color tokens
+Background #f8fafc, surface #ffffff, text #0f172a, primary #4f46e5, accent #f59e0b, destructive #dc2626, border #e2e8f0, focus #6366f1.
+
+## Typography
+UI sans: Inter, system-ui, sans-serif; reading: Georgia, serif; mono: ui-monospace. Scale 12/14/16/20/28px; weights 400/600/700.
+
+## Layout and spacing
+Spacing 4/8/12/16/24/32px; radius 8px; max width 1120px; sidebar app shell with top nav on mobile; card borders and subtle shadow.
+
+## Components
+Buttons, inputs, cards, tables use coss via shadcn; loading skeleton, empty, error, disabled states required.
+
+## Motion
+150ms ease-out transitions; prefers-reduced-motion disables transforms.
+
+## Responsive behavior
+Breakpoints sm 640px, md 768px, lg 1024px; sidebar collapses below 640px; 360px/390px mobile has no horizontal scroll.
+
+## Do / Don't
+- Do keep visible focus rings and AA contrast.
+- Don't use inline styles or raw unstyled controls.
+`
+        );
         writeFileSync(join(cwd, "web", "src", "index.css"), '@import "tailwindcss";\n');
         writeFileSync(join(cwd, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-8\">hello</main>;\n");
         execSync(`git -C ${cwd} ${GIT_ID} add -A`);
@@ -1021,8 +1051,12 @@ describe("fresh web repo (UI skill injection + UI gate + visual review gate)", (
       const reviewPrompts = w.calls.filter((c) => c.stage === "review").map((c) => c.prompt);
       expect(planPrompt).toContain("### SKILL: ui");
       expect(planPrompt).toContain("## UI / layout plan");
+      expect(planPrompt).toContain("DESIGN.md");
       expect(implementPrompt).toContain("## UI / visual contract");
+      expect(implementPrompt).toContain("DESIGN.md");
+      expect(implementPrompt).toContain("@ui-sdk");
       expect(reviewPrompts[0]).toContain("## UI / visual review");
+      expect(reviewPrompts[0]).toContain("DESIGN.md");
       expect(reviewPrompts[0]).toContain("Visual gate evidence");
       expect(reviewPrompts[0]).toContain(".png");
       // the first APPROVE lacked VISUAL: PASS; tick re-asked the reviewer

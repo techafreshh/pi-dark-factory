@@ -68,7 +68,7 @@ export function buildRuntimeContext(cfg: RepoConfig, info: RuntimeContextInfo): 
     );
   if (uiPolicy.enabled && info.uiIssue && info.stage !== "acceptance") {
     if (uiPolicy.enforce)
-      gates.push("ui (frontend diffs require Tailwind CSS + an approved UI library + docs/UI_LIBRARY.md; React/Next also components.json)");
+      gates.push("ui (frontend diffs require Tailwind CSS + an approved UI library + docs/UI_LIBRARY.md + DESIGN.md; React/Next also components.json; optional @ui-sdk behavior layers must be exact-pinned and recorded)");
     if (uiPolicy.visualGate)
       gates.push("visual (desktop + 390×844 screenshots are captured for the reviewer; broken layout/navigation/typography rejects)");
   }
@@ -117,7 +117,7 @@ export function buildRuntimeContext(cfg: RepoConfig, info: RuntimeContextInfo): 
         ]
       : uiPolicy.enabled && info.uiIssue
         ? [
-            "- UI contract: this is a UI issue. Use Tailwind CSS + the approved library from docs/UI_LIBRARY.md; the required UI skills are inlined in this stage prompt. Build real page structure/navigation/states and verify visually at desktop + 390×844.",
+            "- UI contract: this is a UI issue. Use Tailwind CSS + the approved library from docs/UI_LIBRARY.md and follow DESIGN.md (tokens/typography/layout/Do-Don't); the required UI skills are inlined in this stage prompt. Custom composite widgets may use the version-pinned @ui-sdk behavior layer (React 19+, recorded in the ledger). Build real page structure/navigation/states and verify visually at desktop + 390×844.",
           ]
         : []),
     "",

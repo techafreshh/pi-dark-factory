@@ -235,11 +235,13 @@ export interface RepoConfig {
   discoveries?: { auto_file?: boolean };
   /** UI contract (docs/ui-quality.md). enabled=false keeps the legacy escape
    *  hatch: ignore the pi-skills/ui router and build frontend from scratch
-   *  with the repo's stack (no UI skill injection, no UI gate, no visual gate).
-   *  enforce=true (default) makes verify require Tailwind + an approved UI
-   *  library + docs/UI_LIBRARY.md (+ components.json for React/Next) on any
-   *  diff that touches frontend files. visual_gate=true (default) captures
-   *  desktop + mobile screenshots in verify and hands them to review. */
+   *  with the repo's stack (no UI skill injection, no UI gate, no visual gate,
+   *  no onboarding DESIGN.md baseline). enforce=true (default) makes verify
+   *  require Tailwind + an approved UI library + docs/UI_LIBRARY.md + a valid
+   *  repo-root DESIGN.md (+ components.json for React/Next) on any diff that
+   *  touches frontend files; @ui-sdk/* is allowed only as an exact-pinned,
+   *  ledger-recorded additive behavior layer. visual_gate=true (default)
+   *  captures desktop + mobile screenshots in verify and hands them to review. */
   ui?: { enabled?: boolean; enforce?: boolean; visual_gate?: boolean };
   /** spend ceiling: daily_attempts caps implement attempts per repo per UTC
    *  day (default 60; 0 = no ceiling). It counts the ledger's implement

@@ -1292,6 +1292,8 @@ describe("buildAcceptancePrompt", () => {
     });
     expect(p).toContain("# PRD");
     expect(p).toContain("http://127.0.0.1:8123");
+    expect(p).toContain("## Design baseline");
+    expect(p).toContain("DESIGN.md");
     expect(p).toContain("VERDICT: DELIVERED");
     expect(p).toContain("Last deterministic run: suite passed: 3 passed, 0 failed");
     // the prd-acceptance + agent-browser skills are inlined into the acceptance prompt

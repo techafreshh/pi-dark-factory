@@ -61,6 +61,9 @@ describe("UI contract in the prompts", () => {
     expect(p).toContain("### SKILL: web-design-guidelines");
     expect(p).toContain("## UI / layout plan");
     expect(p).toContain("docs/UI_LIBRARY.md");
+    expect(p).toContain("DESIGN.md");
+    expect(p).toContain("PRD-derived");
+    expect(p).toContain("@ui-sdk");
     expect(p).toContain("agent-browser screenshots at desktop (1280×720) and mobile (390×844)");
     // non-UI issues stay lean
     expect(buildPlanPrompt(cfg, issue)).not.toContain("## UI / layout plan");
@@ -73,6 +76,8 @@ describe("UI contract in the prompts", () => {
     expect(p).toContain("## UI / visual contract");
     expect(p).toContain("Tailwind CSS");
     expect(p).toContain("docs/UI_LIBRARY.md");
+    expect(p).toContain("DESIGN.md");
+    expect(p).toContain("@ui-sdk");
     expect(p).toContain("components.json");
     expect(p).toContain("Visual check:");
     expect(p).toContain("web-design-guidelines");
