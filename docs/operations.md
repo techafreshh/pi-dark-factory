@@ -246,7 +246,9 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   `openai-completions` are still accepted on input. The scoped dashboard key may create a **new**
   provider only with a literal inline `apiKey` and an id that is neither reported by pi's live
   `--list-models` roster nor present in `auth.json` (pi resolves those credentials before
-  models.json, so a colliding id could send one to the new host). Env references and
+  models.json, so a colliding id could send one to the new host). Chat-completions models default
+  Pi's `compat.supportsDeveloperRole` to `false` (so Pi sends the standard `system` role); explicit
+  per-model `compat` flags are stored and round-trip through the dashboard. Env references and
   keyless/OAuth providers need the operator key; the dashboard may always edit an existing
   provider, add model rows and smoke them. `PDF_MODEL_HOSTS` in `factoryd.env` is an optional
   comma-separated host allowlist for dashboard-created providers (a leading `.` matches a

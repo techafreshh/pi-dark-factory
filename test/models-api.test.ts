@@ -141,7 +141,7 @@ describe("factoryd model-admin routes", () => {
     // the factory-facing path is translated to Pi's dialect token on disk
     const raw = JSON.parse(readFileSync(modelsPath, "utf8"));
     expect(raw.providers.newp.api).toBe("openai-completions");
-    expect(raw.providers.newp.models).toEqual([{ id: "m1" }]);
+    expect(raw.providers.newp.models).toEqual([{ id: "m1", compat: { supportsDeveloperRole: false } }]);
   });
 
   test("POST /models/providers smokes by default through a real pi subprocess", async () => {

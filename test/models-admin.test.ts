@@ -169,7 +169,7 @@ describe("model admin — provider upsert", () => {
     expect(r.ok).toBe(true);
     expect(r.provider.api).toBe("/chat/completions");
     expect(rawModels().providers.minp.api).toBe("openai-completions");
-    expect(rawModels().providers.minp.models).toEqual([{ id: "m1" }]);
+    expect(rawModels().providers.minp.models).toEqual([{ id: "m1", compat: { supportsDeveloperRole: false } }]);
 
     // api omitted on a new provider defaults to /chat/completions
     const r2 = await opsModelUpsert(
@@ -179,6 +179,44 @@ describe("model admin — provider upsert", () => {
     );
     expect(r2.provider.api).toBe("/chat/completions");
     expect(rawModels().providers.minp2.api).toBe("openai-completions");
+  });
+
+  test("chat-completions models default compat.supportsDeveloperRole false; explicit compat wins and round-trips", async () => {
+    await opsModelUpsert(
+      state,
+      { id: "chatp", baseUrl: "https://api.chatp.ai/v1", api: "/chat/completions", apiKey: "sk-chat", models: [{ id: "m1" }] },
+      { smoke: false }
+    );
+    expect(rawModels().providers.chatp.models[0].compat).toEqual({ supportsDeveloperRole: false });
+    expect(modelsOverview().providers.find((p) => p.name === "chatp")!.models[0].compat).toEqual({
+      supportsDeveloperRole: false,
+    });
+
+    await opsModelUpsert(
+      state,
+      {
+        id: "chatp",
+        baseUrl: "https://api.chatp.ai/v1",
+        api: "/chat/completions",
+        models: [{ id: "m1", compat: { maxTokensField: "max_tokens", supportsDeveloperRole: true } }],
+      },
+      { smoke: false }
+    );
+    expect(rawModels().providers.chatp.models[0].compat).toEqual({
+      supportsDeveloperRole: true,
+      maxTokensField: "max_tokens",
+    });
+    expect(modelsOverview().providers.find((p) => p.name === "chatp")!.models[0].compat).toEqual({
+      supportsDeveloperRole: true,
+      maxTokensField: "max_tokens",
+    });
+
+    await opsModelUpsert(
+      state,
+      { id: "respp", baseUrl: "https://api.respp.ai/v1", api: "/responses", apiKey: "sk-resp", models: [{ id: "m1" }] },
+      { smoke: false }
+    );
+    expect(rawModels().providers.respp.models[0].compat).toBeUndefined();
   });
 
   test("every endpoint path is translated to its Pi dialect token on write", async () => {
