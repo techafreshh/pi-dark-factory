@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startFactoryd } from "../src/factoryd";
+import { isLongRunningRequest, startFactoryd } from "../src/factoryd";
 import { Ledger } from "../src/ledger";
 
 const dir = mkdtempSync(join(tmpdir(), "pdfd-"));
@@ -14,6 +14,25 @@ afterAll(() => {
 });
 
 describe("factoryd (remote-control API)", () => {
+  test("long-running routes disable Bun's 255s idle cap per request", () => {
+    for (const [method, path] of [
+      ["POST", "/repos/repoint/backlog"],
+      ["POST", "/repos/repoint/design"],
+      ["POST", "/repos/repoint/acceptance/run"],
+      ["POST", "/repos/repoint/security/scan"],
+      ["POST", "/models/providers"],
+      ["GET", "/session/repoint"],
+    ] as const)
+      expect(isLongRunningRequest(method, path), `${method} ${path}`).toBe(true);
+    for (const [method, path] of [
+      ["GET", "/health"],
+      ["GET", "/status"],
+      ["POST", "/repos/repoint/tick"],
+      ["GET", "/models"],
+    ] as const)
+      expect(isLongRunningRequest(method, path), `${method} ${path}`).toBe(false);
+  });
+
   test("health is open and reports the service", async () => {
     const r = await fetch(base + "health");
     expect(r.status).toBe(200);

@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TIMEOUT_FAST = 60_000;
-const TIMEOUT_SLOW = 900_000; // backlog slicing runs an LLM server-side
+const TIMEOUT_SLOW = 1_800_000; // backlog slicing / design run an LLM server-side (reasoning models can be slow)
 const TIMEOUT_TOOLS = 3_600_000; // host-tools installs a browser toolchain (apt + downloads)
 const STREAM_IDLE_MS = 120_000; // session follow: abort when no bytes land
 const RECONNECT_MS = 5_000;
