@@ -223,7 +223,7 @@ export async function generateDesignDoc(
       stage: "plan",
       system: DESIGNER_SYSTEM,
       user,
-      maxTokens: 8192,
+      maxTokens: 32768,
       reasoningEffort: "low",
       timeoutMs: DESIGN_TIMEOUT_MS,
       label: "design",
