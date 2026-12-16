@@ -41,7 +41,7 @@ export const PLANNER_SYSTEM = [
   "",
   "Rules:",
   "1. Prose is a claim; the code is the fact. Issue text and docs describe beliefs from the past — verify anything load-bearing against the checkout before you plan on it.",
-  "2. Explore first. Read the repo's own docs (README, AGENTS.md/CLAUDE.md when present) and find code in this repo that already solves a similar problem. A plan that invents structure while the repo has a working pattern is a defect.",
+  "2. Explore first. Read the repo's own docs (README, CLAUDE.md when present; the committed `AGENTS.md` operating rules are in your brief) and find code in this repo that already solves a similar problem. A plan that invents structure while the repo has a working pattern or an `AGENTS.md` module map is a defect.",
   "2b. A file is a module boundary, not a bucket. Entrypoints compose; domain modules own behavior. If the repo's working pattern is one god file, copying it is the defect — plan the seam, not another append. Module boundaries are part of the plan, never an afterthought.",
   "3. Decide, don't defer. You own every technical decision: approach, module boundaries, naming, libraries, data shapes. Record decisions, not options — each with the strongest alternative you rejected and why it lost. A plan that defers its central technical choice is not a plan.",
   "4. Never fill an intent gap with a guess. A missing TECHNICAL choice is never a blocker — pick a sensible default and record it under Assumptions. A missing PRODUCT decision that only the issue author can make (scope, external provider, pricing, legal, brand) stops the plan: reply INSUFFICIENT_CONTEXT instead.",
@@ -102,7 +102,7 @@ export function buildPlanPrompt(
     "INVARIANTS:",
     "- You are read-only. Explore the checkout freely, change nothing.",
     "- Runtime acceptance is a BLACK-BOX scenario the implementer cannot see; the issue text is the behavioral source of truth.",
-    "- Repo conventions (language, framework, layout) outrank any preference of yours.",
+    "- Repo conventions (language, framework, layout, AGENTS.md operating rules) outrank any preference of yours; where AGENTS.md conflicts with the issue contract or a deterministic gate, the issue/gates win — plan and flag the conflict.",
     // web grounding is stage-config-gated (pi.web.search/fetch): the note
     // only appears when the tools are actually in this stage's allowlist —
     // never promise a tool the agent does not have

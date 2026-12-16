@@ -73,7 +73,10 @@ The engine is built so that autonomy can only deliver what deterministic checks 
   already-over-cap file fails the lap and routes into the repair loop. Existing giant files
   may only shrink or stay flat (the ratchet), so a legacy god file cannot freeze delivery.
   The planner, implementer, reviewer and the shipped `software-engineering` skill carry the
-  module rules; the first issue writes the repo's module map into `AGENTS.md`.
+  module rules; onboarding commits a repo-root `AGENTS.md` operating manual (drafted from
+  the repo + PRD with the create-rules phases, validated with `dark-factory agents --lint`)
+  and every lap stage receives it in its brief; older repos without one get it from the
+  first issue.
 - **UI quality is enforced, not assumed.** Required skills (`ui`, `web-design-guidelines`,
   `agent-browser`, `transitions-dev` for UI; plus `scenario-harness`, `create-readme`,
   `prd-acceptance`, `software-engineering` when triggered) are inlined into the stage prompts.
@@ -129,8 +132,9 @@ npx @techafresh/dark-factory doctor
 ```
 
 and run the sibling **`dark-factory` skill**: it PRD-checks the repo, writes the config, drafts
-the repo-root `DESIGN.md` design baseline with you (`dark-factory design`), writes real
-runtime/holdout scenarios, slices the PRD into the backlog, and fires the first lap.
+the repo-root `DESIGN.md` design baseline with you (`dark-factory design`), drafts the
+repo-root `AGENTS.md` operating manual (validated with `dark-factory agents --lint`), writes
+real runtime/holdout scenarios, slices the PRD into the backlog, and fires the first lap.
 From then on laps happen every 15 minutes without you.
 
 ## Commands
@@ -149,6 +153,7 @@ bun src/foreman.ts cleanup                      # dep caches, stale pi workers, 
 bun src/foreman.ts prd <slug> --prd <path>      # store/replace the PRD the acceptance walks judge
 bun src/foreman.ts design <slug> --prd <path>   # draft a PRD-derived DESIGN.md at onboarding [--out F]
 bun src/foreman.ts design <slug> --lint --file DESIGN.md  # validate a DESIGN.md against the UI gate
+bun src/foreman.ts agents --lint --file AGENTS.md        # validate an AGENTS.md operating manual
 bun src/foreman.ts acceptance <slug>            # run the drain-time PRD acceptance walk now
 bun src/foreman.ts security-scan <slug>         # penthera scan of merged main; findings file issues
 bun src/foreman.ts host-tools                   # install/verify the host browser + scanner toolchain

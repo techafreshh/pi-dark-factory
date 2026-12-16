@@ -107,11 +107,20 @@ delivery. A new file is different: it starts under the cap or it does not land.
   "simplify lens" (one-caller abstraction, needless indirection) stays
   MEDIUM and non-gating: over-structure and under-structure are different
   failures.
-- **Slicer** (`src/slicer.ts`): the first issue must create `AGENTS.md` (or
-  `docs/ARCHITECTURE.md`) with the module map, and its walking skeleton must
-  use thin entrypoints and domain modules. Every issue body carries an
+- **Slicer** (`src/slicer.ts`): the repo-root `AGENTS.md` committed at
+  onboarding is the architecture baseline; the first issue builds its walking
+  skeleton to match it (thin entrypoints, domain modules) and updates it only
+  where reality diverges. Missing `AGENTS.md` (legacy repo) is created by the
+  first issue with the module map. Every issue body carries an
   `## Architecture` section naming the owning module, the entrypoints that
   stay thin, and the boundaries to create or respect.
+- **Onboarding (`AGENTS.md`)** (`src/agents-doc.ts` + the dark-factory
+  onboarding skill Stage 2c): the onboarding agent authors `AGENTS.md` from
+  the repo + PRD using the create-rules phases (stack, verified commands,
+  module map, conventions, testing, environment names only, Do/Don't) and
+  validates it with `dark-factory agents SLUG --lint --file AGENTS.md` before
+  committing it. The file is injected into every plan/implement/review/
+  acceptance brief; changes to module boundaries update it in the same diff.
 - **Runtime context** (`src/runtime-context.ts`): every non-acceptance stage
   sees the budget and the ratchet in its where-am-I brief, and is told to
   consult the `software-engineering` skill.
@@ -124,10 +133,13 @@ boundaries, dependency direction, deep modules), the budgets, the safe
 splitting playbook, smells, stack recipes (Fastify/Express, React, Python, Go,
 games), and how to review structure.
 
-The durable, repo-specific part is `AGENTS.md` / `docs/ARCHITECTURE.md`. The
-planner already reads `AGENTS.md` and `CLAUDE.md`; the first issue writes the
-module map and budgets there, so every later lap inherits the repo's own
-pattern instead of inventing one — or copying the first bad one.
+The durable, repo-specific part is `AGENTS.md` (older repos may carry the same
+rules in `CLAUDE.md` / `docs/ARCHITECTURE.md`, which the reader falls back to).
+Onboarding commits it before the first lap; every stage prompt receives its
+content (capped at 12,000 chars) in the runtime brief, so every later lap
+inherits the repo's own pattern instead of inventing one — or copying the
+first bad one. A planner, implementer or reviewer that finds the module map
+stale updates `AGENTS.md` in the same change.
 
 ## Retrofit playbook for a repo that already has a god file
 

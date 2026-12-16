@@ -11,7 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { readBases, readSharedBase } from "./sharedbase";
-import { ModelAdminError, opsAcceptanceRun, opsBacklog, opsCleanup, opsDesignDraft, opsDesignLint, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
+import { ModelAdminError, opsAcceptanceRun, opsAgentsLint, opsBacklog, opsCleanup, opsDesignDraft, opsDesignLint, opsDiscoveries, opsGetConfig, opsGetScenario, opsHostTools, opsLogs, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert, opsModels, opsOnboard, opsPause, opsPrdSet, opsProveGates, opsScenarioLint, opsScenarioSet, opsScenarioTest, opsSecurityScan, opsSecretsGet, opsSecretsPatch, opsSecretsSet, opsStatus, opsUnblock, opsSetConfig, SAFE_SLUG } from "./ops";
 import { listBaseBakeStatuses, readBaseBakeStatus, readRepoBakeStatus, spawnBaseBake, spawnRepoBake } from "./bakejobs";
 import { repoLockHeld, RepoBusyError } from "./lock";
 import { spawnRepoTick, startAllocator, startScheduler } from "./scheduler";
@@ -420,6 +420,12 @@ export function startFactoryd(opts: FactorydOpts) {
             return fail(422, "body must be {prd_text} — the client reads the PRD from the product repo and ships its text");
           }
           return respond(opsPrdSet(opts.stateDir, slug, body.prd_text));
+        }
+        if (req.method === "POST" && /^\/repos\/[^/]+\/agents\/lint$/.test(path)) {
+          // deterministic AGENTS.md validation (no model call, no writes)
+          const body = await readJson(req);
+          if (typeof body.content !== "string") return fail(422, "body must be {content: '<AGENTS.md markdown>'}");
+          return respond(opsAgentsLint(body.content));
         }
         if (req.method === "POST" && /^\/repos\/[^/]+\/design\/lint$/.test(path)) {
           // deterministic DESIGN.md validation (no model call, no writes)

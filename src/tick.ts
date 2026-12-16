@@ -28,6 +28,7 @@ import { buildImplementPrompt, IMPLEMENTER_SYSTEM } from "./stages/implement";
 import { buildReviewPrompt, parseDiscoveries, parseVerdict, parseVisualVerdict, REVIEWER_SYSTEM } from "./stages/review";
 import { fileDiscoveries } from "./ops";
 import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
+import { readAgentsDocFrom } from "./agents-doc";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
 import { syncHostSkills } from "./skills";
 import { missingSecrets, readAgentSecrets, readDeclaredRepoSecrets, scanSessionDirForSecrets } from "./secrets";
@@ -504,6 +505,14 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
   // the work). Machine modes run every agent stage in the lap's box, plan
   // included, so the brief no longer keys on the stage.
   const uiIssue = isUiIssue(issue);
+  // the repo's AGENTS.md operating manual rides every stage brief. Host/compose
+  // stages read the checkout they are about to work in (worktree for implement
+  // /review, source for plan); machine modes read the host source checkout
+  // because the in-box clone path does not exist on this machine.
+  const agentsDocFor = (cwdPath: string): string | null =>
+    readAgentsDocFrom(
+      isMachineMode(cfg.env.mode) ? [sourceDirOf(stateDir, cfg.slug)] : [cwdPath, sourceDirOf(stateDir, cfg.slug)]
+    )?.content ?? null;
   const contextFor = (stage: StageName, attempt: number, cwd: string): string =>
     buildRuntimeContext(cfg, {
       repo: cfg.repo,
@@ -516,6 +525,7 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       branch: branchName(n),
       base: cfg.default_branch,
       mode: cfg.env.mode,
+      agentsDoc: agentsDocFor(cwd),
       where:
         cfg.env.mode === "instabox"
           ? `your own ephemeral InstaBox machine "${machineNameFor(cfg.slug, n, lapId)}" — its own kernel and root; the clone of ${cfg.repo} lives at ${cfg.env.instabox.repo_dir}; gh and the toolchain are preinstalled and signed in`

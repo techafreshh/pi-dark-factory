@@ -69,6 +69,50 @@ describe("buildRuntimeContext (the where-am-I brief)", () => {
     expect(ctx).not.toContain("UI libraries");
   });
 
+  test("the repo AGENTS.md operating manual is injected with precedence over gates", () => {
+    const withDoc = buildRuntimeContext(cfg("compose"), {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "Inline rules: bold, italic",
+      stage: "implement",
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose",
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+      agentsDoc: "# Rules\n\n## Commands\nRun `bun test`.\n",
+    });
+    expect(withDoc).toContain("Repository operating rules (AGENTS.md");
+    expect(withDoc).toContain("Run `bun test`.");
+    expect(withDoc).toContain("remain authoritative if it conflicts");
+    expect(ctx).not.toContain("Repository operating rules");
+  });
+
+  test("oversized AGENTS.md is capped in the brief and points at the full file", () => {
+    const withDoc = buildRuntimeContext(cfg("compose"), {
+      repo: "acme/app",
+      slug: "app",
+      issue: 3,
+      issueTitle: "x",
+      stage: "plan",
+      attempt: 1,
+      attemptsMax: 3,
+      branch: "factory/issue-3",
+      base: "main",
+      mode: "compose",
+      where: "compose",
+      cwd: "/tmp",
+      toolchain: "node",
+      agentsDoc: "# Rules\n" + "z".repeat(20_000),
+    });
+    expect(withDoc).toContain("AGENTS.md truncated");
+    expect(withDoc.length).toBeLessThan(16_000);
+  });
+
   test("UI issues get the UI contract line and deterministic ui/visual gate names", () => {
     const uiCtx = buildRuntimeContext(cfg("compose"), {
       repo: "acme/app",

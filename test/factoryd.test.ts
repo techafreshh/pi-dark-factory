@@ -336,6 +336,58 @@ Breakpoints sm 640px, md 768px, lg 1024px; sidebar collapses below 640px; 360px/
   });
 });
 
+describe("factoryd onboarding agents lint route", () => {
+  const h = { "x-api-key": "test-key", "content-type": "application/json" };
+  const VALID = `# Agent operating rules — Toy
+
+## Project overview
+Toy product used by the factory route tests.
+
+## Tech stack
+TypeScript on Bun and SQLite.
+
+## Commands
+\`\`\`sh
+bun install
+bun test
+\`\`\`
+
+## Architecture and module map
+\`src\` owns behavior; entrypoints only compose.
+
+## Conventions and patterns
+Use named exports and fail closed on errors.
+
+## Do / Don't
+- Do add focused tests.
+- Don't grow past the budget.
+`;
+
+  test("POST /agents/lint validates content without a model call or write", async () => {
+    const ok = await fetch(base + "repos/design/agents/lint", { method: "POST", headers: h, body: JSON.stringify({ content: VALID }) });
+    expect(ok.status).toBe(200);
+    const okBody = (await ok.json()) as any;
+    expect(okBody.pass).toBe(true);
+    expect(okBody.sections.length).toBe(6);
+
+    const bad = await fetch(base + "repos/design/agents/lint", {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ content: "# Rules\n## Project overview\nnope" }),
+    });
+    expect(bad.status).toBe(200);
+    const badBody = (await bad.json()) as any;
+    expect(badBody.pass).toBe(false);
+    expect(badBody.issues.length).toBeGreaterThan(0);
+
+    const noContent = await fetch(base + "repos/design/agents/lint", { method: "POST", headers: h, body: "{}" });
+    expect(noContent.status).toBe(422);
+    expect(((await noContent.json()) as any).error).toContain("content");
+
+    expect((await fetch(base + "repos/design/agents/lint", { method: "POST", body: "{}" })).status).toBe(401);
+  });
+});
+
 describe("factoryd per-repo secrets routes", () => {
   const h = { "x-api-key": "test-key", "content-type": "application/json" };
   const repoDir = join(dir, "repos", "sec");

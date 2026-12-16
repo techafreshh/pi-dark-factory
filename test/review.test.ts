@@ -43,6 +43,9 @@ describe("structure lens (the gate's review counterpart)", () => {
     // the old simplify-lens contract must survive the new paragraph
     expect(p).toContain("quality signals, never gates");
     expect(p).toContain("APPROVE and attach the MEDIUM findings");
+    // the repo's AGENTS.md operating rules are the conventions reference
+    expect(p).toContain("AGENTS.md` operating rules");
+    expect(p).toContain("must update `AGENTS.md` in the same diff");
   });
 
   test("a disabled structure gate is not advertised", () => {

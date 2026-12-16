@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { readFileSync, writeFileSync } from "node:fs";
-import { opsAcceptanceRun, opsBacklog, opsBake, opsCleanup, opsDesignDraft, opsDesignLint, opsHostTools, opsLogs, opsOnboard, opsPrdSet, opsSecurityScan, opsStatus, opsUnblock } from "./ops";
+import { opsAcceptanceRun, opsAgentsLint, opsBacklog, opsBake, opsCleanup, opsDesignDraft, opsDesignLint, opsHostTools, opsLogs, opsOnboard, opsPrdSet, opsSecurityScan, opsStatus, opsUnblock } from "./ops";
 import { opsBaseBake, opsBaseList } from "./basebake";
 import { updateBakeStatus } from "./bakejobs";
 import { acquireBakeLock, releaseBakeLock, repoLockHeld } from "./lock";
@@ -38,6 +38,7 @@ Commands:
   design <slug> --prd <path>          draft a PRD-derived DESIGN.md during onboarding
                                          [--notes TEXT] [--out FILE]
   design <slug> --lint --file <path>  validate a DESIGN.md against the UI gate rules
+  agents --lint --file <path>         validate an AGENTS.md operating manual (onboarding)
   acceptance <slug>                   run the drain-time PRD acceptance walk now
                                          (docs/acceptance.md; bypasses the daily cap)
   security-scan <slug>                penthera scan of merged main; findings file issues
@@ -278,6 +279,19 @@ async function main() {
         console.log(r.content);
       }
       for (const w of r.warnings) console.log(`warn: ${w}`);
+      break;
+    }
+    case "agents": {
+      if (flags.lint !== true) throw new Error("agents currently supports --lint --file <path>");
+      const file = typeof flags.file === "string" ? flags.file : undefined;
+      if (!file) throw new Error("agents --lint needs --file <path>");
+      const r = opsAgentsLint(readFileSync(file, "utf8"));
+      if (r.pass) console.log(`AGENTS.md valid (${r.chars} chars): ${r.sections.join(", ")}`);
+      else {
+        console.log(`AGENTS.md invalid (${r.chars} chars):`);
+        for (const issue of r.issues) console.log(`- ${issue}`);
+        process.exitCode = 1;
+      }
       break;
     }
     case "acceptance": {

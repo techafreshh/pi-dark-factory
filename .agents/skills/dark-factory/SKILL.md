@@ -3,7 +3,8 @@ name: dark-factory
 description: >-
   Operate pi-dark-factory remotely through the dark-factory CLI (npm
   @techafresh/dark-factory) and GitHub: onboard a repo (PRD check, config,
-  design baseline / DESIGN.md, scenarios, backlog, first lap), read status,
+  design baseline / DESIGN.md, agent rules / AGENTS.md, scenarios, backlog,
+  first lap), read status,
   logs and live sessions, fire ticks, pause, unblock, clean up, and diagnose
   blocked or stuck issues. Use
   whenever the user mentions the factory or dark factory, adding a repo or PRD
@@ -23,7 +24,7 @@ server-side is handed to the operator as an exact command.
 
 | task | read |
 |---|---|
-| onboard a repo (PRD → config → DESIGN.md design baseline → scenarios → backlog → first lap) | [references/onboarding.md](references/onboarding.md) |
+| onboard a repo (PRD → config → DESIGN.md design baseline → AGENTS.md agent rules → scenarios → backlog → first lap) | [references/onboarding.md](references/onboarding.md) |
 | operate: status, logs, sessions, pause, unblock, cleanup | [references/operations.md](references/operations.md) |
 | an issue is blocked or a receipt looks wrong | [references/failure-signatures.md](references/failure-signatures.md) |
 | exact verb flags, exit codes, CLI quirks | [references/cli.md](references/cli.md) |
@@ -39,6 +40,10 @@ server-side is handed to the operator as an exact command.
   the user has not seen ([references/onboarding.md](references/onboarding.md)).
   Every repo with UI enabled gets a PRD-derived, committed `DESIGN.md` during
   onboarding (Stage 2b; the `design` verb drafts it) before backlog/first lap.
+  Every repo — UI or not — gets a committed repo-root `AGENTS.md` operating
+  manual during onboarding (Stage 2c, authored by you with the create-rules
+  phases from the repo + PRD and validated with `dark-factory agents SLUG
+  --lint --file AGENTS.md`); it rides into every lap stage prompt.
 - **Get a yes before anything that spends tokens or writes:** `tick`, `backlog`
   (the preview runs the LLM slicer too), `backlog --create`, `design` (drafts
   `DESIGN.md` with the plan model), `onboard`, `config --json`, scenario writes,

@@ -40,6 +40,9 @@ describe("slicer structure contract", () => {
   test("the first issue writes the module map and every issue carries an Architecture section", () => {
     const p = buildSlicerPrompt("PRD", 10);
     expect(p).toContain("AGENTS.md");
+    expect(p).toContain("committed at onboarding is the architecture baseline");
+    expect(p).toContain("build its walking skeleton to match it");
+    expect(p).toContain("legacy repo");
     expect(p).toContain("module map");
     expect(p).toContain("## Architecture");
     expect(p).toContain("thin entrypoints");

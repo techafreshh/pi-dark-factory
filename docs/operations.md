@@ -67,7 +67,10 @@ poll its status, so an E2B/Daytona build never holds the laptop's connection ope
 Then run the sibling **`dark-factory` skill** and say "onboard <owner/name>": it PRD-checks
 the repo, writes the repo config (mode included), drafts the repo-root `DESIGN.md` design
 baseline from the PRD with you (`dark-factory design`, validated with `--lint`, committed
-before the first lap) and real runtime/holdout scenarios, slices the PRD into the
+before the first lap), drafts the repo-root `AGENTS.md` operating manual from the repo + PRD
+(validated with `dark-factory agents SLUG --lint --file AGENTS.md`, committed before the
+first lap, then injected into every plan/implement/review/acceptance brief) and real
+runtime/holdout scenarios, slices the PRD into the
 dependency-ordered backlog, and fires the first lap. From
 then on laps happen every 15 minutes without you; you read receipts in `laps.log` or on
 GitHub, and the only manual moment is answering a `factory:needs-info` question.
@@ -96,6 +99,7 @@ bun src/foreman.ts cleanup                      # dep caches, stale pi workers, 
 bun src/foreman.ts prd <slug> --prd <path>      # store/replace the PRD the acceptance walks judge
 bun src/foreman.ts design <slug> --prd <path>   # onboarding: draft a PRD-derived DESIGN.md [--notes T] [--out F]
 bun src/foreman.ts design <slug> --lint --file DESIGN.md  # validate a DESIGN.md against the UI gate
+bun src/foreman.ts agents --lint --file AGENTS.md        # validate an AGENTS.md operating manual
 bun src/foreman.ts acceptance <slug>            # run the drain-time PRD walk now (docs/acceptance.md)
 bun src/foreman.ts security-scan <slug>         # penthera scan of merged main; findings file issues
 bun src/foreman.ts host-tools                   # install/verify the host browser + scanner toolchain

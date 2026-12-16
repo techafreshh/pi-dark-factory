@@ -2,6 +2,7 @@ import type { MachineMode, RepoConfig, StageName } from "./types";
 import { machineNameFor } from "./instabox";
 import { resolveQuality } from "./structure";
 import { resolveUiPolicy } from "./ui-policy";
+import { formatAgentsDocForPrompt } from "./agents-doc";
 
 /**
  * Runtime context — the "where am I and what are the rules" brief every
@@ -42,6 +43,9 @@ export interface RuntimeContextInfo {
   /** true when the issue changes user-visible frontend: renders the UI
    *  contract line and the deterministic ui/visual gate names. */
   uiIssue?: boolean;
+  /** the repo's committed AGENTS.md operating manual (read from the checkout
+   *  by the caller; capped here before injection). */
+  agentsDoc?: string | null;
 }
 
 /** The mode-specific "where am I" facts for a Docker Cloud lap. Kept here
@@ -61,6 +65,7 @@ export function dockerCloudRuntimeFacts(
 export function buildRuntimeContext(cfg: RepoConfig, info: RuntimeContextInfo): string {
   const quality = resolveQuality(cfg);
   const uiPolicy = resolveUiPolicy(cfg);
+  const agentsDoc = formatAgentsDocForPrompt(info.agentsDoc);
   const gates: string[] = ["changed (uncommitted work or zero commits behind base is discarded)"];
   if (quality.enabled && info.stage !== "acceptance")
     gates.push(
@@ -128,5 +133,15 @@ export function buildRuntimeContext(cfg: RepoConfig, info: RuntimeContextInfo): 
     "### Boundaries",
     "",
     ...boundaries.map((b) => `- ${b}`),
+    ...(agentsDoc
+      ? [
+          "",
+          "## Repository operating rules (AGENTS.md — follow them)",
+          "",
+          "The repository's committed operating manual: how this repo is built, tested, structured and reviewed. Follow it; the issue contract and deterministic gates above remain authoritative if it conflicts with them — follow the gates/issue and note the conflict.",
+          "",
+          agentsDoc,
+        ]
+      : []),
   ].join("\n");
 }

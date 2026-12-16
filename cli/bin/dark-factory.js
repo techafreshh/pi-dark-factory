@@ -480,6 +480,7 @@ async function cmdOnboard(a, ctx) {
   for (const f of body.config_written ?? []) ctx.out(`  ${f}`);
   ctx.out("next: push your config decisions with the config verb (models, env, required_checks);");
   ctx.out("next: draft the design baseline with `design SLUG --prd-file PRD.md --out DESIGN.md`, review it and commit DESIGN.md;");
+  ctx.out("next: draft the agent rules (AGENTS.md) from the repo + PRD, lint with `agents SLUG --lint --file AGENTS.md`, review it and commit AGENTS.md;");
   ctx.out("next: push scenarios with the scenario verb;");
   ctx.out("then backlog + tick.");
   return 0;
@@ -713,6 +714,29 @@ async function cmdDesign(a, ctx) {
   return 0;
 }
 
+/* ── onboarding agent operating manual (AGENTS.md) ──────────────────────── */
+
+async function cmdAgents(a, ctx) {
+  const slug = a._[0];
+  const enc = encodeURIComponent(slug);
+  if (!a.lint) throw new Error("agents currently supports --lint --file F (the onboarding skill authors AGENTS.md)");
+  if (!a.file) throw new Error("--file is required with --lint");
+  let content;
+  try {
+    content = readFileSync(a.file, "utf8");
+  } catch {
+    throw new Error(`AGENTS.md file not found: ${a.file}`);
+  }
+  const { body } = await ctx.api("POST", `/repos/${enc}/agents/lint`, { content });
+  if (body.pass) {
+    ctx.out(`AGENTS.md valid (${body.chars} chars): ${(body.sections ?? []).join(", ")}`);
+    return 0;
+  }
+  ctx.out(`AGENTS.md invalid (${body.chars} chars):`);
+  for (const issue of body.issues ?? []) ctx.out(`- ${issue}`);
+  return 1;
+}
+
 /* ── per-repo product secrets (state/repos/<slug>/secrets.env, 600) ─────── */
 
 async function cmdSecrets(a, ctx) {
@@ -917,6 +941,7 @@ const VERBS = {
   cleanup: { min: 0, fn: cmdCleanup },
   prd: { min: 1, fn: cmdPrd },
   design: { min: 1, fn: cmdDesign },
+  agents: { min: 1, fn: cmdAgents },
   secrets: { min: 1, fn: cmdSecrets },
   acceptance: { min: 1, fn: cmdAcceptance },
   "security-scan": { min: 1, fn: cmdSecurityScan },
@@ -1012,7 +1037,8 @@ and auto-reconnects 5s after drops (the server caps a stream at 4h); --think
 includes the model's reasoning text; --issue pins one issue. Ctrl-C stops.`,
   onboard: `onboard OWNER/NAME
 Write the config template, scenario templates and a port pair. Idempotent
-("already" when done). Then: config → design → scenario → backlog → tick.`,
+("already" when done). Then: config → design (DESIGN.md) → agents (AGENTS.md)
+→ scenario → backlog → tick.`,
   design: `design SLUG --prd-file F [--notes TEXT] [--out FILE]
 Draft the repo-root DESIGN.md design baseline from the PRD with the repo's
 plan model (spends tokens). The draft is validated against the UI gate rules
@@ -1021,6 +1047,11 @@ commit it at the repo root (--out writes it locally).
 design SLUG --lint --file F
 Validate an edited DESIGN.md against the same rules as verify (no model
 call, no write). Exit 1 with the missing sections/values when invalid.`,
+  agents: `agents SLUG --lint --file F
+Validate a repo-root AGENTS.md operating manual against the onboarding rules
+(required sections, concrete commands, no placeholders/secrets, size budget).
+No model call, no write; exit 1 lists what to fix. The onboarding skill drafts
+AGENTS.md from the repo + PRD, then you review and commit it.`,
   config: `config SLUG [--json PATCH]
 Read the COMPLETE effective config (nothing filtered — a filtered readback
 once hid env.instabox.* and thinking). With --json, deep-merge a patch:
@@ -1122,6 +1153,7 @@ cleanup                          prune caches, kill stale pi workers
 prd SLUG --prd-file F            store/replace the PRD the acceptance walks judge
 design SLUG --prd-file F [--notes N] [--out DESIGN.md]   draft the PRD-derived DESIGN.md
 design SLUG --lint --file DESIGN.md                      validate a DESIGN.md
+agents SLUG --lint --file AGENTS.md                      validate the repo AGENTS.md operating manual
 secrets SLUG [--file F]          per-repo product secrets: names/status, or upload values
 acceptance SLUG [--status]       run (or read) the drain-time PRD acceptance walk
 security-scan SLUG               penthera scan of merged main, findings become issues

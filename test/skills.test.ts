@@ -199,6 +199,15 @@ describe("repo operator skills (.agents/skills — the installer reads these)", 
     const cliRef = readFileSync(join(base, "references", "cli.md"), "utf8");
     expect(cliRef).toContain("design SLUG --prd-file F");
     expect(cliRef).toContain("design SLUG --lint --file F");
+    // onboarding also authors and commits the repo's AGENTS.md operating manual
+    expect(onboarding).toContain("Stage 2c — Agent operating rules (AGENTS.md)");
+    expect(onboarding).toContain("dark-factory agents SLUG --lint --file AGENTS.md");
+    expect(onboarding).toContain("commit `AGENTS.md`");
+    expect(cliRef).toContain("agents SLUG --lint --file F");
+    const agentsTpl = readFileSync(join(import.meta.dir, "..", "templates", "AGENTS.md"), "utf8");
+    expect(agentsTpl).toContain("## Project overview");
+    expect(agentsTpl).toContain("## Commands");
+    expect(agentsTpl).toContain("## Do / Don't");
     // the shipped template carries the full skeleton
     const designTpl = readFileSync(join(import.meta.dir, "..", "templates", "DESIGN.md"), "utf8");
     expect(designTpl).toContain("## Visual direction");

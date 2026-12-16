@@ -48,6 +48,7 @@ import { isMachineMode, type RepoConfig } from "./types";
 // daemon and CLI keep one import surface for ops
 export { ModelAdminError, modelsOverview as opsModels, opsModelDelete, opsModelDetect, opsModelSmoke, opsModelUpsert } from "./models-admin";
 export { opsDesignDraft, opsDesignLint } from "./design";
+export { opsAgentsLint } from "./agents-doc";
 export type { DesignDraftOpts };
 
 const repoCfgDir = (stateDir: string, slug: string) => join(stateDir, "repos", slug);
@@ -345,6 +346,7 @@ export async function opsOnboard(
       "set models in config.json (default tier + per-stage overrides)",
       "walk every config decision with the operator — env.mode, acceptance (e2e / prd_check / security), quality (structure budgets), ui.enabled, discoveries, web grounding, scheduling, limits — before the first tick",
       "design baseline: draft DESIGN.md from the PRD with `design <slug> --prd-file <PRD>` (or `foreman design <slug> --prd <PRD>`), lint it with `--lint --file DESIGN.md`, review with the operator and commit DESIGN.md at the repo root (skipped only when ui.enabled=false)",
+      "agent rules: draft AGENTS.md from the repo + PRD per the onboard skill (create-rules phases), lint it with `dark-factory agents <slug> --lint --file AGENTS.md` (or `foreman agents --lint --file AGENTS.md`), review with the operator and commit AGENTS.md at the repo root before backlog/first lap",
       "fill runtime.json + holdout.json probes for this product",
       "declare product secret NAMES in config.json (secrets: [...]) and upload values with dark-factory secrets <slug> --file <local.env>",
       "foreman backlog (or POST /repos/<slug>/backlog) to slice the PRD",

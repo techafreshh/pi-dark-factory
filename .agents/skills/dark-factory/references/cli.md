@@ -10,7 +10,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `status [--repo SLUG] [--raw \| --format json]` | ledger, laps, stages, chain depth. The human view also shows per-repo readiness, the open merge queue and slot usage; `--format json` additionally carries the recent 100 `merge_queue` turns plus every open one, `acceptance`, `secrets`, `pools` and open `slots` |
 | `logs [--repo SLUG] [--tail N] [--format json]` | receipts (default 200 lines) |
 | `session SLUG [--follow] [--think] [--issue N]` | rendered agent session; follow reconnects every 5 s, server caps a stream at 4 h |
-| `onboard OWNER/NAME` | **writes** config + scenario templates + ports; `env.mode` lands as `host`. Then: config → `design` (commit `DESIGN.md`) → scenarios → backlog → tick |
+| `onboard OWNER/NAME` | **writes** config + scenario templates + ports; `env.mode` lands as `host`. Then: config → `design` (commit `DESIGN.md`) → `agents` (commit `AGENTS.md`) → scenarios → backlog → tick |
 | `config SLUG [--json PATCH]` | read effective config / **write** a deep-merge patch. Switching to a machine mode warns when `shared-base` has no snapshot for it — `base ensure --platform P` fixes that |
 | `scenario SLUG runtime\|holdout --file F [--lint] \| --dump \| --test [--branch B]` | **write** / validate / print / run without a lap. `--test` needs the repo idle; `instabox` uses a throwaway machine, every other mode runs the product in a temp worktree **on the VPS** |
 | `prove-gates SLUG` | plant every probe on a 200-stub; exit 1 if gates are dead. Needs the repo idle (repo lock) |
@@ -23,6 +23,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `prd SLUG --prd-file F` | **writes** the stored PRD the acceptance walks judge (no slicing; bumps the generation) |
 | `design SLUG --prd-file F [--notes TEXT] [--out F]` | **spends tokens**: draft the repo-root `DESIGN.md` from the PRD with the plan model; validates against the UI gate rules; `--out` writes it locally |
 | `design SLUG --lint --file F` | validate an edited `DESIGN.md` against the same rules as verify (no model call, no write); exit 1 lists missing sections/values |
+| `agents SLUG --lint --file F` | validate the repo-root `AGENTS.md` operating manual against the onboarding rules (required sections, concrete commands, no placeholders/secrets, size budget); no model call, no write; exit 1 lists what to fix |
 | `secrets SLUG` | names the config declares + which are set/missing — **never values** |
 | `secrets SLUG --file F` | **writes**: replace the repo's `secrets.env` from a LOCAL env-file (`KEY=VALUE` lines); the response counts names only |
 | `acceptance SLUG [--status]` | **spends tokens**: run the drain-time PRD walk now (files `[prd-gap]` issues); exit 1 when the walk fails. Needs the repo idle and a stored PRD + runtime scenario. `--status` reads the verdicts without running |
@@ -33,7 +34,7 @@ Every verb takes `--help`. Exit codes: 0 ok, 1 error or failed verdict, 2 usage.
 | `base ensure --platform P [--alias A] [--name N] [--yes] [--wait]` | no-op when the alias (default `shared-base`) already maps P; otherwise explains and **only bakes with `--yes`** |
 | `bake SLUG [--from BASE] [--name SNAPSHOT] [--wait]` | **spends cloud time**: server-side per-repo golden-snapshot bake. Needs the repo idle (repo lock); a `shared-base`/alias boot saves `<slug>-base` and switches the config, a literal enriches it in place |
 
-CLI quirks (v0.1.7):
+CLI quirks (v0.1.8):
 - **`-f` does not follow.** Use `--follow`.
 - **`--file` takes a value.** On `discoveries`, write `--file yes`.
 - **Warnings and graph problems aren't printed.** `config --json` hides

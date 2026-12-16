@@ -748,3 +748,53 @@ describe("design verb (onboarding DESIGN.md baseline)", () => {
     expect(out.join("")).toContain("--lint --file F");
   });
 });
+
+describe("agents verb (onboarding AGENTS.md lint)", () => {
+  test("--lint validates a local AGENTS.md and maps the verdict to the exit code", async () => {
+    const file = join(tmp(), "AGENTS.md");
+    writeFileSync(file, "# Agent rules\n");
+    const calls: string[] = [];
+    let sent: any = null;
+    const okApi = async (method: string, path: string, body: any) => {
+      calls.push(`${method} ${path}`);
+      sent = body;
+      return { status: 200, body: { pass: true, issues: [], sections: ["Project overview"], chars: 14 } };
+    };
+    const out: string[] = [];
+    const ok = await run(["agents", "app", "--lint", "--file", file], { ...silence(), out: (s) => out.push(String(s)), api: okApi });
+    expect(ok).toBe(0);
+    expect(calls).toEqual(["POST /repos/app/agents/lint"]);
+    expect(sent.content).toBe("# Agent rules\n");
+    expect(out.join("")).toContain("AGENTS.md valid");
+
+    const badApi = async () => ({
+      status: 200,
+      body: { pass: false, issues: ["AGENTS.md is missing the Commands section"], sections: [], chars: 14 },
+    });
+    const badOut: string[] = [];
+    const bad = await run(["agents", "app", "--lint", "--file", file], { ...silence(), out: (s) => badOut.push(String(s)), api: badApi });
+    expect(bad).toBe(1);
+    expect(badOut.join("")).toContain("AGENTS.md invalid");
+    expect(badOut.join("")).toContain("Commands");
+  });
+
+  test("missing arguments fail before any request", async () => {
+    let called = false;
+    const api = async () => {
+      called = true;
+      return { status: 200, body: {} };
+    };
+    const err: string[] = [];
+    expect(await run(["agents", "app"], { ...silence(), err: (s) => err.push(String(s)), api })).toBe(1);
+    expect(err.join("")).toContain("--lint --file F");
+    expect(await run(["agents", "app", "--lint"], { ...silence(), err: (s) => err.push(String(s)), api })).toBe(1);
+    expect(err.join("")).toContain("--file is required");
+    expect(called).toBe(false);
+  });
+
+  test("--help needs no connection and documents the verb", async () => {
+    const out: string[] = [];
+    expect(await run(["agents", "--help"], { ...silence(), out: (s) => out.push(String(s)) })).toBe(0);
+    expect(out.join("")).toContain("agents SLUG --lint --file F");
+  });
+});

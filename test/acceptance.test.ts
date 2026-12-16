@@ -1296,6 +1296,18 @@ describe("buildAcceptancePrompt", () => {
     expect(p).toContain("DESIGN.md");
     expect(p).toContain("VERDICT: DELIVERED");
     expect(p).toContain("Last deterministic run: suite passed: 3 passed, 0 failed");
+    expect(p).not.toContain("Repo operating rules (AGENTS.md)");
+    const pAgents = buildAcceptancePrompt(cfg, {
+      prd: "# PRD\n\n- deliverable",
+      url: "http://127.0.0.1:8123",
+      suiteSummary: "suite passed: 3 passed, 0 failed",
+      outDir: "/tmp/out",
+      authoring: false,
+      inBox: true,
+      agentsDoc: "# Rules\n\nRun `bun test` before walking the product.\n",
+    });
+    expect(pAgents).toContain("## Repo operating rules (AGENTS.md)");
+    expect(pAgents).toContain("Run `bun test` before walking the product.");
     // the prd-acceptance + agent-browser skills are inlined into the acceptance prompt
     expect(p).toContain("## REQUIRED SKILLS");
     expect(p).toContain("### SKILL: prd-acceptance");

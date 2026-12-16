@@ -30,6 +30,7 @@ describe("structure contract in the prompts", () => {
     expect(p).toContain("## Structure impact");
     expect(p).toContain("fail over 800");
     expect(p).toContain("A file already over the hard cap may shrink or stay flat but must not grow");
+    expect(p).toContain("AGENTS.md operating rules");
   });
 
   test("the implementer is told to check the size before editing and split at a seam", () => {
@@ -37,6 +38,7 @@ describe("structure contract in the prompts", () => {
     expect(p).toContain("## Structure budget");
     expect(p).toContain("wc -l <file>");
     expect(p).toContain("New behavior goes in the module that owns it");
+    expect(p).toContain("AGENTS.md` operating rules");
     const repair = buildImplementPrompt(cfg, issue, "PLAN", { attempt: 2, findings: "structure: grow" });
     expect(repair).toContain("EXCEPT a structure-gate finding");
   });
