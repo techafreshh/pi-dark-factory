@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { startFactoryd } from "../src/factoryd";
@@ -52,6 +52,10 @@ beforeAll(() => {
     [
       "#!/usr/bin/env python3",
       "import sys, json",
+      "if '--list-models' in sys.argv:",
+      "    print('provider           model                           context  max-out  thinking  images')",
+      "    print('openai             gpt-test                        128K     16.4K    no        no    ')",
+      "    sys.exit(0)",
       "sys.stdin.read()",
       "print(json.dumps({'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'OK'}], 'usage': {'input': 1, 'output': 1, 'cost': 0.0001}}}), flush=True)",
     ].join("\n")
@@ -122,9 +126,9 @@ describe("factoryd model-admin routes", () => {
         id: "newp",
         name: "New Provider",
         baseUrl: "https://api.newp.ai/v1",
-        api: "openai-completions",
+        api: "/chat/completions",
         apiKey: "NEW-SECRET",
-        models: [{ id: "m1", contextWindow: 1000, maxTokens: 500 }],
+        models: ["m1"],
         smoke: false,
       }),
     });
@@ -132,7 +136,12 @@ describe("factoryd model-admin routes", () => {
     const body = (await r.json()) as any;
     expect(body.ok).toBe(true);
     expect(body.provider.keySet).toBe(true);
+    expect(body.provider.api).toBe("/chat/completions");
     expect(JSON.stringify(body)).not.toContain("NEW-SECRET");
+    // the factory-facing path is translated to Pi's dialect token on disk
+    const raw = JSON.parse(readFileSync(modelsPath, "utf8"));
+    expect(raw.providers.newp.api).toBe("openai-completions");
+    expect(raw.providers.newp.models).toEqual([{ id: "m1" }]);
   });
 
   test("POST /models/providers smokes by default through a real pi subprocess", async () => {

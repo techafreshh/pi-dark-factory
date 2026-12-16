@@ -34,6 +34,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseModelString } from "./config";
 import { agentEnv } from "./agentenv";
+import { MODEL_DIALECTS, resolveModelDialect, modelDialectPath, supportedDialectPaths } from "./model-dialects";
 import { acquireModelLock, releaseModelLock } from "./lock";
 import { parseEventStream } from "./pievents";
 import { receipt } from "./receipts";
@@ -59,7 +60,6 @@ function piInputModalities(input: unknown): string[] | undefined {
   return [...new Set(out)];
 }
 const PROVIDER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const API_RE = /^[A-Za-z][A-Za-z0-9._-]{0,40}$/;
 
 /** Provider-key env names the dashboard may store as "$NAME". Restricting
  *  this is a security boundary: a scoped dashboard key must not be able to
@@ -79,58 +79,6 @@ export function allowedModelKeyEnvs(): Set<string> {
     .filter((n) => SECRET_NAME_RE.test(n) && reservedSecretReason(n) === null);
   return new Set([...DEFAULT_MODEL_KEY_ENVS, ...extra]);
 }
-
-/** pi's built-in provider ids (the union of pi 0.80 and 1.3 model catalogs).
- *  A models.json entry using one can resolve the built-in credential (auth.json
- *  or the provider's environment variable) before this entry's apiKey, so a
- *  scoped dashboard key must not create one. The auth.json check and the
- *  dynamic `pi --list-models` probe below cover credentials this static list
- *  misses; keep the list current when pi adds a provider. */
-export const PI_BUILTIN_PROVIDERS = new Set([
-  "amazon-bedrock",
-  "ant-ling",
-  "anthropic",
-  "azure",
-  "azure-openai-responses",
-  "baseten",
-  "cerebras",
-  "cloudflare-ai-gateway",
-  "cloudflare-workers-ai",
-  "deepseek",
-  "fireworks",
-  "github-copilot",
-  "google",
-  "google-vertex",
-  "groq",
-  "huggingface",
-  "kimi-coding",
-  "meta",
-  "minimax",
-  "minimax-cn",
-  "mistral",
-  "moonshotai",
-  "moonshotai-cn",
-  "nvidia",
-  "openai",
-  "openai-codex",
-  "opencode",
-  "opencode-go",
-  "openrouter",
-  "qwen-token-plan",
-  "qwen-token-plan-cn",
-  "qwen-token-plan-individual",
-  "radius",
-  "together",
-  "typesafe",
-  "vercel-ai-gateway",
-  "xai",
-  "xiaomi",
-  "xiaomi-token-plan-ams",
-  "xiaomi-token-plan-cn",
-  "xiaomi-token-plan-sgp",
-  "zai",
-  "zai-coding-cn",
-]);
 
 /** Provider ids present in pi's auth.json credential store (names only — the
  *  values are never read into a response). pi consults this before
@@ -180,7 +128,7 @@ function hostMatches(host: string, allow: string[]): boolean {
  *  configured roster plus built-in providers backed by auth.json or an
  *  environment key. An id that is NEW to models.json but appears here has a
  *  credential source pi would prefer. Best-effort: a missing pi/binary or a
- *  failed call leaves the static + auth.json guards in place. */
+ *  failed call leaves the auth.json guard in place. */
 let probeWarned = false;
 
 async function piAvailableProviderIds(): Promise<Set<string>> {
@@ -190,7 +138,7 @@ async function piAvailableProviderIds(): Promise<Set<string>> {
     if (!probeWarned) {
       probeWarned = true;
       console.error(
-        `[models] pi --list-models probe failed (${res.timedOut ? "timeout" : `exit ${res.code}`}) — falling back to the static built-in list and auth.json`
+        `[models] pi --list-models probe failed (${res.timedOut ? "timeout" : `exit ${res.code}`}) — falling back to the auth.json guard`
       );
     }
     return new Set();
@@ -336,7 +284,9 @@ export function publicProvider(id: string, p: any): PublicProvider {
   return {
     name: id,
     ...(typeof p.name === "string" && p.name !== id ? { displayName: p.name } : {}),
-    api: p.api,
+    // users see endpoint paths (/chat/completions, /responses, /messages);
+    // models.json keeps Pi's dialect token, translated at this boundary
+    api: modelDialectPath(p.api),
     baseUrl: p.baseUrl,
     ...redactedKeyFlags(p.apiKey),
     models,
@@ -497,12 +447,16 @@ function validateProviderPatch(
   const baseUrl = patch.baseUrl !== undefined ? patch.baseUrl : existing?.baseUrl;
   if (typeof baseUrl !== "string" || !baseUrl) throw new ModelAdminError("provider baseUrl is required", 422);
   validateBaseUrl(baseUrl);
-  const api = patch.api !== undefined ? patch.api : existing?.api;
-  if (typeof api !== "string" || !API_RE.test(api))
+  const apiInput = patch.api !== undefined ? patch.api : existing?.api !== undefined ? existing.api : "/chat/completions";
+  const dialect = resolveModelDialect(apiInput);
+  if (!dialect)
     throw new ModelAdminError(
-      `provider api must be a provider dialect token such as "openai-completions" or "openai-responses" (got ${JSON.stringify(api)})`,
+      `provider api must be an endpoint path such as ${MODEL_DIALECTS.map((d) => `"${d.path}"`).join(", ")} (got ${JSON.stringify(apiInput)})`,
       422
     );
+  // models.json is read by Pi, which needs its dialect token; the factory-facing
+  // representation (API, dashboard, CLI) is the endpoint path
+  const api = dialect.piApi;
   const name = patch.name !== undefined ? patch.name : existing?.name ?? id;
   if (typeof name !== "string" || !name.trim())
     throw new ModelAdminError("provider name must be a non-empty string", 422);
@@ -610,7 +564,8 @@ function validateProviderPatch(
   const modelsInput = patch.models !== undefined ? patch.models : existing?.models;
   if (!Array.isArray(modelsInput) || modelsInput.length === 0)
     throw new ModelAdminError("provider models must be a non-empty array", 422);
-  const models = modelsInput.map((m: any, i: number) => validateModel(m, i));
+  // accept bare model-id strings as the basic form; objects carry tuning fields
+  const models = modelsInput.map((m: any, i: number) => validateModel(typeof m === "string" ? { id: m } : m, i));
   const seen = new Set<string>();
   for (const m of models) {
     if (seen.has(m.id)) throw new ModelAdminError(`duplicate model id "${m.id}" — ids must be unique within a provider`, 422);
@@ -871,21 +826,17 @@ export async function opsModelUpsert(stateDir: string, patch: any, opts: ModelAd
           );
       }
       const lower = id.toLowerCase();
-      if (PI_BUILTIN_PROVIDERS.has(lower))
-        throw new ModelAdminError(
-          `provider id "${id}" is a pi built-in — pi may resolve its built-in credential before models.json, so the dashboard cannot create it; use the operator key or a different id`,
-          422
-        );
       if (readAuthProviderIds(path).has(lower))
         throw new ModelAdminError(
           `provider id "${id}" already has an auth.json credential — creating it from the dashboard could send that stored credential to the new baseUrl; use the operator key or a different id`,
           422
         );
-      // dynamic drift guard: a pi that knows this id already has a credential
-      // for it (models.json entries are excluded by the `!existing` check)
+      // live guard: a pi that knows this id already has a credential for it
+      // (models.json entries are excluded by the `!existing` check); reading
+      // pi's own roster replaces a hardcoded built-in provider list
       if ((await piAvailableProviderIds()).has(lower))
         throw new ModelAdminError(
-          `provider id "${id}" is available to pi (it already has a stored or environment credential) — creating it from the dashboard could send that credential to the new baseUrl; use the operator key or a different id`,
+          `provider id "${id}" is a pi built-in or available to pi (it already has a stored or environment credential) — creating it from the dashboard could send that credential to the new baseUrl; use the operator key or a different id`,
           422
         );
     }
@@ -1468,7 +1419,8 @@ function modelsEndpoint(baseUrl: string, api: string): string {
   const base = normBase(baseUrl);
   if (/\/models$/.test(base)) return base;
   // Anthropic's Models API lives under /v1 even when the base URL omits it
-  if (api === "anthropic-messages") return /\/v\d+$/.test(base) ? `${base}/models` : `${base}/v1/models`;
+  if (resolveModelDialect(api)?.path === "/messages")
+    return /\/v\d+$/.test(base) ? `${base}/models` : `${base}/v1/models`;
   return `${base}/models`;
 }
 
@@ -1478,7 +1430,7 @@ async function probeProvider(
 ): Promise<{ entry?: any; note?: string }> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const headers: Record<string, string> = { accept: "application/json" };
-  if (args.api === "anthropic-messages") {
+  if (resolveModelDialect(args.api)?.path === "/messages") {
     headers["x-api-key"] = args.key;
     headers["anthropic-version"] = "2023-06-01";
   } else {
@@ -1618,12 +1570,14 @@ export async function opsModelDetect(input: ModelDetectInput, opts: ModelDetectO
       : typeof existing?.baseUrl === "string"
         ? existing.baseUrl
         : undefined;
-  const api =
+  const apiInput =
     typeof input.api === "string" && input.api.trim()
       ? input.api.trim()
       : typeof existing?.api === "string"
         ? existing.api
         : undefined;
+  // internal probes use Pi's dialect token; the caller may send the path form
+  const api = apiInput !== undefined ? resolveModelDialect(apiInput)?.piApi ?? apiInput : undefined;
 
   // 1. the live roster: authoritative for a model already configured under
   //    this provider, including a custom thinkingLevelMap

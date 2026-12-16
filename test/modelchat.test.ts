@@ -32,9 +32,10 @@ describe("resolveProviderApiKey", () => {
 describe("buildModelChatRequest (provider api dialect)", () => {
   const o = { model: "m-1", system: "sys", user: "usr", maxTokens: 16384, reasoningEffort: "low" };
 
-  test("openai-responses posts to /responses with instructions/input/reasoning", () => {
-    const req = buildModelChatRequest({ baseUrl: "https://api.subq.ai/v1/", api: "openai-responses" }, o);
+  test("/responses posts with instructions/input/reasoning", () => {
+    const req = buildModelChatRequest({ baseUrl: "https://api.subq.ai/v1/", api: "/responses" }, o);
     expect(req.url).toBe("https://api.subq.ai/v1/responses");
+    expect(req.auth).toBe("bearer");
     expect(req.body).toEqual({
       model: "m-1",
       instructions: "sys",
@@ -45,9 +46,10 @@ describe("buildModelChatRequest (provider api dialect)", () => {
     });
   });
 
-  test("openai-completions keeps the chat/completions shape", () => {
-    const req = buildModelChatRequest({ baseUrl: "https://api.example/v1", api: "openai-completions" }, o);
+  test("/chat/completions keeps the chat/completions shape", () => {
+    const req = buildModelChatRequest({ baseUrl: "https://api.example/v1", api: "/chat/completions" }, o);
     expect(req.url).toBe("https://api.example/v1/chat/completions");
+    expect(req.auth).toBe("bearer");
     expect(req.body).toEqual({
       model: "m-1",
       max_tokens: 16384,
@@ -58,6 +60,29 @@ describe("buildModelChatRequest (provider api dialect)", () => {
         { role: "user", content: "usr" },
       ],
     });
+    // legacy Pi dialect token still builds the same request
+    const legacy = buildModelChatRequest({ baseUrl: "https://api.example/v1", api: "openai-completions" }, o);
+    expect(legacy).toEqual(req);
+  });
+
+  test("/messages posts the Anthropic Messages shape with x-api-key auth", () => {
+    const req = buildModelChatRequest({ baseUrl: "https://api.anthropic.com/v1", api: "/messages" }, o);
+    expect(req.url).toBe("https://api.anthropic.com/v1/messages");
+    expect(req.auth).toBe("x-api-key");
+    expect(req.headers).toEqual({ "anthropic-version": "2023-06-01" });
+    expect(req.body).toEqual({
+      model: "m-1",
+      max_tokens: 16384,
+      stream: true,
+      system: "sys",
+      messages: [{ role: "user", content: "usr" }],
+    });
+  });
+
+  test("unknown endpoint paths fail with the supported list", () => {
+    expect(() => buildModelChatRequest({ baseUrl: "https://api.example/v1", api: "/unknown" }, o)).toThrow(
+      /\/chat\/completions, \/responses, \/messages/
+    );
   });
 });
 
@@ -108,5 +133,22 @@ describe("parseStreamedCompletion (both SSE dialects)", () => {
       "data: [DONE]",
     ].join("\n");
     expect(parseStreamedCompletion(sse)).toEqual({ text: "OK!" });
+  });
+
+  test("parses Anthropic content_block_delta text_delta events and error events", () => {
+    const sse = [
+      "event: message_start",
+      'data: {"type":"message_start","message":{"id":"msg_1","role":"assistant"}}',
+      "event: content_block_delta",
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}',
+      "event: content_block_delta",
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"there"}}',
+      "event: message_stop",
+      'data: {"type":"message_stop"}',
+    ].join("\n");
+    expect(parseStreamedCompletion(sse)).toEqual({ text: "Hi there" });
+
+    const failure = 'data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}';
+    expect(parseStreamedCompletion(failure)).toEqual({ text: "", error: "Overloaded" });
   });
 });

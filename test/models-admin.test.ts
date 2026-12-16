@@ -64,8 +64,23 @@ const okSmoke = async (req: ModelSmokeRequest) => ({
 
 beforeAll(() => {
   process.env.PDF_MODELS_JSON = modelsPath;
-  // deterministic: the scoped-creation guard probes `pi --list-models`
-  process.env.PDF_PI_BINARY = join(home, "missing-pi");
+  // deterministic: the scoped-creation guard probes `pi --list-models` for
+  // built-in/credential-backed ids (no hardcoded provider-id list)
+  const piBin = join(home, "fake-pi");
+  writeFileSync(
+    piBin,
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--list-models" ]; then',
+      "  printf 'provider           model                           context  max-out  thinking  images\\n'",
+      "  printf 'openai             gpt-test                        128K     16.4K    no        no    \\n'",
+      "  exit 0",
+      "fi",
+      "exit 1",
+    ].join("\n")
+  );
+  chmodSync(piBin, 0o755);
+  process.env.PDF_PI_BINARY = piBin;
   seed();
 });
 afterAll(() => {
@@ -89,9 +104,12 @@ describe("model admin — roster reads", () => {
     expect(s).not.toContain("SECRET-RIVER");
     expect(s).not.toContain("apiKey");
     const river = r.providers.find((p) => p.name === "river")!;
-    expect(river).toMatchObject({ keySet: true, keySource: "inline" });
+    expect(river).toMatchObject({ keySet: true, keySource: "inline", api: "/chat/completions" });
     const meta = r.providers.find((p) => p.name === "meta")!;
-    expect(meta).toMatchObject({ keySet: true, keySource: "env", keyEnv: "META_KEY" });
+    expect(meta).toMatchObject({ keySet: true, keySource: "env", keyEnv: "META_KEY", api: "/responses" });
+    // models.json keeps Pi's dialect token; the public roster exposes the path
+    expect(rawModels().providers.river.api).toBe("openai-completions");
+    expect(rawModels().providers.meta.api).toBe("openai-responses");
     expect(meta.models[0].thinking).toEqual({
       supported: ["low", "medium", "high"],
       unsupported: ["off"],
@@ -142,6 +160,44 @@ describe("model admin — provider upsert", () => {
     expect(raw.providers.newp.apiKey).toBe("NEW-SECRET");
   });
 
+  test("minimal provider: endpoint path plus model ids, defaults filled", async () => {
+    const r = await opsModelUpsert(
+      state,
+      { id: "minp", baseUrl: "https://api.minp.ai/v1", api: "/chat/completions", apiKey: "sk-minp", models: ["m1"] },
+      { smoke: false }
+    );
+    expect(r.ok).toBe(true);
+    expect(r.provider.api).toBe("/chat/completions");
+    expect(rawModels().providers.minp.api).toBe("openai-completions");
+    expect(rawModels().providers.minp.models).toEqual([{ id: "m1" }]);
+
+    // api omitted on a new provider defaults to /chat/completions
+    const r2 = await opsModelUpsert(
+      state,
+      { id: "minp2", baseUrl: "https://api.minp.ai/v1", apiKey: "sk-minp2", models: [{ id: "m2" }] },
+      { smoke: false }
+    );
+    expect(r2.provider.api).toBe("/chat/completions");
+    expect(rawModels().providers.minp2.api).toBe("openai-completions");
+  });
+
+  test("every endpoint path is translated to its Pi dialect token on write", async () => {
+    for (const [api, token] of [
+      ["/chat/completions", "openai-completions"],
+      ["/responses", "openai-responses"],
+      ["/messages", "anthropic-messages"],
+    ] as const) {
+      const id = `path-${token}`;
+      const r = await opsModelUpsert(
+        state,
+        { id, baseUrl: "https://api.example.com/v1", api, apiKey: "sk-x", models: ["m"] },
+        { smoke: false }
+      );
+      expect(r.provider.api).toBe(api);
+      expect(rawModels().providers[id].api).toBe(token);
+    }
+  });
+
   test("an update that omits apiKey keeps the existing key", async () => {
     await opsModelUpsert(
       state,
@@ -177,6 +233,7 @@ describe("model admin — provider upsert", () => {
       opsModelUpsert(state, { id: "x", ...base, models: [{ id: "a" }, { id: "a" }] }, { smoke: false })
     ).rejects.toThrow(/duplicate/);
     await expect(opsModelUpsert(state, { id: "x", ...base, models: [{ id: "a:b" }] }, { smoke: false })).rejects.toThrow(/colon/);
+    await expect(opsModelUpsert(state, { id: "x", ...base, api: "/unknown" }, { smoke: false })).rejects.toThrow(/endpoint path/);
     await expect(
       opsModelUpsert(state, { id: "x", ...base, models: [{ id: "m", thinkingLevelMap: { ultra: "x" } }] }, { smoke: false })
     ).rejects.toThrow(/thinking level/);

@@ -3,14 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveModels } from "./config";
 import { modelsJsonPath } from "./models-admin";
+import { resolveModelDialect, supportedDialectPaths } from "./model-dialects";
 import { sh } from "./sh";
 import type { RepoConfig } from "./types";
 
 /**
- * One-shot streaming completion through a provider's OpenAI-compatible
- * endpoint — the shared transport for factory-side model helpers (the PRD
- * slicer and the onboarding DESIGN.md drafter). No tools and no agent harness:
- * plain HTTP via curl, for the two cliffs proven live:
+ * One-shot streaming completion through a provider's completion endpoint —
+ * the shared transport for factory-side model helpers (the PRD slicer and
+ * the onboarding DESIGN.md drafter). No tools and no agent harness: plain
+ * HTTP via curl, for the two cliffs proven live:
  *
  * 1. non-streaming POSTs: the ClinePass pool hangs forever on big reasoning
  *    prompts (zero bytes, no error) while streaming the same request answers
@@ -19,12 +20,10 @@ import type { RepoConfig } from "./types";
  *    Bun) deadlocks the same way, even though curl against the identical
  *    endpoint streams fine — so this call shells out to curl.
  *
- * The request follows the provider's `api` dialect from models.json:
- * `openai-responses` posts to `/responses` with `instructions`/`input`/
- * `reasoning` (the Responses SSE events are parsed), everything else keeps
- * the Chat Completions `/chat/completions` shape. A provider configured for
- * Responses but sent Chat Completions either rejects the request outright
- * (Meta) or runs a slower compatibility path (Subq).
+ * The endpoint path comes from the provider's `api` field (`/chat/completions`,
+ * `/responses` or `/messages`; legacy Pi dialect tokens are accepted too).
+ * Each path gets its own request body and SSE parser; adding a new wire
+ * format is one entry in model-dialects.ts, never a provider-name branch.
  *
  * The provider key never rides curl's argv: curl reads it from a 600-mode
  * config file deleted in the same finally as the body/response temp files.
@@ -78,17 +77,25 @@ export interface ModelChatProvider {
 export interface ModelChatRequest {
   url: string;
   body: Record<string, unknown>;
+  auth: "bearer" | "x-api-key";
+  headers?: Record<string, string>;
 }
 
-/** Build the streaming request for the provider's configured API dialect. */
+/** Build the streaming request for the provider's configured endpoint path. */
 export function buildModelChatRequest(
   provider: ModelChatProvider,
   o: { model: string; system: string; user: string; maxTokens: number; reasoningEffort: string }
 ): ModelChatRequest {
+  const dialect = resolveModelDialect(provider.api ?? "/chat/completions");
+  if (!dialect)
+    throw new Error(
+      `unsupported provider api endpoint ${JSON.stringify(provider.api)} — expected one of ${supportedDialectPaths()}`
+    );
   const base = provider.baseUrl.replace(/\/+$/, "");
-  if (provider.api === "openai-responses") {
+  if (dialect.path === "/responses") {
     return {
       url: `${base}/responses`,
+      auth: "bearer",
       body: {
         model: o.model,
         instructions: o.system,
@@ -99,8 +106,23 @@ export function buildModelChatRequest(
       },
     };
   }
+  if (dialect.path === "/messages") {
+    return {
+      url: `${base}/messages`,
+      auth: "x-api-key",
+      headers: { "anthropic-version": "2023-06-01" },
+      body: {
+        model: o.model,
+        max_tokens: o.maxTokens,
+        stream: true,
+        system: o.system,
+        messages: [{ role: "user", content: o.user }],
+      },
+    };
+  }
   return {
     url: `${base}/chat/completions`,
+    auth: "bearer",
     body: {
       model: o.model,
       max_tokens: o.maxTokens,
@@ -126,9 +148,9 @@ function responsesOutputText(response: any): string {
   return text;
 }
 
-/** Extract streamed text from either dialect's SSE body (Chat Completions
- *  chunks or Responses `response.output_text.delta` events), with the
- *  Responses final `response.completed` payload as a non-delta fallback. */
+/** Extract streamed text from any supported dialect's SSE body (Chat
+ *  Completions chunks, Responses output_text deltas, or Anthropic
+ *  content_block_delta text deltas). */
 export function parseStreamedCompletion(raw: string): { text: string; error?: string } {
   let text = "";
   let completedText = "";
@@ -146,6 +168,14 @@ export function parseStreamedCompletion(raw: string): { text: string; error?: st
     }
     if (ev?.type === "response.output_text.delta" && typeof ev.delta === "string") {
       text += ev.delta;
+      continue;
+    }
+    if (ev?.type === "content_block_delta" && ev?.delta?.type === "text_delta" && typeof ev.delta.text === "string") {
+      text += ev.delta.text;
+      continue;
+    }
+    if (ev?.type === "content_block_delta" && typeof ev?.delta?.text === "string") {
+      text += ev.delta.text;
       continue;
     }
     if (ev?.type === "response.completed" || ev?.type === "response.done") {
@@ -192,8 +222,8 @@ export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<st
   if (!provider?.baseUrl) throw new Error(`${label}: provider ${models.base.provider} has no baseUrl in ~/.pi/agent/models.json`);
   const apiKey = resolveProviderApiKey(models.base.provider, provider.apiKey, label);
   // honor the model's configured output ceiling so a caller asking for a
-  // generous cap (reasoning + answer share it on Subq) never exceeds the
-  // model's own maxTokens
+  // generous cap (reasoning + answer share it on reasoning models) never
+  // exceeds the model's own maxTokens
   const modelEntry = (provider.models ?? []).find((m) => m?.id === models.base.model);
   const requestedMax = opts.maxTokens ?? 16384;
   const maxTokens =
@@ -223,7 +253,16 @@ export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<st
     configFile,
     [
       `header = "content-type: application/json"`,
-      ...(apiKey ? [`header = "authorization: Bearer ${escapeCurlConfigValue(apiKey)}"`] : []),
+      ...(apiKey
+        ? [
+            req.auth === "x-api-key"
+              ? `header = "x-api-key: ${escapeCurlConfigValue(apiKey)}"`
+              : `header = "authorization: Bearer ${escapeCurlConfigValue(apiKey)}"`,
+          ]
+        : []),
+      ...Object.entries(req.headers ?? {}).map(
+        ([k, v]) => `header = "${escapeCurlConfigValue(k)}: ${escapeCurlConfigValue(v)}"`
+      ),
       "",
     ].join("\n"),
     { mode: 0o600 }
@@ -248,6 +287,7 @@ export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<st
         `${label} failed: ${parsed.error ?? "empty streamed completion (check provider quota/max_tokens)"}`
       );
     return parsed.text;
+
   } finally {
     for (const f of [bodyFile, configFile, outFile]) {
       try { rmSync(f); } catch {}

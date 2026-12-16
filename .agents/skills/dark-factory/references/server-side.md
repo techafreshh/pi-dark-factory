@@ -36,7 +36,7 @@ unset = any HTTPS host.
 KEY=$(sudo grep '^FACTORY_API_KEY=' /home/factory/factoryd.env | cut -d= -f2-)
 curl -sS -X POST http://127.0.0.1:8077/models/providers \
   -H "x-api-key: $KEY" -H 'content-type: application/json' \
-  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"openai-completions",
+  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"/chat/completions",
        "apiKeyEnv":"MY_PROVIDER_KEY",
        "models":[{"id":"model-id","contextWindow":131072,"maxTokens":65536}],"smoke":true}'
 ```
