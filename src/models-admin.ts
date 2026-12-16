@@ -196,6 +196,9 @@ export interface PublicModel {
   contextWindow?: number;
   maxTokens?: number;
   cost?: ModelFileEntry["cost"];
+  /** Pi compatibility flags (e.g. supportsDeveloperRole), preserved verbatim
+   *  through dashboard edits so provider quirks never need code branches */
+  compat?: Record<string, unknown>;
   thinking?: { supported: string[]; unsupported: string[] };
   /** the raw map, so an edit can preserve a custom mapping the 3-preset UI
    *  form cannot express (e.g. { high: "xhigh" }) */
@@ -267,6 +270,7 @@ export function publicProvider(id: string, p: any): PublicProvider {
       ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
       ...(m.maxTokens !== undefined ? { maxTokens: m.maxTokens } : {}),
       ...(m.cost && typeof m.cost === "object" ? { cost: m.cost } : {}),
+      ...(m.compat && typeof m.compat === "object" && !Array.isArray(m.compat) ? { compat: m.compat } : {}),
       ...(map
         ? {
             thinking: {
@@ -376,7 +380,7 @@ function validateBaseUrl(raw: string) {
   );
 }
 
-function validateModel(raw: any, i: number): ModelFileEntry {
+function validateModel(raw: any, i: number, dialectPath?: string): ModelFileEntry {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new ModelAdminError(`models[${i}] must be an object`, 422);
   if (typeof raw.id !== "string" || !raw.id.trim())
@@ -434,7 +438,24 @@ function validateModel(raw: any, i: number): ModelFileEntry {
         throw new ModelAdminError(`models[${i}].thinkingLevelMap.${level} must be a string or null`, 422);
     }
   }
-  return { ...raw, id, ...(input !== undefined ? { input } : {}), ...(cost ? { cost } : {}) };
+  let compat: Record<string, unknown> | undefined;
+  if (raw.compat !== undefined) {
+    if (!raw.compat || typeof raw.compat !== "object" || Array.isArray(raw.compat))
+      throw new ModelAdminError(`models[${i}].compat must be an object of compatibility flags`, 422);
+    compat = { ...raw.compat };
+  }
+  // Chat Completions endpoints universally accept the standard `system` role;
+  // Pi sends the newer OpenAI `developer` role by default, which many
+  // "OpenAI-compatible" providers reject in smoke/tool calls. Default to the
+  // compatible role unless the provider config says otherwise.
+  if (dialectPath === "/chat/completions") compat = { supportsDeveloperRole: false, ...(compat ?? {}) };
+  return {
+    ...raw,
+    id,
+    ...(input !== undefined ? { input } : {}),
+    ...(cost ? { cost } : {}),
+    ...(compat ? { compat } : {}),
+  };
 }
 
 function validateProviderPatch(
@@ -565,7 +586,9 @@ function validateProviderPatch(
   if (!Array.isArray(modelsInput) || modelsInput.length === 0)
     throw new ModelAdminError("provider models must be a non-empty array", 422);
   // accept bare model-id strings as the basic form; objects carry tuning fields
-  const models = modelsInput.map((m: any, i: number) => validateModel(typeof m === "string" ? { id: m } : m, i));
+  const models = modelsInput.map((m: any, i: number) =>
+    validateModel(typeof m === "string" ? { id: m } : m, i, dialect.path)
+  );
   const seen = new Set<string>();
   for (const m of models) {
     if (seen.has(m.id)) throw new ModelAdminError(`duplicate model id "${m.id}" — ids must be unique within a provider`, 422);

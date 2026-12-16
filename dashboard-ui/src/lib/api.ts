@@ -106,6 +106,8 @@ export interface ModelEntry {
   contextWindow?: number;
   maxTokens?: number;
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  /** Pi compatibility flags (preserved verbatim on edit) */
+  compat?: Record<string, unknown>;
   /** supported/unsupported view derived from the raw map (display only) */
   thinking?: { supported: string[]; unsupported: string[] };
   /** the raw thinkingLevelMap, preserved verbatim on an edit */
