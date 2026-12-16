@@ -117,7 +117,9 @@ async function main() {
     console.log(HELP);
     return;
   }
-  const stateDir = stateDirOf(flags);
+  // agents --lint is pure file validation: do not create the default ./state
+  // directory as a side effect of a read-only check
+  const stateDir = command === "agents" ? "" : stateDirOf(flags);
   const slug = typeof flags.repo === "string" ? flags.repo : undefined;
 
   switch (command) {

@@ -44,8 +44,18 @@ function parseSections(text: string): { heading: string; body: string }[] {
   const lines = text.split("\n");
   const out: { heading: string; body: string }[] = [];
   let current: { heading: string; lines: string[] } | null = null;
+  let fence: string | null = null; // ``` or ~~~ while inside a fenced code block
   for (const line of lines) {
-    const m = /^(#{1,4})\s+(.+?)\s*$/.exec(line);
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    const wasInFence = fence !== null;
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0]) fence = null;
+    }
+    // a shell/python/etc. comment (`# comment`) inside a fence is code, not a
+    // heading: parsing it as one truncates the section and can fake a section
+    const m = !wasInFence && !fenceMatch ? /^(#{1,4})\s+(.+?)\s*$/.exec(line) : null;
     if (m) {
       if (current) out.push({ heading: current.heading, body: current.lines.join("\n") });
       current = { heading: m[2], lines: [] };
@@ -55,6 +65,18 @@ function parseSections(text: string): { heading: string; body: string }[] {
   }
   if (current) out.push({ heading: current.heading, body: current.lines.join("\n") });
   return out.map((s) => ({ heading: s.heading, body: s.body.trim() }));
+}
+
+/** Close a code fence left open by truncation so the prompt stays well-formed. */
+function closeOpenFence(text: string): string {
+  let open: string | null = null;
+  for (const line of text.split("\n")) {
+    const m = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (!m) continue;
+    if (open === null) open = m[1];
+    else if (m[1][0] === open[0]) open = null;
+  }
+  return open ? `\n${open}` : "";
 }
 
 const PLACEHOLDER_RE = /\b(TBD|TODO|FIXME|PLACEHOLDER)\b|<(?:product|replace|your|owner)[^>\n]*>|lorem ipsum/i;
@@ -158,8 +180,10 @@ export function formatAgentsDocForPrompt(content: string | null | undefined, max
   const trimmed = (content ?? "").trim();
   if (!trimmed) return "";
   if (trimmed.length <= maxChars) return trimmed;
+  const head = trimmed.slice(0, maxChars).trimEnd();
   return (
-    trimmed.slice(0, maxChars).trimEnd() +
+    head +
+    closeOpenFence(head) +
     `\n\n…(AGENTS.md truncated at ${maxChars} chars — read the full file at the repo root before continuing.)`
   );
 }

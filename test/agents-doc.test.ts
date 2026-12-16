@@ -93,6 +93,22 @@ describe("evaluateAgentsDoc", () => {
     expect(noDoDont.issues.join(" ")).toContain("Do / Don't");
   });
 
+  test("fenced code blocks do not create or truncate sections (hash comments are code)", () => {
+    const commented = VALID.replace("```sh\nbun install", "```sh\n# install dependencies\nbun install");
+    const ok = evaluateAgentsDoc(commented);
+    expect(ok.pass).toBe(true);
+    expect(ok.sections).toContain("Commands");
+
+    // a `# Architecture` line inside a fence must not satisfy the missing section
+    const fake = VALID.replace(
+      "## Architecture and module map\n`src/pages` owns screens; `src/lib` owns parsing and storage; entrypoints only compose and register.\n\n",
+      ""
+    ).replace("```sh\n", "```sh\n# Architecture\n");
+    const missing = evaluateAgentsDoc(fake);
+    expect(missing.pass).toBe(false);
+    expect(missing.issues.join(" ")).toContain("missing the Architecture section");
+  });
+
   test("rejects over-budget docs and obvious secret values", () => {
     const long = VALID + "\n" + "x".repeat(AGENTS_MD_MAX_CHARS);
     const r = evaluateAgentsDoc(long);
@@ -134,6 +150,13 @@ describe("formatAgentsDocForPrompt (prompt budget)", () => {
     expect(capped.length).toBeLessThan(long.length);
     expect(capped).toContain("AGENTS.md truncated");
     expect(capped).toContain("read the full file");
+  });
+
+  test("closes a code fence left open by truncation", () => {
+    const fenced = "## Commands\n```sh\n" + "echo hello\n".repeat(4000);
+    const capped = formatAgentsDocForPrompt(fenced, 500);
+    expect(capped).toContain("AGENTS.md truncated");
+    expect(capped).toMatch(/```\n\n…\(AGENTS\.md truncated/);
   });
 });
 
