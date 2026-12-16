@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GhApi, CheckState } from "../src/gh";
 import type { CallStageFn } from "../src/tick";
-import { runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence, visualEvidenceInfraError } from "../src/tick";
+import { agentsDocForLap, runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence, visualEvidenceInfraError } from "../src/tick";
 import { InfraUnavailableError } from "../src/machine";
 import { buildReviewPrompt } from "../src/stages/review";
 import { parseRepoConfig } from "../src/config";
@@ -123,7 +123,7 @@ interface World {
   cfg: RepoConfig;
   ledger: Ledger;
   gh: FakeGh;
-  calls: { stage: string; prompt: string; cwd: string }[];
+  calls: { stage: string; prompt: string; runtimeContext: string; cwd: string }[];
 }
 
 const worlds: World[] = [];
@@ -140,6 +140,10 @@ function makeWorld(opts: { attempts?: number } = {}): World {
   execSync(`git clone ${origin} ${seed}`);
   execSync(`git -C ${seed} checkout -b main`);
   writeFileSync(join(seed, "README.md"), "# toy product\n");
+  writeFileSync(
+    join(seed, "AGENTS.md"),
+    "# Agent operating rules — toy\n\n## Project overview\nToy product used by the factory tests.\n\n## Commands\nRun `bun test`.\n\n## Do / Don't\n- Do keep functions small.\n- Don't edit outside the repo.\n"
+  );
   execSync(`git -C ${seed} ${GIT_ID} add -A`);
   execSync(`git -C ${seed} ${GIT_ID} commit -m init`);
   execSync(`git -C ${seed} push origin main`);
@@ -202,7 +206,7 @@ function makeCallStage(
   const models: StageModels = { base: { provider: "x", model: "y" }, fallback: [] };
   let reviewIdx = 0;
   return async (stage, a) => {
-    world.calls.push({ stage, prompt: a.prompt, cwd: a.cwd });
+    world.calls.push({ stage, prompt: a.prompt, runtimeContext: a.runtimeContext ?? "", cwd: a.cwd });
     if (stage === "plan") return okPi(opts.planText ?? "PLAN: create hello.txt with content hello.");
     if (stage === "implement") {
       implement(a.cwd);
@@ -212,6 +216,43 @@ function makeCallStage(
     return okPi(verdict);
   };
 }
+
+describe("agentsDocForLap (stage brief reader)", () => {
+  const mkCfg = (mode: "host" | "instabox") =>
+    parseRepoConfig(
+      { repo: "acme/toy", slug: "toy", models: { default: { provider: "x", model: "y" } }, env: { mode } },
+      "test"
+    );
+
+  test("machine mode reads the host source checkout, ignoring the remote machine clone path", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "pdfagentslap-"));
+    try {
+      const src = join(stateDir, "repos", "toy", "source");
+      mkdirSync(src, { recursive: true });
+      writeFileSync(join(src, "AGENTS.md"), "source operating rules\n");
+      const doc = agentsDocForLap(mkCfg("instabox"), "/nonexistent/machine/repo", stateDir);
+      expect(doc).toBe("source operating rules\n");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("host mode prefers the worktree and falls back to source when the worktree has no manual", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "pdfagentslap-"));
+    try {
+      const src = join(stateDir, "repos", "toy", "source");
+      const wt = join(stateDir, "worktrees", "toy", "issue-1");
+      mkdirSync(src, { recursive: true });
+      mkdirSync(wt, { recursive: true });
+      writeFileSync(join(src, "AGENTS.md"), "source operating rules\n");
+      expect(agentsDocForLap(mkCfg("host"), wt, stateDir)).toBe("source operating rules\n");
+      writeFileSync(join(wt, "AGENTS.md"), "worktree operating rules\n");
+      expect(agentsDocForLap(mkCfg("host"), wt, stateDir)).toBe("worktree operating rules\n");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("tickRepo (real git, fake GitHub, fake Pi stages)", () => {
   test("happy path: intake → plan → implement → verify → review → merge, ledger closed", async () => {
@@ -238,6 +279,13 @@ describe("tickRepo (real git, fake GitHub, fake Pi stages)", () => {
     expect(existsSync(join(issueDir(w.stateDir, "toy", 1), "plan.md"))).toBe(true);
     // stage runs recorded with tokens
     expect(w.ledger.recentStages(w.cfg.repo, 10).length).toBe(3);
+    // the repo's AGENTS.md operating rules ride every stage prompt
+    for (const stage of ["plan", "implement", "review"] as const) {
+      const call = w.calls.find((c) => c.stage === stage)!;
+      const prompt = call.prompt + "\n" + call.runtimeContext;
+      expect(prompt).toContain("Repository operating rules (AGENTS.md");
+      expect(prompt).toContain("Do keep functions small.");
+    }
   }, 60000);
 
   test("blocked path: implement never works → blocked, GitHub comment, never re-claimed", async () => {

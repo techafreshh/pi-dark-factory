@@ -53,7 +53,7 @@ export function buildImplementPrompt(
     "",
     "## How to work",
     "1. Read the plan in full before touching anything. Then verify its assumptions: do the named files, functions, and patterns actually exist and look as described? Adapt to what you find and note every deviation from the plan in your final summary.",
-    "2. Follow the plan's `Patterns to follow` — mirror the cited code. The repo's house style outranks your preferences.",
+    "2. Follow the repo's `AGENTS.md` operating rules (in your brief) and the plan's `Patterns to follow` — mirror the cited code. The repo's house style outranks your preferences. If `AGENTS.md` conflicts with the issue contract or a deterministic gate, follow the issue/gates and note the conflict in your final summary.",
     "3. Work through the plan's `Steps` in order. After each step that changed code, run that step's verification (or the repo's build/test command). Never carry broken state into the next step.",
     "4. Write the tests from the plan's `Validation`: focused, behavior-proving, no padding. A change without the tests the plan names is an incomplete change.",
     "5. Respect the plan's `Out of scope` — do not build things it deliberately excluded. A step that turns out unnecessary: skip it and say why in the summary, rather than shipping noise.",

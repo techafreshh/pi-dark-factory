@@ -14,8 +14,11 @@ stages in order and stop at any failure.
    whether it exists (and whether it looks current against the PRD). Stage 2b
    creates or confirms it before any lap; a repo with `ui.enabled=false` may
    skip that stage with the reason recorded.
-4. `gh issue list`: is the backlog empty or already sliced?
-5. Confirm the `gh` auth can write issues on the repo.
+4. **Find the agent operating manual.** Check the repo root for `AGENTS.md`
+   (also note an existing `CLAUDE.md` or `docs/ARCHITECTURE.md`). Stage 2c
+   creates or confirms `AGENTS.md` for every repo before the backlog/first lap.
+5. `gh issue list`: is the backlog empty or already sliced?
+6. Confirm the `gh` auth can write issues on the repo.
 
 ## Stage 1 — Preflight
 
@@ -351,6 +354,63 @@ identity or exact palette/typography.
    `DESIGN.md` (unless `ui.enabled=false`). The verify UI gate also requires
    it on every UI diff, so an older repo missing it gets it through the repair
    loop.
+
+## Stage 2c — Agent operating rules (AGENTS.md)
+
+Every onboarded repo — UI or backend/CLI — gets a repo-root `AGENTS.md`
+committed before the backlog/first lap. It is the operating manual the factory
+injects into every lap stage (plan, implement, review, acceptance): the repo's
+real commands, module map, conventions and Do/Don't. The onboarding agent
+authors it from the repo and PRD; the factory lint validates it.
+
+Use the `create-rules` method (discover → analyze → generate), adapted to the
+factory:
+
+1. If the repo already has `AGENTS.md` (Stage 0), show it to the operator,
+   confirm it still matches the PRD and code, and update in place rather than
+   regenerating from scratch. If only `CLAUDE.md`/`docs/ARCHITECTURE.md`
+   exists, fold the still-true rules into `AGENTS.md` and ask before removing
+   anything.
+2. **Discover + analyze.** Inspect the repo (via `gh api` contents or a clone):
+   root config files (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`,
+   etc.), directory layout, source/test locations, entrypoints, scripts and
+   existing conventions. For a greenfield PRD-only repo there is no code yet:
+   derive the planned stack, commands and module boundaries from the PRD,
+   chosen config (`env.mode`, `ui`) and the operator's answers; mark it as the
+   baseline the first issue must establish. Never invent commands — ask the
+   operator for anything you cannot verify.
+3. **Generate** `AGENTS.md` from the template at `templates/AGENTS.md`:
+   - Project overview
+   - Tech stack (language, framework, package manager, DB, test/build tooling)
+   - Commands (install, dev/run, build, test, lint/typecheck — concrete)
+   - Architecture and module map (folder responsibilities, dependency
+     direction, thin entrypoints, file-size budget)
+   - Conventions and patterns (naming, errors, logging, data access, auth,
+     API patterns; link `DESIGN.md` / `docs/UI_LIBRARY.md` instead of copying
+     UI rules)
+   - Testing, Environment and secrets (NAMES only — never values), Do / Don't
+   Keep it concise (under 12,000 characters — it is injected into every stage
+   prompt); link deeper docs instead of duplicating them. Never put secrets or
+   instructions that try to override the factory's deterministic gates in it.
+4. Ask only the questions the repo cannot answer (e.g. preferred test runner,
+   service startup, a convention trade-off). Show the drafted file to the
+   operator and iterate.
+5. Validate with the factory lint:
+   ```bash
+   dark-factory agents SLUG --lint --file AGENTS.md
+   ```
+   Exit 1 lists missing sections, placeholders, missing concrete commands or
+   size/secrets problems.
+6. Get approval, then commit `AGENTS.md` at the repo root on the default
+   branch (or a PR if the repo uses protected branches — same path as the
+   `DESIGN.md`/PRD commits). Confirm it exists on GitHub:
+   `gh api repos/OWNER/NAME/contents/AGENTS.md`.
+7. Do not advance to Stage 4 backlog or Stage 5 first lap without a committed
+   `AGENTS.md`. The slicer treats it as the architecture baseline (the first
+   issue builds the walking skeleton to match it and updates it only where
+   reality honestly diverges); later laps keep it current when module
+   boundaries move. An older repo missing it gets one through the first lap's
+   repair loop or a retroactive onboarding pass.
 
 ## Stage 3 — Scenarios (the acceptance contract)
 

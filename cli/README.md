@@ -69,6 +69,7 @@ is described in the factory repo's [`docs/docker.md`](https://github.com/techafr
 | `secrets SLUG` (declared/set/missing) | `secrets SLUG --file F` (upload product-secret values) |
 | | `prove-gates SLUG` · `discoveries SLUG [--file]` |
 | | `design SLUG --prd-file F [--notes T] [--out F]` · `design SLUG --lint --file F` |
+| | `agents SLUG --lint --file AGENTS.md` (validate the onboarding operating manual) |
 | | `backlog SLUG --prd-file F [--max N] [--create]` |
 | | `unblock SLUG ISSUE [--prune] [--force]` · `cleanup` |
 | | `base list` · `base bake --platform P --name N [--wait]` · `base ensure --platform P [--alias A] [--yes] [--wait]` |

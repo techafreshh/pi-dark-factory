@@ -36,6 +36,7 @@ import { resolveScenarioPort, runScenario, runScenarioInMachine, loadScenario, t
 import { agentEnv } from "../agentenv";
 import { fileFactoryIssues, WONTFIX_LABEL } from "../fileissues";
 import { ensureSource, sourceDir } from "../gitws";
+import { formatAgentsDocForPrompt, readAgentsDocFrom } from "../agents-doc";
 import type { GhApi } from "../gh";
 import { buildMachineEnvFile, bootstrapScriptFor, escapeSh, type LapMachineLike, type MachineStageResult } from "../machine";
 import { readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
@@ -854,8 +855,17 @@ function repoDirOf(cfg: RepoConfig): string {
 
 export function buildAcceptancePrompt(
   cfg: RepoConfig,
-  o: { prd: string; url: string; suiteSummary: string; outDir: string; authoring: boolean; inBox: boolean }
+  o: {
+    prd: string;
+    url: string;
+    suiteSummary: string;
+    outDir: string;
+    authoring: boolean;
+    inBox: boolean;
+    agentsDoc?: string | null;
+  }
 ): string {
+  const agentsDoc = formatAgentsDocForPrompt(o.agentsDoc);
   return [
     `# PRD acceptance walk — ${cfg.repo}`,
     "",
@@ -869,6 +879,16 @@ export function buildAcceptancePrompt(
     "",
     `Read \`DESIGN.md\` at the repo root when present — it is the project's PRD-derived visual source of truth (visual direction, color tokens, typography, layout/spacing, components, motion, responsive, Do/Don't). Judge visible UI against both it and the PRD's design direction; record a gap when the live UI contradicts it or a web product has no DESIGN.md.`,
     "",
+    ...(agentsDoc
+      ? [
+          `## Repo operating rules (AGENTS.md)`,
+          "",
+          `The repository's committed operating manual — follow its build/test/run commands, module boundaries and conventions while walking the product; the PRD remains the delivery contract.`,
+          "",
+          agentsDoc,
+          "",
+        ]
+      : []),
     `## Stored e2e suite`,
     "",
     o.authoring
@@ -977,6 +997,13 @@ async function acceptanceWindow(
   // 2. the walk agent stage (recorded in stage_runs with lap_id 0)
   const ledgerRow = deps.ledger.startStage(cfg.repo, 0, 0, "acceptance", 1, "acceptance");
   const outDir = args.machine ? "/tmp/pdf-e2e-out" : join(args.cwd, "e2e-out");
+  const agentsDoc = readAgentsDocFrom(
+    args.machine ? [sourceDir(stateDir, slug)] : [args.cwd, sourceDir(stateDir, slug)],
+    (p, e) =>
+      deps.log(
+        `AGENTS.md read failed (${p}): ${e instanceof Error ? e.message : String(e)} — continuing without the operating rules`
+      )
+  )?.content ?? null;
   const prompt = buildAcceptancePrompt(cfg, {
     prd: args.prd,
     url: `http://127.0.0.1:${args.port}`,
@@ -984,6 +1011,7 @@ async function acceptanceWindow(
     outDir,
     authoring: !suiteExisted,
     inBox: !!args.machine,
+    agentsDoc,
   });
   const tried = (r: MachineStageResult | { modelsTried: { spec: ModelSpec; outcome: string }[] }) =>
     JSON.stringify(r.modelsTried?.map((t) => `${t.spec.provider}/${t.spec.model}:${t.outcome}`) ?? []);

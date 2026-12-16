@@ -28,6 +28,7 @@ import { buildImplementPrompt, IMPLEMENTER_SYSTEM } from "./stages/implement";
 import { buildReviewPrompt, parseDiscoveries, parseVerdict, parseVisualVerdict, REVIEWER_SYSTEM } from "./stages/review";
 import { fileDiscoveries } from "./ops";
 import { buildRuntimeContext, dockerCloudRuntimeFacts } from "./runtime-context";
+import { readAgentsDocFrom } from "./agents-doc";
 import { ensureHostExtension, extensionPresent, stageTools, webToggle } from "./webtools";
 import { syncHostSkills } from "./skills";
 import { missingSecrets, readAgentSecrets, readDeclaredRepoSecrets, scanSessionDirForSecrets } from "./secrets";
@@ -39,6 +40,22 @@ import { isUiIssue } from "./ui-policy";
 /** The per-mode lap-machine factory, shared by the lap loop and the
  *  acceptance hooks (the acceptance family boots it at issue 0). Tests
  *  inject their own through TickDeps.openMachine. */
+/** Read the repo's AGENTS.md operating manual for a stage brief. Host/compose
+ *  stages read the checkout they are about to work in (worktree for implement
+ *  /review, source for plan); machine modes read the host source checkout
+ *  because the in-box clone path does not exist on this machine. */
+export function agentsDocForLap(
+  cfg: RepoConfig,
+  cwd: string,
+  stateDir: string,
+  onError?: (path: string, error: unknown) => void
+): string | null {
+  const dirs = isMachineMode(cfg.env.mode)
+    ? [sourceDir(stateDir, cfg.slug)]
+    : [cwd, sourceDir(stateDir, cfg.slug)];
+  return readAgentsDocFrom(dirs, onError)?.content ?? null;
+}
+
 export function openLapMachineFor(cfg: RepoConfig, issue: number, log: (m: string) => void, lapId: number, stateDir: string): LapMachineLike {
   switch (cfg.env.mode) {
     case "boxd":
@@ -516,6 +533,13 @@ export async function runLap(cfg: RepoConfig, stateDir: string, deps: TickDeps, 
       branch: branchName(n),
       base: cfg.default_branch,
       mode: cfg.env.mode,
+      agentsDoc: agentsDocForLap(cfg, cwd, stateDir, (p, e) =>
+        repoReceipt(
+          cfg.slug,
+          stateDir,
+          `AGENTS.md read failed (${p}): ${e instanceof Error ? e.message : String(e)} — continuing without the operating rules`
+        )
+      ),
       where:
         cfg.env.mode === "instabox"
           ? `your own ephemeral InstaBox machine "${machineNameFor(cfg.slug, n, lapId)}" — its own kernel and root; the clone of ${cfg.repo} lives at ${cfg.env.instabox.repo_dir}; gh and the toolchain are preinstalled and signed in`

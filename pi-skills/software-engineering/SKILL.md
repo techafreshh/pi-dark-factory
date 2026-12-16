@@ -8,8 +8,9 @@ description: How the factory expects code to be structured — module boundaries
 The factory's behavioral gates prove the product works. This skill is about
 the other half: keeping the codebase one an agent can still read, change and
 parallelize. Every lap is judged against it — verify measures line budgets,
-review judges responsibility boundaries, and the first issue of a product
-writes the repo's module map into `AGENTS.md`.
+review judges responsibility boundaries, and the repo's committed `AGENTS.md`
+(created at onboarding, or by the first issue for legacy repos) carries its
+module map into every lap stage's brief.
 
 ## The law
 
