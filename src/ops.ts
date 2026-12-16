@@ -1513,7 +1513,10 @@ async function slice(prdText: string, cfg: RepoConfig, max: number): Promise<Ret
     stage: "plan",
     system: "You decompose PRDs into build orders for an unattended software factory. Answer ONLY in the requested block format.",
     user: buildSlicerPrompt(prdText, max, { parallel: !!cfg.scheduling?.parallel, quality: cfg.quality, ui: cfg.ui }),
-    maxTokens: 16384,
+    // Subq Savant (and other reasoning models) spend reasoning tokens from
+    // this same budget before the answer; 16k left the slicer truncated/empty
+    // on a full PRD. modelchat caps it to the model's configured maxTokens.
+    maxTokens: 32768,
     reasoningEffort: "low",
     timeoutMs: SLICER_TIMEOUT_MS,
     label: "slicer",

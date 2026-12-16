@@ -7,7 +7,7 @@ import { sh } from "./sh";
 import type { RepoConfig } from "./types";
 
 /**
- * One-shot streaming chat completion through a provider's OpenAI-compatible
+ * One-shot streaming completion through a provider's OpenAI-compatible
  * endpoint — the shared transport for factory-side model helpers (the PRD
  * slicer and the onboarding DESIGN.md drafter). No tools and no agent harness:
  * plain HTTP via curl, for the two cliffs proven live:
@@ -18,6 +18,13 @@ import type { RepoConfig } from "./types";
  * 2. Bun.fetch -> Bun.serve streaming POST (client and keyrouter are both
  *    Bun) deadlocks the same way, even though curl against the identical
  *    endpoint streams fine — so this call shells out to curl.
+ *
+ * The request follows the provider's `api` dialect from models.json:
+ * `openai-responses` posts to `/responses` with `instructions`/`input`/
+ * `reasoning` (the Responses SSE events are parsed), everything else keeps
+ * the Chat Completions `/chat/completions` shape. A provider configured for
+ * Responses but sent Chat Completions either rejects the request outright
+ * (Meta) or runs a slower compatibility path (Subq).
  *
  * The provider key never rides curl's argv: curl reads it from a 600-mode
  * config file deleted in the same finally as the body/response temp files.
@@ -63,26 +70,147 @@ function escapeCurlConfigValue(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ");
 }
 
+export interface ModelChatProvider {
+  baseUrl: string;
+  api?: string;
+}
+
+export interface ModelChatRequest {
+  url: string;
+  body: Record<string, unknown>;
+}
+
+/** Build the streaming request for the provider's configured API dialect. */
+export function buildModelChatRequest(
+  provider: ModelChatProvider,
+  o: { model: string; system: string; user: string; maxTokens: number; reasoningEffort: string }
+): ModelChatRequest {
+  const base = provider.baseUrl.replace(/\/+$/, "");
+  if (provider.api === "openai-responses") {
+    return {
+      url: `${base}/responses`,
+      body: {
+        model: o.model,
+        instructions: o.system,
+        input: o.user,
+        max_output_tokens: o.maxTokens,
+        reasoning: { effort: o.reasoningEffort },
+        stream: true,
+      },
+    };
+  }
+  return {
+    url: `${base}/chat/completions`,
+    body: {
+      model: o.model,
+      max_tokens: o.maxTokens,
+      stream: true,
+      reasoning_effort: o.reasoningEffort,
+      messages: [
+        { role: "system", content: o.system },
+        { role: "user", content: o.user },
+      ],
+    },
+  };
+}
+
+function responsesOutputText(response: any): string {
+  if (typeof response?.output_text === "string") return response.output_text;
+  let text = "";
+  for (const item of Array.isArray(response?.output) ? response.output : []) {
+    if (item?.type !== "message") continue;
+    for (const part of Array.isArray(item.content) ? item.content : []) {
+      if (part?.type === "output_text" && typeof part.text === "string") text += part.text;
+    }
+  }
+  return text;
+}
+
+/** Extract streamed text from either dialect's SSE body (Chat Completions
+ *  chunks or Responses `response.output_text.delta` events), with the
+ *  Responses final `response.completed` payload as a non-delta fallback. */
+export function parseStreamedCompletion(raw: string): { text: string; error?: string } {
+  let text = "";
+  let completedText = "";
+  let error: string | undefined;
+  for (const rawLine of raw.split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    let ev: any;
+    try {
+      ev = JSON.parse(payload);
+    } catch {
+      continue; /* keep-alive or split frame */
+    }
+    if (ev?.type === "response.output_text.delta" && typeof ev.delta === "string") {
+      text += ev.delta;
+      continue;
+    }
+    if (ev?.type === "response.completed" || ev?.type === "response.done") {
+      const done = responsesOutputText(ev.response ?? ev);
+      if (done) completedText = done;
+      continue;
+    }
+    if (ev?.type === "response.incomplete") {
+      const reason = ev?.response?.incomplete_details?.reason ?? ev?.incomplete_details?.reason ?? "incomplete";
+      if (!error) error = `response incomplete (${reason})`;
+      const done = responsesOutputText(ev.response ?? ev);
+      if (done) completedText = done;
+      continue;
+    }
+    if (ev?.type === "response.failed" || ev?.type === "error") {
+      const msg = ev?.response?.error?.message ?? ev?.error?.message ?? ev?.message;
+      if (typeof msg === "string" && msg) error = msg;
+      continue;
+    }
+    // Chat Completions chunks: bare OpenAI shape and the pass pool's {"data":...} wrapper
+    const delta = ev?.choices?.[0]?.delta?.content ?? ev?.data?.choices?.[0]?.delta?.content;
+    if (typeof delta === "string" && delta) text += delta;
+  }
+  if (!text && completedText) text = completedText;
+  return error ? { text, error } : { text };
+}
+
 export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<string> {
   const label = opts.label ?? "chat";
   const timeoutMs = opts.timeoutMs ?? 900_000;
   const models = resolveModels(opts.cfg, opts.stage);
   const providers = JSON.parse(readFileSync(modelsJsonPath(), "utf8")) as {
-    providers: Record<string, { baseUrl?: string; apiKey?: unknown }>;
+    providers: Record<
+      string,
+      {
+        baseUrl?: string;
+        api?: string;
+        apiKey?: unknown;
+        models?: { id?: string; maxTokens?: number }[];
+      }
+    >;
   };
   const provider = providers.providers[models.base.provider];
   if (!provider?.baseUrl) throw new Error(`${label}: provider ${models.base.provider} has no baseUrl in ~/.pi/agent/models.json`);
   const apiKey = resolveProviderApiKey(models.base.provider, provider.apiKey, label);
-  const body = JSON.stringify({
-    model: models.base.model,
-    max_tokens: opts.maxTokens ?? 16384,
-    stream: true,
-    reasoning_effort: opts.reasoningEffort ?? "low",
-    messages: [
-      { role: "system", content: opts.system },
-      { role: "user", content: opts.user },
-    ],
-  });
+  // honor the model's configured output ceiling so a caller asking for a
+  // generous cap (reasoning + answer share it on Subq) never exceeds the
+  // model's own maxTokens
+  const modelEntry = (provider.models ?? []).find((m) => m?.id === models.base.model);
+  const requestedMax = opts.maxTokens ?? 16384;
+  const maxTokens =
+    typeof modelEntry?.maxTokens === "number" && modelEntry.maxTokens > 0
+      ? Math.min(requestedMax, Math.floor(modelEntry.maxTokens))
+      : requestedMax;
+  const req = buildModelChatRequest(
+    { baseUrl: provider.baseUrl, api: provider.api },
+    {
+      model: models.base.model,
+      system: opts.system,
+      user: opts.user,
+      maxTokens,
+      reasoningEffort: opts.reasoningEffort ?? "low",
+    }
+  );
+  const body = JSON.stringify(req.body);
   const safeLabel = label.replace(/[^a-z0-9_-]+/gi, "-").slice(0, 24) || "chat";
   const scratch = join(tmpdir(), `pdf-${safeLabel}`);
   mkdirSync(scratch, { recursive: true });
@@ -104,7 +232,7 @@ export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<st
     const res = await sh(
       [
         "curl", "-sN", "--max-time", String(Math.floor(timeoutMs / 1000)),
-        "-X", "POST", `${provider.baseUrl}/chat/completions`,
+        "-X", "POST", req.url,
         "--config", configFile,
         "--data-binary", `@${bodyFile}`, "-o", outFile,
       ],
@@ -114,21 +242,12 @@ export async function streamChatCompletion(opts: ChatCompletionOpts): Promise<st
       const detail = res.stderr.trim().slice(0, 300);
       throw new Error(`${label} curl exited ${res.code}${res.timedOut ? " (timed out)" : ""}${detail ? `: ${detail}` : ""}`);
     }
-    let text = "";
-    for (const rawLine of readFileSync(outFile, "utf8").split("\n")) {
-      const line = rawLine.trim();
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const ev = JSON.parse(payload) as any;
-        // both the bare OpenAI shape and the pass pool's {"data":{...}} wrapper
-        const delta = ev?.choices?.[0]?.delta?.content ?? ev?.data?.choices?.[0]?.delta?.content;
-        if (typeof delta === "string" && delta) text += delta;
-      } catch { /* keep-alive or split frame */ }
-    }
-    if (!text.trim()) throw new Error(`${label} failed: empty streamed completion (check provider quota/max_tokens)`);
-    return text;
+    const parsed = parseStreamedCompletion(readFileSync(outFile, "utf8"));
+    if (!parsed.text.trim())
+      throw new Error(
+        `${label} failed: ${parsed.error ?? "empty streamed completion (check provider quota/max_tokens)"}`
+      );
+    return parsed.text;
   } finally {
     for (const f of [bodyFile, configFile, outFile]) {
       try { rmSync(f); } catch {}
