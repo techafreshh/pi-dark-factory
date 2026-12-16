@@ -87,16 +87,31 @@ function readPools(stateDir: string) {
   }
 }
 
+/** Routes that wait on a model call, a scan or a test bench before sending
+ *  response headers. Bun's idleTimeout max is 255s; `server.timeout(req, 0)`
+ *  disables that per-request cap so a slow slice isn't cut off while the
+ *  server-side call is still running (the work has its own internal timeout). */
+export function isLongRunningRequest(method: string, path: string): boolean {
+  if (method === "POST" && path === "/models/providers") return true;
+  if (method === "GET" && /^\/session\//.test(path)) return true;
+  return (
+    method === "POST" &&
+    /^\/repos\/[^/]+\/(backlog|design|acceptance\/run|security\/scan|scenario\/test|prove-gates)$/.test(path)
+  );
+}
+
 export function startFactoryd(opts: FactorydOpts) {
   return Bun.serve({
     port: opts.port,
     // A model upsert can spend minutes smoking the candidate roster before
     // sending any bytes; Bun's default 10 s idleTimeout would close the
-    // request while the write still lands. 255 is Bun's maximum.
+    // request while the write still lands. 255 is Bun's maximum, and long
+    // routes below raise the per-request timeout with server.timeout().
     idleTimeout: 255,
-    async fetch(req) {
+    async fetch(req, server) {
       const url = new URL(req.url);
       const path = url.pathname;
+      if (isLongRunningRequest(req.method, path)) server.timeout(req, 0);
       const respond = (data: unknown, status = 200) =>
         new Response(JSON.stringify(data, null, 2), { status, headers: { "content-type": "application/json" } });
       const fail = (status: number, error: string) => respond({ error }, status);

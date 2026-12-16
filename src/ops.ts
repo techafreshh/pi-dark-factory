@@ -1498,7 +1498,10 @@ export async function opsSecurityScan(stateDir: string, slug: string): Promise<A
   }
 }
 
-const SLICER_TIMEOUT_MS = 900_000;
+// reasoning models can spend >10 minutes on a full PRD (Subq Savant's low
+// effort still reasons heavily before the first content delta); 30 minutes
+// covers the slowest provider while the HTTP route above has no idle cap
+const SLICER_TIMEOUT_MS = 1_800_000;
 
 /**
  * The slicer needs no tools and no agent harness — a single chat completion
