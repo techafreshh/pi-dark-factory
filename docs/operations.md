@@ -222,7 +222,8 @@ The roster itself is administered through the daemon (the dashboard's Models pag
 
 - `GET /models` — the live provider roster, keys stripped.
 - `POST /models/detect` — `{slug, providerId?, baseUrl?, api?, apiKey?}` fills a pasted model
-  slug's metadata for the dashboard form. Sources, in precedence order: the live roster's
+  slug's metadata for the dashboard form (`api` is an endpoint path such as `/chat/completions`,
+  `/responses` or `/messages`; legacy Pi dialect tokens are still accepted). Sources, in precedence order: the live roster's
   entry for `providerId`; the provider's own `/models` endpoint (OpenRouter and friends
   expose `context_length` / `max_completion_tokens`); **models.dev** (the public open-source
   catalog: `limit.context`, `limit.output`, `reasoning`, `reasoning_options[].values`,
@@ -237,11 +238,15 @@ The roster itself is administered through the daemon (the dashboard's Models pag
   overrides the catalog URL for an offline mirror or tests; the catalog is cached six hours
   per daemon process.
 - `POST /models/providers` — body
-  `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [{id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
-  The scoped dashboard key may create a **new** provider only with a literal inline `apiKey` and
-  an id that is neither a pi built-in nor present in `auth.json` (pi resolves those credentials
-  before models.json, so a colliding id could send one to the new host); `pi --list-models` is
-  also consulted so an id pi already reports as available is refused. Env references and
+  `{id, name?, baseUrl, api, apiKey? | apiKeyEnv?, models: [id | {id, contextWindow?, maxTokens?, reasoning?, thinkingLevelMap?, cost?, input?}], smoke?}`.
+  `api` is the endpoint path appended to `baseUrl` — `/chat/completions` (default), `/responses`
+  or `/messages` — shown and accepted as a path; the server translates it to Pi's dialect token
+  when writing `models.json`. A bare model-id string is enough for the basic form; metadata fields
+  are optional and auto-filled by detection when present. Legacy Pi tokens such as
+  `openai-completions` are still accepted on input. The scoped dashboard key may create a **new**
+  provider only with a literal inline `apiKey` and an id that is neither reported by pi's live
+  `--list-models` roster nor present in `auth.json` (pi resolves those credentials before
+  models.json, so a colliding id could send one to the new host). Env references and
   keyless/OAuth providers need the operator key; the dashboard may always edit an existing
   provider, add model rows and smoke them. `PDF_MODEL_HOSTS` in `factoryd.env` is an optional
   comma-separated host allowlist for dashboard-created providers (a leading `.` matches a
@@ -273,7 +278,7 @@ For env references or OAuth/built-in ids, use the operator route from the factor
 KEY=$(sudo grep '^FACTORY_API_KEY=' /home/factory/factoryd.env | cut -d= -f2-)
 curl -sS -X POST http://127.0.0.1:8077/models/providers \
   -H "x-api-key: $KEY" -H 'content-type: application/json' \
-  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"openai-completions",
+  -d '{"id":"my-provider","baseUrl":"https://api.example.com/v1","api":"/chat/completions",
        "apiKeyEnv":"MY_PROVIDER_KEY",
        "models":[{"id":"model-id","contextWindow":131072,"maxTokens":65536}],"smoke":true}'
 ```

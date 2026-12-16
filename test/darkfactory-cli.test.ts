@@ -453,9 +453,9 @@ describe("formatters", () => {
 
   test("models renders thinking support and the roster warning", () => {
     const s = formatModels({
-      providers: [{ name: "acme", api: "openai-completions", baseUrl: "https://x", models: [{ id: "m1", reasoning: true, contextWindow: 128000, thinking: { supported: ["low", "high"], unsupported: ["max"] } }] }],
+      providers: [{ name: "acme", api: "/chat/completions", baseUrl: "https://x", models: [{ id: "m1", reasoning: true, contextWindow: 128000, thinking: { supported: ["low", "high"], unsupported: ["max"] } }] }],
     });
-    expect(s).toContain("acme · openai-completions · https://x");
+    expect(s).toContain("acme · /chat/completions · https://x");
     expect(s).toContain("reasoning=yes · ctx=128000 · thinking: low,high (NOT: max)");
   });
 });

@@ -17,14 +17,20 @@ type DetectPhase = "idle" | "loading" | "done" | "error";
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-/** The three completion endpoints ZCode exposes. The stored values are pi's
- *  dialect tokens in models.json: `openai-completions` (ZCode calls it
- *  openai-chat-completions), `openai-responses` and `anthropic-messages`. */
+/** Completion endpoint paths — what the provider's docs call the endpoint.
+ *  The server translates paths to Pi's dialect tokens when it writes models.json. */
 const API_DIALECTS = [
-  { value: "anthropic-messages", label: "Anthropic Messages" },
-  { value: "openai-completions", label: "OpenAI Chat Completions" },
-  { value: "openai-responses", label: "OpenAI Responses" },
+  { value: "/chat/completions", label: "/chat/completions — Chat Completions" },
+  { value: "/responses", label: "/responses — Responses" },
+  { value: "/messages", label: "/messages — Anthropic Messages" },
 ] as const;
+const API_ALIASES: Record<string, string> = {
+  "openai-completions": "/chat/completions",
+  "openai-chat-completions": "/chat/completions",
+  "openai-responses": "/responses",
+  "anthropic-messages": "/messages",
+};
+const apiPath = (api: string) => API_ALIASES[api] ?? api;
 
 const THINKING_PRESETS: Record<"standard" | "deep" | "all", Record<string, string | null>> = {
   standard: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
@@ -100,7 +106,7 @@ function toggleThinking(
   return { map: next, custom: nextCustom };
 }
 
-const apiLabel = (api: string) => API_DIALECTS.find((d) => d.value === api)?.label ?? api;
+const apiLabel = (api: string) => apiPath(api);
 
 const emptyModel = (): DraftModel => ({
   id: "",
@@ -118,7 +124,7 @@ const emptyDraft = (): Draft => ({
   id: "",
   name: "",
   baseUrl: "",
-  api: "openai-completions",
+  api: "/chat/completions",
   keyMode: "inline",
   apiKey: "",
   apiKeyEnv: "",
@@ -131,7 +137,7 @@ function draftFor(p: ModelProvider): Draft {
     id: p.name,
     name: p.displayName ?? "",
     baseUrl: p.baseUrl,
-    api: p.api,
+    api: apiPath(p.api),
     keyMode: p.keySource === "env" ? "env" : "inline",
     apiKey: "",
     apiKeyEnv: p.keyEnv ?? "",
@@ -459,8 +465,8 @@ export function ModelsPage() {
                   ))}
                 </Select>
                 <span className="text-[11px] text-muted-foreground/70">
-                  The same three endpoints ZCode exposes. Stored as pi's dialect tokens:{" "}
-                  <code>anthropic-messages</code>, <code>openai-completions</code>, <code>openai-responses</code>.
+                  The endpoint path appended to the Base URL. Use <code>/chat/completions</code>, <code>/responses</code>{" "}
+                  or <code>/messages</code>; the server translates it to Pi's models.json dialect when saving.
                 </span>
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted-foreground">
