@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -44,14 +44,15 @@ function parseSections(text: string): { heading: string; body: string }[] {
   const lines = text.split("\n");
   const out: { heading: string; body: string }[] = [];
   let current: { heading: string; lines: string[] } | null = null;
-  let fence: string | null = null; // ``` or ~~~ while inside a fenced code block
+  let fence: string | null = null; // opening marker (char + length) while inside a fence
   for (const line of lines) {
     const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
     const wasInFence = fence !== null;
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (fence === null) fence = marker;
-      else if (marker[0] === fence[0]) fence = null;
+    if (fence === null) {
+      if (fenceMatch) fence = fenceMatch[1];
+    } else if (closing && closing[0] === fence[0] && closing.length >= fence.length) {
+      fence = null;
     }
     // a shell/python/etc. comment (`# comment`) inside a fence is code, not a
     // heading: parsing it as one truncates the section and can fake a section
@@ -71,10 +72,13 @@ function parseSections(text: string): { heading: string; body: string }[] {
 function closeOpenFence(text: string): string {
   let open: string | null = null;
   for (const line of text.split("\n")) {
-    const m = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (!m) continue;
-    if (open === null) open = m[1];
-    else if (m[1][0] === open[0]) open = null;
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+    if (open === null) {
+      if (fenceMatch) open = fenceMatch[1];
+    } else if (closing && closing[0] === open[0] && closing.length >= open.length) {
+      open = null;
+    }
   }
   return open ? `\n${open}` : "";
 }
@@ -188,25 +192,34 @@ export function formatAgentsDocForPrompt(content: string | null | undefined, max
   );
 }
 
+export type AgentsDocReadWarn = (path: string, error: unknown) => void;
+
 /** Read the operating rules from a checkout. Returns the first non-empty
- *  candidate in `AGENTS_MD_READ_PATHS` order. */
-export function readAgentsDoc(dir: string): { path: string; content: string } | null {
+ *  candidate in `AGENTS_MD_READ_PATHS` order. Missing candidates fall
+ *  through silently; any other read failure (permissions, a directory named
+ *  AGENTS.md, I/O) is reported through `onError` before trying the next one. */
+export function readAgentsDoc(dir: string, onError?: AgentsDocReadWarn): { path: string; content: string } | null {
   for (const rel of AGENTS_MD_READ_PATHS) {
     const p = join(dir, rel);
     try {
-      if (!existsSync(p)) continue;
       const content = readFileSync(p, "utf8");
       if (content.trim()) return { path: rel, content };
-    } catch {}
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") onError?.(p, e);
+    }
   }
   return null;
 }
 
 /** Read from the first directory that carries an operating-rules file. */
-export function readAgentsDocFrom(dirs: (string | null | undefined)[]): { path: string; content: string } | null {
+export function readAgentsDocFrom(
+  dirs: (string | null | undefined)[],
+  onError?: AgentsDocReadWarn
+): { path: string; content: string } | null {
   for (const dir of dirs) {
     if (!dir) continue;
-    const found = readAgentsDoc(dir);
+    const found = readAgentsDoc(dir, onError);
     if (found) return found;
   }
   return null;

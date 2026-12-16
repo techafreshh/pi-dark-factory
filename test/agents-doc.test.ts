@@ -109,6 +109,39 @@ describe("evaluateAgentsDoc", () => {
     expect(missing.issues.join(" ")).toContain("missing the Architecture section");
   });
 
+  test("nested fences follow CommonMark marker length (inner shorter fence does not close outer)", () => {
+    const nested = `# Agent operating rules — Toy
+
+## Project overview
+Toy product used by the factory tests with a nested code sample.
+
+## Tech stack
+TypeScript on Bun and SQLite.
+
+## Commands
+\`\`\`\`md
+Show a snippet:
+\`\`\`sh
+# Architecture
+bun test
+\`\`\`
+\`\`\`\`
+
+## Conventions and patterns
+Use named exports and fail closed on errors.
+
+## Do / Don't
+- Do add focused tests.
+- Don't grow past the budget.
+`;
+    const r = evaluateAgentsDoc(nested);
+    expect(r.pass).toBe(false);
+    expect(r.issues.join(" ")).toContain("missing the Architecture section");
+    expect(r.sections).not.toContain("Architecture");
+    expect(r.sections).toContain("Commands");
+    expect(r.sections).toContain("Do / Don't");
+  });
+
   test("rejects over-budget docs and obvious secret values", () => {
     const long = VALID + "\n" + "x".repeat(AGENTS_MD_MAX_CHARS);
     const r = evaluateAgentsDoc(long);
@@ -179,5 +212,16 @@ describe("readAgentsDoc / readAgentsDocFrom", () => {
     writeFileSync(join(withRules, "AGENTS.md"), "rules\n");
     expect(readAgentsDocFrom([empty, null, withRules])?.content).toBe("rules\n");
     expect(readAgentsDocFrom([empty])).toBeNull();
+  });
+
+  test("reports non-ENOENT read failures through onError before falling through", () => {
+    const d = tmp();
+    mkdirSync(join(d, "AGENTS.md")); // a directory makes readFileSync throw EISDIR
+    writeFileSync(join(d, "CLAUDE.md"), "fallback rules\n");
+    const warnings: { path: string; error: unknown }[] = [];
+    const found = readAgentsDoc(d, (path, error) => warnings.push({ path, error }));
+    expect(found).toEqual({ path: "CLAUDE.md", content: "fallback rules\n" });
+    expect(warnings.length).toBe(1);
+    expect(warnings[0].path).toContain("AGENTS.md");
   });
 });

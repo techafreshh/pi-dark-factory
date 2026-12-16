@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GhApi, CheckState } from "../src/gh";
 import type { CallStageFn } from "../src/tick";
-import { runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence, visualEvidenceInfraError } from "../src/tick";
+import { agentsDocForLap, runWithConcurrency, runChain, prepareRepo, tickRepo, shipVisualEvidence, visualEvidenceInfraError } from "../src/tick";
 import { InfraUnavailableError } from "../src/machine";
 import { buildReviewPrompt } from "../src/stages/review";
 import { parseRepoConfig } from "../src/config";
@@ -216,6 +216,43 @@ function makeCallStage(
     return okPi(verdict);
   };
 }
+
+describe("agentsDocForLap (stage brief reader)", () => {
+  const mkCfg = (mode: "host" | "instabox") =>
+    parseRepoConfig(
+      { repo: "acme/toy", slug: "toy", models: { default: { provider: "x", model: "y" } }, env: { mode } },
+      "test"
+    );
+
+  test("machine mode reads the host source checkout, ignoring the remote machine clone path", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "pdfagentslap-"));
+    try {
+      const src = join(stateDir, "repos", "toy", "source");
+      mkdirSync(src, { recursive: true });
+      writeFileSync(join(src, "AGENTS.md"), "source operating rules\n");
+      const doc = agentsDocForLap(mkCfg("instabox"), "/nonexistent/machine/repo", stateDir);
+      expect(doc).toBe("source operating rules\n");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("host mode prefers the worktree and falls back to source when the worktree has no manual", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "pdfagentslap-"));
+    try {
+      const src = join(stateDir, "repos", "toy", "source");
+      const wt = join(stateDir, "worktrees", "toy", "issue-1");
+      mkdirSync(src, { recursive: true });
+      mkdirSync(wt, { recursive: true });
+      writeFileSync(join(src, "AGENTS.md"), "source operating rules\n");
+      expect(agentsDocForLap(mkCfg("host"), wt, stateDir)).toBe("source operating rules\n");
+      writeFileSync(join(wt, "AGENTS.md"), "worktree operating rules\n");
+      expect(agentsDocForLap(mkCfg("host"), wt, stateDir)).toBe("worktree operating rules\n");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("tickRepo (real git, fake GitHub, fake Pi stages)", () => {
   test("happy path: intake → plan → implement → verify → review → merge, ledger closed", async () => {

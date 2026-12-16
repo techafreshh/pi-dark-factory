@@ -998,7 +998,11 @@ async function acceptanceWindow(
   const ledgerRow = deps.ledger.startStage(cfg.repo, 0, 0, "acceptance", 1, "acceptance");
   const outDir = args.machine ? "/tmp/pdf-e2e-out" : join(args.cwd, "e2e-out");
   const agentsDoc = readAgentsDocFrom(
-    args.machine ? [sourceDir(stateDir, slug)] : [args.cwd, sourceDir(stateDir, slug)]
+    args.machine ? [sourceDir(stateDir, slug)] : [args.cwd, sourceDir(stateDir, slug)],
+    (p, e) =>
+      deps.log(
+        `AGENTS.md read failed (${p}): ${e instanceof Error ? e.message : String(e)} — continuing without the operating rules`
+      )
   )?.content ?? null;
   const prompt = buildAcceptancePrompt(cfg, {
     prd: args.prd,
