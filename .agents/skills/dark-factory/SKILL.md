@@ -157,25 +157,28 @@ recommendation**: always write the config with the chosen mode
 | `host` | single-tenant repo; deps already on the host; quickest | nothing | plain processes on the factory host (inside the container on the Docker install); no isolation from that host; Docker is only whatever the VPS has, and its containers outlive the lap; avoid with outside contributors |
 | `compose` | the repo already owns a compose file and the product needs its db/cache | Docker on the host; the compose file publishes the scenario ports on `127.0.0.1` | stages run inside the product's own compose service — the agent can reach those services but **cannot create new containers** (no docker socket); root-equivalent docker group; unavailable on the Docker install path |
 | `instabox` | **the default machine lane; Docker inside** — choose it when the implement agent must start services (db/cache/queue/browser) | `INSTABOX_API_KEY`; `"snapshot": "shared-base"` | entry tier ≈ 5 concurrent machines |
-| `boxd` | you need more concurrency than instabox, or already run boxd; **no Docker in the base** | `BOXD_API_KEY`; `shared-base` | use an embedded DB (SQLite/PGlite) or bake the service; verify any nested-Docker claim; a repo still on the literal `factory-base-boxd-r1` lacks node and Chrome |
-| `daytona` | already paying for Daytona; **no Docker in the base** | `DAYTONA_API_KEY` with sandbox+snapshot write/delete scopes; `shared-base` | Tier 1/2 egress allowlist; ≈ 5 two-vCPU sandboxes |
-| `e2b` | already paying for E2B; single-process or embedded-DB apps; **no Docker in the base** | `E2B_API_KEY`; `shared-base` | Hobby caps continuous runtime at 1 h and 10 concurrent; keep stage timeouts under ~50 min |
-| `instavm` | spill-over or last resort; **no Docker** | `INSTAVM_API_KEY` **and a card on file even on Free**; per-repo bake (no shared base) | young platform; 3 GiB snapshot build disk; egress unverified |
-| `docker-cloud` | **Docker inside**; the Docker install (no host KVM), or no local images; per-lap isolation | `DOCKER_ID` + `DOCKER_PAT` with `sandbox:use`; `shared-base` | metered (~$0.14/h); default 10 attempts/day; the janitor is account-scoped |
+| `boxd` | you need more concurrency than instabox, or already run boxd; **Docker Engine + Compose are preinstalled** | `BOXD_API_KEY`; `shared-base` | a repo still on the literal `factory-base-boxd-r1` lacks node and Chrome |
+| `daytona` | already paying for Daytona; **Docker in the shared base** | `DAYTONA_API_KEY` with sandbox+snapshot write/delete scopes; `shared-base` | Tier 1/2 egress allowlist; ≈ 5 two-vCPU sandboxes; run `pdf-docker-up` if the daemon is down (the base is image-seeded because snapshot-seeded sandboxes are unprivileged) |
+| `e2b` | already paying for E2B; single-process or embedded-DB apps; **Docker in the shared base** | `E2B_API_KEY`; `shared-base` | Hobby caps continuous runtime at 1 h and 10 concurrent; keep stage timeouts under ~50 min; if the daemon is not up, run `pdf-docker-up` |
+| `instavm` | spill-over or last resort; **no shared base** (Docker only if you bake it) | `INSTAVM_API_KEY` **and a card on file even on Free**; per-repo bake | young platform; 3 GiB snapshot build disk; egress unverified |
+| `docker-cloud` | **Docker inside**; the Docker install (no host KVM), or no local images; per-lap isolation | `DOCKER_ID` + `DOCKER_PAT` with `sandbox:use`; `shared-base` | metered (~$0.14/h); default 10 attempts/day; the janitor is account-scoped; `docker exec` may see the sandbox fs, not the container's |
 
 **Docker and services — ask before choosing the mode.** Will the implement
 agent need to start services (Postgres/MySQL, Redis, a queue, a browser farm)
-while it develops? If yes, choose a lane with a working Docker daemon:
-**`instabox`** (the default) or **`docker-cloud`**. Those are the lanes where
-the agent can `docker run` / `docker compose up` exactly like a laptop agent.
-`e2b`, `boxd`, `daytona` and `instavm` do **not** ship Docker in the dev base —
-use an embedded database (SQLite/PGlite), bake the service into the snapshot,
-or move the repo to a Docker lane; verify any nested-Docker claim with the
-gating smoke before relying on it. `compose` only exposes the product's own
-compose services; it does not give the agent a general Docker daemon. `host`
-has no isolation and its containers outlive the lap, so it is not a Docker
-lane for development. A product that only needs an embedded database does not
-need Docker at all — `e2b`/`boxd`/`daytona` are fine for it.
+while it develops? If yes, any machine lane on `shared-base` can do it: every
+dev base bakes **Docker Engine + Compose** (`instabox`'s template, `boxd`'s
+image and the `docker-cloud` kit ship it already; `daytona`/`e2b` get it from
+the bake), so the agent can `docker run` / `docker compose up` exactly like a
+laptop agent. On `e2b` and `daytona` the platform's init may not start the
+daemon after a snapshot restore: run `/usr/local/bin/pdf-docker-up` first
+(idempotent) or make the scenario `setup` do it. Docker Cloud has a known
+`docker exec` caveat.
+`instavm` has no shared base — add the Docker install to `env.instavm.bake` if
+the product needs containers there and gate it with the platform smoke.
+`compose` only exposes the product's own compose services; it does not give
+the agent a general Docker daemon. `host` has no isolation and its containers
+outlive the lap, so it is not a Docker lane for development. A product that
+only needs an embedded database does not need Docker at all.
 
 **Policy.** First apply the Docker rule above. Then, if a machine-platform key
 is available, prefer a machine mode: `instabox` is the default lane, `boxd`

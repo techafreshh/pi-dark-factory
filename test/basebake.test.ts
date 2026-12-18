@@ -66,6 +66,19 @@ describe("the dev-base toolchain script", () => {
     expect(script).toContain("bun.sh/install");
   });
 
+  test("installs Docker Engine + Compose on every lane and a daemon starter for laps", () => {
+    // the base is what makes `docker compose up` possible inside a lap on a
+    // platform whose seed does not already ship Docker (daytona/e2b)
+    expect(script).toContain("https://get.docker.com");
+    expect(script).toContain("apt_install docker.io");
+    expect(script).toContain("docker compose version");
+    // snapshots capture disk, not processes: the helper starts the daemon
+    // after a restore where the init does not
+    expect(script).toContain("pdf-docker-up");
+    expect(script).toContain("PDF_DOCKER_WAIT");
+    expect(script).toContain("nohup dockerd");
+  });
+
   test("global npm tools install to /usr/local, not a package-local prefix", () => {
     // boxd's nvm prefix is off the stage PATH; an install that "succeeds"
     // there leaves pi/penthera missing at smoke time (2026-11-25)
@@ -85,7 +98,7 @@ describe("the dev-base toolchain script", () => {
   });
 
   test("smokes every tool and fails loudly instead of snapshotting a half-provisioned box", () => {
-    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "PI_OK", "DEV_TOOLS_OK"]) {
+    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "DEV_TOOLS_OK"]) {
       expect(script).toContain(marker);
     }
     expect(script).toContain("exit 32");
@@ -100,6 +113,8 @@ describe("the dev-base toolchain script", () => {
       "GO_OK go version go1.27.1 linux/amd64",
       "GH_OK gh version 2.102.0 (2026-10-01)",
       "BUN_OK 1.4.4",
+      "DOCKER_OK Docker version 28.3.3, build abc",
+      "COMPOSE_OK 2.39.1",
       "PI_OK pi 1.4.0",
       "PENTHERA_OK penthera 2.4.0",
     ].join("\n");
@@ -107,6 +122,8 @@ describe("the dev-base toolchain script", () => {
     expect(s).toContain("node v22.23.5");
     expect(s).toContain("go1.27.1");
     expect(s).toContain("gh version 2.102.0");
+    expect(s).toContain("Docker version 28.3.3");
+    expect(s).toContain("compose 2.39.1");
     expect(s).toContain("pi 1.4.0");
     expect(s).toContain("/opt/pdf-e2e");
   });

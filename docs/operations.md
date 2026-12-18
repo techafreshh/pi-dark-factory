@@ -91,7 +91,8 @@ bun src/foreman.ts backlog <slug> --prd <path>  # PRD → ordered GitHub issues 
                                                  #   [--max N] [--dry-run]
 bun src/foreman.ts bake <slug>                  # machine repo: build its golden snapshot
 bun src/foreman.ts base bake --platform <p> --name <n>  # bake a shared DEV base (instabox |
-                                                 # boxd | daytona | e2b): node/python/go/pi +
+                                                 # boxd | daytona | e2b | docker-cloud):
+                                                 # node/python/go/pi + Docker Engine/Compose +
                                                  # e2e Chromium + penthera, recorded per platform
 bun src/foreman.ts base list                    # aliases and their per-platform snapshots
 bun src/foreman.ts unblock <slug> <issue>        # [--prune] drop the ledger row (± PR/branch/worktree)
@@ -145,8 +146,10 @@ factory's janitor can reap the `pdf-*` lap sandboxes it cannot account for.
 A shared dev base (`foreman base bake`) is recorded under
 `base-snapshot.json` → `shared-base.platforms.<platform>`; repos say
 `"snapshot": "shared-base"` and each platform resolves its own physical snapshot. The
-contents (node/python/go/pi, e2e Chromium, penthera) are summarized in the entry and shown
-by `foreman base list` / `dark-factory doctor`.
+contents (node/python/go/pi, Docker Engine + Compose, e2e Chromium, penthera) are summarized
+in the entry and shown by `foreman base list` / `dark-factory doctor`. The base installs
+`/usr/local/bin/pdf-docker-up`, an idempotent daemon starter for laps on platforms whose init
+does not launch `dockerd` itself.
 
 ### PR screenshot evidence
 

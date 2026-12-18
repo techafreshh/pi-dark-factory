@@ -4,9 +4,10 @@
  *
  * A repo's golden snapshot is per-repo and enriches a base with the repo's
  * own deps. This module bakes the BASE itself: the toolchain every lap needs
- * before any repo-specific install (node, python, go, git, gh, bun, pi) plus
- * the acceptance toolchain the verify gate and the drain walk need (Chromium,
- * the e2e runner, agent-browser) and the security scanner (penthera). One
+ * before any repo-specific install (node, python, go, git, gh, bun, Docker
+ * Engine + Compose, pi) plus the acceptance toolchain the verify gate and the
+ * drain walk need (Chromium, the e2e runner, agent-browser) and the security
+ * scanner (penthera). One
  * versioned snapshot per platform, stored under `shared-base.platforms.<p>`
  * in state/base-snapshot.json; repos point at the alias `shared-base` and
  * every platform resolves its own physical name.
@@ -14,8 +15,8 @@
  * Seeds come from what the provider already ships, not from a bare image:
  *   instabox  template agent-browser  (Debian 13: node/python/go/rust/java/
  *             bun/docker/gh/chrome/agents — see https://instabox.sh/docs/limits)
- *   boxd      the default Ubuntu 24.04 image (node/python/go/git/chrome/agents;
- *             https://boxd.sh/faq)
+ *   boxd      the default Ubuntu 24.04 image (node/python/go/git/chrome/agents
+ *             and Docker Engine + Compose; https://boxd.sh/faq)
  *   daytona   snapshot daytona-medium (Python + Node, 2 vCPU/4 GiB/8 GiB)
  *   e2b       template base / fromBaseImage() (Debian: python/node/git/gh)
  *
@@ -65,7 +66,7 @@ export const BASE_SEEDS: Record<BasePlatform, BaseSeed> = {
   boxd: {
     kind: "image",
     value: "",
-    label: "boxd default image (Ubuntu 24.04: node/python/go/git/chrome)",
+    label: "boxd default image (Ubuntu 24.04: node/python/go/git/chrome; Docker Engine + Compose preinstalled)",
   },
   daytona: {
     kind: "snapshot",
@@ -116,6 +117,9 @@ const DEV_TOOLS_INSTALL = [
   `  command -v "$bin" >/dev/null 2>&1`,
   `}`,
   `for t in git curl ca-certificates jq; do command -v "$t" >/dev/null 2>&1 || apt_install "$t"; done`,
+  // the browser bake below calls `sudo -n` literally; a minimal Debian image
+  // (Daytona's ubuntu seed) has no sudo at all, so even root fails there
+  `command -v sudo >/dev/null 2>&1 || apt_install sudo`,
   `command -v gcc >/dev/null 2>&1 || apt_install build-essential`,
   `command -v python3 >/dev/null 2>&1 || apt_install python3 python3-pip python3-venv`,
   // pi/e2e need Node 22.22.3+ or 24.8+; a major-only check left the Docker
@@ -171,6 +175,38 @@ const DEV_TOOLS_INSTALL = [
   `  install_global bun bun || (curl -fsSL https://bun.sh/install | bash) || true`,
   `  [ -x "$HOME/.bun/bin/bun" ] && $SUDO ln -sf "$HOME/.bun/bin/bun" /usr/local/bin/bun || true`,
   `fi`,
+  // docker: every machine lane must be able to run the product's services in
+  // containers (a scenario's `docker compose up` database, an agent checking
+  // its product against a real dependency). The instabox template, boxd and
+  // the Docker Cloud shell kit already ship it; daytona and e2b get it here.
+  // get.docker.com is Docker's own installer (it enables the service where an
+  // init exists); the distro package is the fallback when that host is blocked.
+  `if ! command -v docker >/dev/null 2>&1; then`,
+  `  echo "BASE_TOOLS: installing Docker Engine"`,
+  `  (curl -fsSL https://get.docker.com | $SUDO sh) >/dev/null 2>&1 || apt_install docker.io || true`,
+  `fi`,
+  // compose v2 plugin: docker.io from older releases ships only the legacy binary
+  `if command -v docker >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then`,
+  `  apt_install docker-compose-v2 >/dev/null 2>&1 || apt_install docker-compose-plugin >/dev/null 2>&1 || apt_install docker-compose >/dev/null 2>&1 || true`,
+  `fi`,
+  // the daemon is a PROCESS: a snapshot captures disk only. Start it for the
+  // smoke, and leave an idempotent starter for laps on platforms whose init
+  // does not launch dockerd itself (the instabox/boxd/docker-cloud seeds do).
+  `cat > /tmp/pdf-docker-up <<'PDF_DOCKER_UP'`,
+  `#!/bin/sh`,
+  `# start the Docker daemon if it is not already answering (idempotent)`,
+  `docker info >/dev/null 2>&1 && exit 0`,
+  `if command -v systemctl >/dev/null 2>&1; then systemctl start docker >/dev/null 2>&1 || true; fi`,
+  `if command -v service >/dev/null 2>&1; then service docker start >/dev/null 2>&1 || true; fi`,
+  `docker info >/dev/null 2>&1 && exit 0`,
+  `if command -v dockerd >/dev/null 2>&1; then nohup dockerd >/tmp/pdf-dockerd.log 2>&1 & fi`,
+  `i=0`,
+  `while [ "$i" -lt "\${PDF_DOCKER_WAIT:-30}" ]; do docker info >/dev/null 2>&1 && exit 0; sleep 1; i=$((i+1)); done`,
+  `exit 1`,
+  `PDF_DOCKER_UP`,
+  `$SUDO install -m 755 /tmp/pdf-docker-up /usr/local/bin/pdf-docker-up 2>/dev/null || cp /tmp/pdf-docker-up /usr/local/bin/pdf-docker-up 2>/dev/null || true`,
+  `rm -f /tmp/pdf-docker-up`,
+  `command -v docker >/dev/null 2>&1 && { pdf-docker-up || true; }`,
   // pi itself: every machine-mode stage execs $PI_BIN, and the stage driver
   // does not ship the binary — the snapshot is the only place it can live
   `install_global @earendil-works/pi-coding-agent pi`,
@@ -190,6 +226,15 @@ const DEV_TOOLS_SMOKE = [
   `go version >/dev/null 2>&1 && echo "GO_OK $(go version)" || { echo GO_MISSING; fail=1; }`,
   `gh --version >/dev/null 2>&1 && echo "GH_OK $(gh --version | head -1)" || { echo GH_MISSING; fail=1; }`,
   `bun --version >/dev/null 2>&1 && echo "BUN_OK $(bun --version)" || { echo BUN_MISSING; fail=1; }`,
+  // the binary is required; a daemon that cannot start in the bake box is a
+  // platform limit (container sandboxes), not a broken base — the lap starts it
+  `if command -v docker >/dev/null 2>&1; then`,
+  `  if docker info >/dev/null 2>&1; then echo "DOCKER_OK $(docker --version)"; else echo "DOCKER_NO_DAEMON $(docker --version) (run pdf-docker-up in the lap)"; fi`,
+  `  if docker compose version >/dev/null 2>&1; then echo "COMPOSE_OK $(docker compose version --short 2>/dev/null || echo v2)"; else echo COMPOSE_MISSING; fi`,
+  `else`,
+  `  echo DOCKER_MISSING`,
+  `  fail=1`,
+  `fi`,
   `pi --version >/dev/null 2>&1 && echo "PI_OK $(pi --version 2>&1 | head -1)" || { echo PI_MISSING; fail=1; }`,
   `penthera --version >/dev/null 2>&1 && echo "PENTHERA_OK $(penthera --version 2>&1 | head -1)" || { echo PENTHERA_MISSING; fail=1; }`,
   `[ "$fail" -eq 0 ] || { echo "DEV_TOOLS_FAILED: a required tool did not install (see the *_MISSING markers above)"; exit 32; }`,
@@ -222,6 +267,9 @@ export function summarizeBase(seed: BaseSeed, raw: string): string {
     grab("GIT"),
     grab("GH"),
     grab("BUN") && `bun ${grab("BUN")}`,
+    grab("DOCKER") && grab("DOCKER"),
+    grab("COMPOSE") && `compose ${grab("COMPOSE")}`,
+    raw.includes("DOCKER_NO_DAEMON") && "docker installed (daemon not running in the bake box)",
     grab("PI") && grab("PI"),
     grab("PENTHERA") && grab("PENTHERA"),
     "e2e toolchain + Chromium at /opt/pdf-e2e",
@@ -531,7 +579,14 @@ async function bakeDaytonaBase(
     ttlMinutes: Math.max(60, Math.floor(Number(process.env.PDF_DAYTONA_TTL_MINUTES ?? 180))),
   };
   if (seed.kind === "snapshot") spec.snapshot = seed.value;
-  else if (seed.kind === "image" && seed.value) spec.image = seed.value;
+  else if (seed.kind === "image" && seed.value) {
+    spec.image = seed.value;
+    // image-based Daytona sandboxes are privileged (a Docker daemon can run
+    // inside; a snapshot-based one is an unprivileged container), but the
+    // platform default is small. The dev toolchain + Chromium + Docker need
+    // room; a snapshot seed already carries its resources.
+    spec.resources = { cpu: 2, memory: 4, disk: 10 };
+  }
   // an explicit image seed with no value means the provider's default dev
   // snapshot, not a registry image named "daytona-medium"
   else spec.snapshot = "daytona-medium";
