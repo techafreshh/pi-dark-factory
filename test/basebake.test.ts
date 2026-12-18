@@ -77,6 +77,11 @@ describe("the dev-base toolchain script", () => {
     expect(script).toContain("pdf-docker-up");
     expect(script).toContain("PDF_DOCKER_WAIT");
     expect(script).toContain("nohup dockerd");
+    // the lap user is not root on every lane (e2b: "user"): the starter must
+    // elevate, and hand the root-owned socket over
+    expect(script).toContain(`$SUDO nohup dockerd`);
+    expect(script).toContain(`chown "$(id -u):$(id -g)" /var/run/docker.sock`);
+    expect(script).toContain("PDF_DOCKER_UP_OK");
   });
 
   test("global npm tools install to /usr/local, not a package-local prefix", () => {
