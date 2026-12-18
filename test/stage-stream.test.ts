@@ -11,8 +11,10 @@ import { SH_STDOUT_CAP } from "../src/sh";
 
 const SPEC = { provider: "acme", model: "m1" } as any;
 
-/** Run the in-box condenser script the way STAGE_DRIVER does, returning the
- *  summary + compact transcript. */
+/** Run the in-box condenser script with the test runner's own runtime
+ *  (STAGE_DRIVER uses node in-box; the script is plain CommonJS over node
+ *  builtins, and the driver's node path has its own e2e test below). Returns
+ *  the summary + compact transcript. */
 function runCondense(rawJsonl: string) {
   const dir = mkdtempSync(join(tmpdir(), "pdf-condense-"));
   const script = join(dir, "condense.cjs");
@@ -21,7 +23,7 @@ function runCondense(rawJsonl: string) {
   const summary = join(dir, "summary.json");
   writeFileSync(script, STAGE_CONDENSE_JS);
   writeFileSync(raw, rawJsonl);
-  const r = spawnSync("node", [script, raw, compact, summary], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [script, raw, compact, summary], { encoding: "utf8" });
   expect(r.status).toBe(0);
   const summaryText = readFileSync(summary, "utf8");
   const compactText = readFileSync(compact, "utf8");
@@ -208,6 +210,19 @@ describe("stage stream condensation", () => {
     if (outcome.kind === "provider_error") expect(outcome.error).toContain("402");
   });
 
+  test("a valid but empty summary also falls back to the transcript", () => {
+    // a condenser bug that emits {assistantText:null,usage:null,errorHint:null}
+    // must not turn real transcript content into an empty outcome
+    const emptySummary = JSON.stringify({ assistantText: null, usage: null, errorHint: null });
+    const stdout =
+      `PDFRC=0\n${STAGE_SUMMARY_PREFIX}${emptySummary}\n` +
+      JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "transcript still wins" }] } }) +
+      "\n";
+    const { outcome } = outcomeFromRun({ code: 0, stdout, stderr: "", timedOut: false }, SPEC);
+    expect(outcome.kind).toBe("ok");
+    if (outcome.kind === "ok") expect(outcome.text).toBe("transcript still wins");
+  });
+
   test("malformed summary falls back to transcript parsing", () => {
     expect(parseStageSummary(`${STAGE_SUMMARY_PREFIX}{not json`)).toBeNull();
     const stdout =
@@ -226,7 +241,10 @@ describe("stage stream condensation", () => {
     expect(STAGE_SUMMARY_MAX_BYTES + STAGE_TRANSCRIPT_MAX_BYTES + 100_000).toBeLessThan(4_000_000);
   });
 
-  test("STAGE_DRIVER end-to-end: bash + heredoc + node produce a bounded summary frame", () => {
+  // the driver's in-box condenser runs on node; a dev host without node cannot
+  // exercise that path (the script itself is covered above with the test runtime)
+  const hasNode = spawnSync("node", ["--version"], { encoding: "utf8" }).status === 0;
+  test.skipIf(!hasNode)("STAGE_DRIVER end-to-end: bash + heredoc + node produce a bounded summary frame", () => {
     const dir = mkdtempSync(join(tmpdir(), "pdf-driver-"));
     const home = join(dir, "home");
     const repo = join(dir, "repo");

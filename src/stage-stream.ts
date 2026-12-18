@@ -35,8 +35,9 @@ export const STAGE_SUMMARY_MAX_BYTES = 900_000;
 
 /** Byte budget for the condensed transcript that follows the summary. The
  *  worst-case stage stdout is summary + transcript + frames (~1.8 MB), below
- *  the smallest transport cap in the fleet (the untouched 2 MB ssh reader in
- *  sh.ts) as well as the 4 MB exec-wrapper/Docker Cloud SDK caps. The header
+ *  the smallest transport cap in the fleet (the 2 MB ssh reader,
+ *  SH_STDOUT_CAP in sh.ts) as well as the 4 MB exec-wrapper/Docker Cloud SDK
+ *  caps. The header
  *  summary is independent of this: even a clipped transcript never changes
  *  the parsed outcome. */
 export const STAGE_TRANSCRIPT_MAX_BYTES = 900_000;
@@ -44,7 +45,13 @@ export const STAGE_TRANSCRIPT_MAX_BYTES = 900_000;
 export const STAGE_SUMMARY_PREFIX = "PDFSUMMARY ";
 
 /** The in-box node script. Self-contained (no imports beyond node builtins)
- *  because it is written to a temp file inside the sandbox. */
+ *  because it is written to a temp file inside the sandbox.
+ *
+ *  KEEP IN SYNC with src/pievents.ts: the summary must reproduce
+ *  parseEventStream exactly — usage precedence message_end > turn_end >
+ *  agent_end (never a mixture), cache read/write folded into input, reasoning
+ *  into output, and only real assistant text may become the final answer.
+ *  test/stage-stream.test.ts asserts the two agree on its fixtures. */
 export const STAGE_CONDENSE_JS = [
   `"use strict";`,
   `const fs = require("node:fs");`,

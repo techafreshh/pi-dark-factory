@@ -444,7 +444,12 @@ export function outcomeFromRun(res: ShRes, spec: ModelSpec): { outcome: PiOutcom
     if (line.trim().length > 0) jsonl.push(line);
   }
   const raw = jsonl.join("\n") + (jsonl.length ? "\n" : "");
-  const parsed = summary ?? parseEventStream(jsonl);
+  // a summary that carries nothing is not authoritative: fall back to the
+  // transcript so a condenser bug can never turn real output into "empty"
+  const parsed =
+    summary && (summary.assistantText !== null || summary.usage || summary.errorHint !== null)
+      ? summary
+      : parseEventStream(jsonl);
   if (marker.startsWith("PDFGATE=")) {
     const detail = res.stderr.trim().split("\n").slice(-6).join(" | ").slice(0, 400);
     // a gate failure from a model that produced ZERO output tokens is a
