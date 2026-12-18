@@ -27,6 +27,7 @@ import { killTree, sh } from "./sh";
 import { readGitIdentity } from "./env";
 import { buildPiArgs, type PiOutcome } from "./pi";
 import { parseEventStream } from "./pievents";
+import { STAGE_CONDENSE_JS, STAGE_SUMMARY_PREFIX, parseStageSummary } from "./stage-stream";
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { dirname } from "node:path";
 import { InstaBox, machineNameFor, type InstaMachine, type InstaSshToken } from "./instabox";
@@ -186,7 +187,29 @@ export const STAGE_DRIVER = [
   `fi`,
   `echo "$MARK"`,
   `if [ "$RC" -ne 0 ]; then tail -c 1200 "$D/pi.err" >&2; fi`,
-  `cat "$D/pi.jsonl"`,
+  // Outcomes must survive bounded stdout captures (ssh sh() and the exec
+  // wrappers/SDKs cap stage stdout). pi's JSONL event stream is huge because
+  // every thinking/tool delta carries a full envelope; catting it directly
+  // let a long stage lose its final message_end to the capture cap (kintsugi
+  // #84, repoint #1, 2026-12-17). Condense in-box: an authoritative one-line
+  // PDFSUMMARY frame goes right after the marker (stdout's head), followed by
+  // a bounded transcript for sessions/forensics. Node is guaranteed by pi's
+  // own npm install; without it fall back to the old raw stream.
+  `if command -v node >/dev/null 2>&1; then`,
+  `  cat > "$D/condense.cjs" <<'PDF_CONDENSE_JS'`,
+  ...STAGE_CONDENSE_JS.split("\n"),
+  `PDF_CONDENSE_JS`,
+  `  if node "$D/condense.cjs" "$D/pi.jsonl" "$D/compact.jsonl" "$D/summary.json"; then`,
+  `    printf '${STAGE_SUMMARY_PREFIX}'`,
+  `    cat "$D/summary.json"`,
+  `    echo`,
+  `    cat "$D/compact.jsonl"`,
+  `  else`,
+  `    cat "$D/pi.jsonl"`,
+  `  fi`,
+  `else`,
+  `  cat "$D/pi.jsonl"`,
+  `fi`,
 ].join("\n");
 
 /** Which host env vars ride into the machine for every stage (keys, GH token).
@@ -408,9 +431,25 @@ export function outcomeFromRun(res: ShRes, spec: ModelSpec): { outcome: PiOutcom
     };
   }
   const marker = lines[markerIdx].trim();
-  const jsonl = lines.slice(markerIdx + 1).filter((l) => l.trim().length > 0);
+  // new stage drivers emit an authoritative summary right after the marker
+  // (stdout's head, so bounded captures keep it even if the transcript is
+  // clipped). Old drivers/tests emit plain JSONL only — parse that as before.
+  let summary: ReturnType<typeof parseStageSummary> = null;
+  const jsonl: string[] = [];
+  for (const line of lines.slice(markerIdx + 1)) {
+    if (line.startsWith(STAGE_SUMMARY_PREFIX)) {
+      if (!summary) summary = parseStageSummary(line);
+      continue;
+    }
+    if (line.trim().length > 0) jsonl.push(line);
+  }
   const raw = jsonl.join("\n") + (jsonl.length ? "\n" : "");
-  const parsed = parseEventStream(jsonl);
+  // a summary that carries nothing is not authoritative: fall back to the
+  // transcript so a condenser bug can never turn real output into "empty"
+  const parsed =
+    summary && (summary.assistantText !== null || summary.usage || summary.errorHint !== null)
+      ? summary
+      : parseEventStream(jsonl);
   if (marker.startsWith("PDFGATE=")) {
     const detail = res.stderr.trim().split("\n").slice(-6).join(" | ").slice(0, 400);
     // a gate failure from a model that produced ZERO output tokens is a

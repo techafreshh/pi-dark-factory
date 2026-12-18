@@ -19,7 +19,11 @@ export interface ShRes {
   timedOut: boolean;
 }
 
-const OUT_CAP = 2_000_000;
+/** Generic subprocess stdout/stderr capture cap. Machine stage drivers emit
+ *  a self-bounded summary + transcript well under this (stage-stream.ts);
+ *  keep the invariant pinned in test/stage-stream.test.ts. */
+export const SH_STDOUT_CAP = 2_000_000;
+const OUT_CAP = SH_STDOUT_CAP;
 
 export function killTree(pid: number) {
   try {
