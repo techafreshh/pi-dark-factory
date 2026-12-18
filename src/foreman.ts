@@ -46,9 +46,10 @@ Commands:
   base list                           shared base aliases and their per-platform snapshots
   base bake --platform <p> --name <n> bake a shared DEV base on instabox | boxd | daytona |
                                          e2b | docker-cloud from the provider's richest
-                                         stock image: node, python, go, git, gh, bun, pi,
-                                         Chromium + the e2e toolchain and penthera; records
-                                         it as shared-base.platforms.<p>
+                                         stock image: node, python, go, git, gh, bun,
+                                         Docker Engine + Compose, pi, Chromium + the e2e
+                                         toolchain and penthera (plus pdf-docker-up);
+                                         records it as shared-base.platforms.<p>
                                          [--seed <value>] [--seed-kind template|snapshot|image|kit]
                                          [--alias <alias>]
 

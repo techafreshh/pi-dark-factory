@@ -95,7 +95,7 @@ default.
 |---|---|---|---|
 | 1 | Model per stage (plan / implement / review, fallbacks)? | `models.*` | strong implement + review, cheaper plan; ids from `dark-factory models` |
 | 2 | Where do laps run? | `env.mode` | a machine mode when a platform key exists; `host` only for a single-tenant repo |
-| 2b | Will the implement agent need Docker/services (a database, cache, queue) while it develops? | `env.mode` | **yes → `instabox` (default) or `docker-cloud`**; no → `e2b`/`boxd`/`daytona` are fine for an embedded DB or no services |
+| 2b | Will the implement agent need Docker/services (a database, cache, queue) while it develops? | `env.mode` | **yes → any machine lane on `shared-base`** (instabox is the default; on daytona/e2b run `pdf-docker-up` if the daemon is down); no → any lane is fine |
 | 3 | Which CI checks gate a merge? | `merge.required_checks` | `["*"]` (every reported check; fail-closed when workflows exist); `[]` disables |
 | 4 | How many attempts before an issue blocks? | `attempts` | `3` |
 | 5 | Daily implement-attempt ceiling? | `limits.daily_attempts` | `60`; docker-cloud `10`; `0` = none |
@@ -138,44 +138,49 @@ one patch, then read the effective config back.
   say what it costs: the factory will keep appending to the god file.
 - **Docker and services (question 2b) — ask this before `env.mode`.** A
   product whose dev loop needs a real database, cache, queue or browser farm
-  needs a lane with Docker. Only `instabox` (the `agent-browser` template) and
-  `docker-cloud` (the `shell` kit) give the agent a working Docker daemon
-  inside the disposable machine. `e2b`, `boxd`, `daytona` and `instavm` shared
-  bases carry **no Docker**: use an embedded database (SQLite/PGlite), bake
-  the service into a per-repo snapshot, or move the repo to a Docker lane.
-  Never assume nested Docker works on those platforms without the gating
-  smoke. `compose` gives the agent the product's own compose services through
-  the compose network but no general Docker daemon; `host` has no isolation
-  and its containers outlive the lap. An embedded database needs no Docker at
-  all.
+  needs Docker. Every machine lane's shared dev base bakes **Docker Engine +
+  Compose** (instabox's `agent-browser` template, boxd's image and the
+  docker-cloud `shell` kit already ship it; daytona and e2b get it from the
+  bake), so the agent can `docker run` / `docker compose up`. On e2b and
+  daytona a snapshot restores disk, not processes: when `docker info` fails,
+  run `/usr/local/bin/pdf-docker-up` (idempotent) or put it in the scenario
+  `setup`. `instavm` has no shared base: add the Docker install to
+  `env.instavm.bake` if the product needs containers there. `compose` gives
+  the agent the product's own compose services through the compose network
+  but no general Docker daemon; `host` has no isolation and its containers
+  outlive the lap. An embedded database needs no Docker at all.
 - **`env.mode`.** The decision table and policy are in
   [SKILL.md](../SKILL.md). Mechanics and caveats:
   - `instabox` (use `"snapshot": "shared-base"`; the per-platform dev base
     already carries node/python/go/gh/pi/e2e, and the template has **Docker
     inside** — the default lane for service-heavy repos).
-  - `boxd` (use `"snapshot": "shared-base"`. **No Docker in the base** — pair
-    it with an embedded DB or bake the service. A repo still on the old
-    literal `factory-base-boxd-r1` gets bun, git, gh and python3 but no node
-    or Chrome).
+  - `boxd` (use `"snapshot": "shared-base"`. Docker Engine + Compose are
+    preinstalled on every boxd machine. A repo still on the old literal
+    `factory-base-boxd-r1` gets bun, git, gh and python3 but no node or
+    Chrome).
   - `daytona` (needs `DAYTONA_API_KEY`; use `"snapshot": "shared-base"` — the
-    per-platform dev base. **No Docker in the base.** Without it, `foreman
-    bake` builds a baseline from `node:22-bookworm`, which has node and git
-    but not the rest).
-  - `e2b` (needs `E2B_API_KEY`; use `"snapshot": "shared-base"`. **No Docker
-    in the base** — fine for single-process or embedded-DB apps. Hobby caps
-    sandboxes at 1 h continuous and 10 concurrent, so keep
-    `timeouts.stage_minutes` under ~50).
+    per-platform dev base is image-seeded and privileged, carrying Docker
+    Engine + Compose. If `docker info` fails in a lap, run
+    `/usr/local/bin/pdf-docker-up`. Without a base, `foreman bake` builds a
+    baseline from `node:22-bookworm`, which has node and git but not the
+    rest).
+  - `e2b` (needs `E2B_API_KEY`; use `"snapshot": "shared-base"` — Docker
+    Engine + Compose included. If `docker info` fails in a lap, run
+    `/usr/local/bin/pdf-docker-up`. Hobby caps sandboxes at 1 h continuous
+    and 10 concurrent, so keep `timeouts.stage_minutes` under ~50).
   - `instavm` (needs `INSTAVM_API_KEY` **and a card on file even on Free**;
-    **no Docker**; no shared dev base — its snapshot build disk is capped at
-    3 GiB, so keep it lean and per-repo; run the gating smoke before trusting
-    it with laps — operator-run, `docs/execution-modes.md`).
+    no shared dev base — its snapshot build disk is capped at 3 GiB, so keep
+    it lean and per-repo; add a Docker install to `env.instavm.bake` if the
+    product needs containers; run the gating smoke before trusting it with
+    laps — operator-run, `docs/execution-modes.md`).
   - `docker-cloud` (needs `DOCKER_ID` + `DOCKER_PAT` with the `sandbox:use`
     permission; use `"snapshot": "shared-base"`. **Docker inside** the shell
-    kit. No host KVM and it works in the Compose stack too. Because each lap
-    is a metered sandbox-hour, leave `limits.daily_attempts` at the mode's
-    default 10 (or lower) and use the `ttl_minutes` delete-on-timeout bound
-    (default 120, max 1440); the account network policy is separate from
-    local policy).
+    kit, with a known caveat: `docker exec` can see the sandbox filesystem
+    instead of the container's. No host KVM and it works in the Compose stack
+    too. Because each lap is a metered sandbox-hour, leave
+    `limits.daily_attempts` at the mode's default 10 (or lower) and use the
+    `ttl_minutes` delete-on-timeout bound (default 120, max 1440); the
+    account network policy is separate from local policy).
   - `compose` (stages run as root in the repo's own `docker-compose.yml`
     worker; until one exists, `env.image` must carry the toolchain, e.g.
     `node:22`). The agent can reach the compose network's services but
@@ -308,9 +313,10 @@ are not the fleet's dev base.
 `env.<platform>.snapshot` names a base alias
 (`state/base-snapshot.json` resolves it per platform), and `doctor` prints what
 each alias resolves to per platform. `shared-base` is the operator's shared dev
-base: node, python3, go, git, gh, bun, pi, Chromium + the e2e toolchain and
-penthera, baked once per platform with `foreman base bake` (instabox, boxd,
-daytona, e2b, docker-cloud). A repo on `shared-base` needs **no bake**.
+base: node, python3, go, git, gh, bun, Docker Engine + Compose, pi, Chromium +
+the e2e toolchain and penthera, baked once per platform with `foreman base
+bake` (instabox, boxd, daytona, e2b, docker-cloud). A repo on `shared-base`
+needs **no bake**.
 Ask whether the repo's dependencies fit `shared-base`; if not, plan a
 per-repo `foreman bake SLUG` before the first lap. The bake layers on the
 configured alias, saves `<slug>-base` and switches the repo's config to it.

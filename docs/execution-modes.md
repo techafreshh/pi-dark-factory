@@ -248,13 +248,15 @@ platform is never handed to another platform's API (the "snapshot not found" cla
 | platform | seed | what the bake adds |
 |---|---|---|
 | instabox | template `agent-browser` | pi; the template already has node/python/go/rust/java/bun/docker/gh/chrome |
-| boxd | default Ubuntu 24.04 image | pi + gh if absent; the image already has node/python/go/git/chrome |
-| daytona | snapshot `daytona-medium` | Go, gh, Bun, pi; the snapshot already has Python + Node |
-| e2b | `base` / `fromBaseImage()` | Go, Bun, pi; the base already has python/node/git/gh |
-| docker-cloud | bundled `shell` kit | Node 22+, gh, Go, Bun, pi, Chromium/e2e, penthera; the kit already has python/git/docker CLI |
+| boxd | default Ubuntu 24.04 image | pi + gh if absent; the image already has node/python/go/git/chrome and Docker Engine + Compose |
+| daytona | snapshot `daytona-medium` | Go, gh, Bun, Docker Engine + Compose, pi; the snapshot already has Python + Node |
+| e2b | `base` / `fromBaseImage()` | Go, Bun, Docker Engine + Compose, pi; the base already has python/node/git/gh |
+| docker-cloud | bundled `shell` kit | Node 22+, gh, Go, Bun, Docker Engine + Compose, pi, Chromium/e2e, penthera; the kit already has python/git/docker CLI |
 
-Every base also gets the acceptance toolchain (`/opt/pdf-e2e`: Chromium, the `e2e` runner,
-agent-browser, with a headless launch smoke) and the pinned `penthera` scanner. The in-box
+Every base also gets Docker Engine + Compose (the `pdf-docker-up` helper starts the daemon
+where the platform's init does not), the acceptance toolchain (`/opt/pdf-e2e`: Chromium,
+the `e2e` runner, agent-browser, with a headless launch smoke) and the pinned `penthera`
+scanner. The in-box
 smoke checks node, python3, go, git, gh, bun, pi and penthera, and the bake fails loudly
 (exit 32 for a missing tool, 31 for a browser) instead of snapshotting a half-provisioned
 box. InstaVM is excluded: its snapshot build disk is capped at 3 GiB, so that lane stays
@@ -269,6 +271,32 @@ refuses to overwrite an alias or a shared base's physical snapshot, so it can ne
 pollute the fleet base. Use the shared base alone for the toolchain; bake only when this
 repo needs its own environment layer. `foreman base list` shows what each alias resolves
 to per platform.
+
+### Containers inside a lap
+
+Every machine base carries Docker Engine + Compose, so a lap can `docker run` / `docker compose
+up` the product's services like a laptop agent. What differs is the daemon:
+
+- **instabox, boxd, docker-cloud** boot with a working daemon (their images ship Docker and start
+  it at boot).
+- **e2b** restores a snapshot's disk, not its processes. If `docker info` fails, run
+  `/usr/local/bin/pdf-docker-up` (idempotent: it tries `systemctl`/`service`, then starts
+  `dockerd`) before the first `docker` command. A scenario `setup` that needs containers should
+  call it first (the e2b base's bake smoke reached the daemon: `DOCKER_OK`).
+- **daytona** depends on the sandbox's class: one restored from a *snapshot* seed (e.g.
+  `daytona-medium`) is an unprivileged container (`CapEff: 0`, no Docker socket), while an
+  *image*-seeded sandbox is privileged and can run `dockerd`. The fleet's Daytona base is
+  therefore baked from an image (`ubuntu:24.04`, 2 vCPU / 4 GiB / 10 GiB): run
+  `/usr/local/bin/pdf-docker-up` when `docker info` fails, then containers work (verified
+  2026-12-18 with `docker run hello-world`).
+- **docker-cloud** runs container main processes fine, but `docker exec` (and
+  `docker compose exec`, healthchecks) can see the sandbox filesystem instead of the target
+  container's.
+- **instavm** has no shared base (3 GiB snapshot build disk). Add the Docker install to
+  `env.instavm.bake` if the product needs containers there, and gate it with the platform smoke.
+
+Size a Docker box generously where the platform lets you choose: Daytona recommends at least
+2 vCPU / 4 GiB for Docker-in-Docker; E2B at least 2 CPU / 2 GB.
 
 ### Gating smoke — before trusting a new platform
 
