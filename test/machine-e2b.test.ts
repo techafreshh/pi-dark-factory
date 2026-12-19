@@ -32,14 +32,15 @@ function stubClient(opts: { stdout?: string; rc?: number; runError?: Error; crea
         const entry: any = { cmd, o, stdin: "" };
         calls.run.push(entry);
         if (opts.runError) throw opts.runError;
-        const nonce = String(cmd).match(/PDFO-([a-z0-9]+)-START/)![1];
+        const nonceM = String(cmd).match(/PDFO-([a-z0-9]+)-START/);
+        const nonce = nonceM ? nonceM[1] : "noframe";
         const rc = opts.rc ?? 0;
-        const stdout = `PDFRC-${nonce}:${rc}\nPDFO-${nonce}-START\n${opts.stdout ?? "hello"}\nPDFO-${nonce}-END\nPDFE-${nonce}-START\n\nPDFE-${nonce}-END`;
+        const stdout = nonceM ? `PDFRC-${nonce}:${rc}\nPDFO-${nonce}-START\n${opts.stdout ?? "hello"}\nPDFO-${nonce}-END\nPDFE-${nonce}-START\n\nPDFE-${nonce}-END` : "";
         // the stdin transport runs in the background so the payload can be
         // streamed in after start; wait() returns the framed result.
         if (o?.stdin) {
           return {
-            sendStdin: async (d: string) => { entry.stdin += d; entry.sends = (entry.sends ?? 0) + 1; },
+            sendStdin: async (d: string | Uint8Array) => { entry.stdin += typeof d === "string" ? d : Buffer.from(d).toString("utf8"); entry.sends = (entry.sends ?? 0) + 1; },
             closeStdin: async () => { entry.closed = true; },
             wait: async () => ({ exitCode: rc, stdout, stderr: "" }),
           };
@@ -126,6 +127,23 @@ describe("e2bBash", () => {
     expect(calls.run[0].sends).toBe(3); // 256 KB chunks
     expect(calls.run[0].closed).toBe(true);
   });
+
+  test("an oversized script is uploaded over stdin and launched from a file", async () => {
+    // a script is one argv element too: a screenshot upload (shipVisualEvidence)
+    // embeds the PNG's base64 in the script and blew the same 128 KB limit
+    const { client, calls } = stubClient();
+    const sbx = await client.create("t", { timeoutMs: 1000, metadata: {} });
+    const bigScript = "echo " + "y".repeat(200_000);
+    const res = await e2bBash(sbx, bigScript, { timeoutMs: 9000 });
+    expect(res.code).toBe(0);
+    expect(calls.run[0].cmd).toMatch(/^cat > \/tmp\/\.pdf-script-/);
+    expect(calls.run[0].stdin).toBe(bigScript);
+    // the launcher wrapper carries the script path, not the script: the
+    // wrapper's own payload stays small
+    const encoded = calls.run[1].cmd.match(/printf %s '([^']+)' > \$U\.b64/)![1]!;
+    expect(Buffer.from(encoded, "base64").toString("utf8")).toContain("bash /tmp/.pdf-script-");
+    expect(calls.run[1].cmd.length).toBeLessThan(bigScript.length / 2);
+  });
 });
 
 describe("E2bLapMachine", () => {
@@ -202,17 +220,20 @@ describe("stage protocol over stdin", () => {
 
   test("plan bootstraps the clone (the lap's first stage), runs without gates, and is reset after", async () => {
     const runs = await run("plan");
-    expect(runs.length).toBe(2); // bootstrap, then the stage
-    expect(runs[0].o.envs).toBeUndefined();
-    const env = stageEnv(runs[1]);
+    // the bootstrap script itself is oversized, so it is uploaded over stdin
+    // and launched from a file: upload, bootstrap, then the stage
+    expect(runs.length).toBe(3);
+    expect(runs[0].cmd).toMatch(/^cat > /);
+    expect(runs[1].o.envs).toBeUndefined();
+    const env = stageEnv(runs.at(-1));
     expect(env).toContain("export PDF_GATES=0\n");
     expect(env).toContain("export PDF_RESTORE=1\n");
   });
 
   test("implement bootstraps and gates, and keeps its work", async () => {
     const runs = await run("implement");
-    expect(runs.length).toBe(2);
-    const env = stageEnv(runs[1]);
+    expect(runs.length).toBe(3);
+    const env = stageEnv(runs.at(-1));
     expect(env).toContain("export PDF_GATES=1\n");
     expect(env).toContain("export PDF_RESTORE=0\n");
   });

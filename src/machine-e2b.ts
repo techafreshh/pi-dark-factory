@@ -97,14 +97,41 @@ export function e2bTtlMs(): number {
 /** stdin chunks stay well under any gRPC message limit. */
 const STDIN_CHUNK = 256 * 1024;
 
+/** Scripts above this ride stdin instead of argv. MAX_ARG_STRLEN is ~128 KB
+ *  per argument; the wrapper base64s the script (4/3) around it. */
+const SCRIPT_INLINE_MAX = 60_000;
+
+/** Run `cmd` with `input` on its stdin, in the background (a foreground run()
+ *  resolves only after the command exits, leaving nowhere to send data). */
+async function runWithStdin(
+  sbx: { commands: { run(cmd: string, opts?: any): Promise<any> } },
+  cmd: string,
+  input: string,
+  timeoutMs: number,
+  env?: Record<string, string>
+): Promise<any> {
+  const handle = await raceDeadline(
+    sbx.commands.run(cmd, { timeoutMs: timeoutMs + 30_000, envs: env, stdin: true, background: true }),
+    timeoutMs + 45_000
+  );
+  const bytes = Buffer.from(input, "utf8");
+  for (let i = 0; i < bytes.length; i += STDIN_CHUNK) await handle.sendStdin(bytes.subarray(i, i + STDIN_CHUNK));
+  // the payload can exit the moment it reads the last byte; closing the stdin
+  // of an already-finished process answers not_found, not an error
+  await handle.closeStdin().catch(() => {});
+  return raceDeadline(handle.wait(), timeoutMs + 45_000);
+}
+
 /** Run a script inside an E2B sandbox. Same ShRes shape as every other
  *  transport. rc 124 = in-box deadline (timedOut), 125 = wrapper failed.
  *
- *  `input` feeds the script's stdin instead of an env var: a single env value
+ *  Anything large rides stdin instead of argv: a single env value or script
  *  over the kernel's MAX_ARG_STRLEN (~128 KB) makes the E2B exec fail with
  *  "[invalid_argument] error starting process … argument list too long"
- *  (verified 2026-12-19), and a stage's env file + prompt easily exceed that.
- *  stdin is a stream, so it has no such limit. */
+ *  (verified 2026-12-19). `input` is the stage wire payload; an oversized
+ *  `script` (a screenshot upload, a repo bootstrap) is written to a file
+ *  first and launched from there. stdin is a stream, so it has no such
+ *  limit. */
 export async function e2bBash(
   sbx: { commands: { run(cmd: string, opts?: any): Promise<any> } },
   script: string,
@@ -112,23 +139,21 @@ export async function e2bBash(
 ): Promise<ShRes> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
   const nonce = Math.random().toString(36).slice(2, 8);
-  const wrapped = execWrapper(Buffer.from(script, "utf8").toString("base64"), timeoutMs, nonce, { keepStdin: opts.input !== undefined });
+  let effective = script;
+  if (Buffer.byteLength(script, "utf8") > SCRIPT_INLINE_MAX) {
+    const path = `/tmp/.pdf-script-${nonce}.sh`;
+    const up = await runWithStdin(sbx, `cat > ${path}`, script, 60_000);
+    if ((up?.exitCode ?? 1) !== 0)
+      throw new InfraUnavailableError(`e2b script upload failed (exit ${up?.exitCode ?? "?"})`, "ssh");
+    effective = `bash ${path}; rc=$?; rm -f ${path}; exit $rc`;
+  }
+  const wrapped = execWrapper(Buffer.from(effective, "utf8").toString("base64"), timeoutMs, nonce, { keepStdin: opts.input !== undefined });
   let raw: any;
   try {
     // /bin/bash -l -c runs the string; server kill rides +30s behind the
     // in-box deadline so rc 124 owns the timeout verdict
     if (opts.input !== undefined) {
-      // stdin is only available on a background handle: a foreground run()
-      // resolves after the command exits, leaving nowhere to send the data.
-      const handle = await raceDeadline(
-        sbx.commands.run(wrapped, { timeoutMs: timeoutMs + 30_000, envs: opts.env, stdin: true, background: true }),
-        timeoutMs + 45_000
-      );
-      for (let i = 0; i < opts.input.length; i += STDIN_CHUNK) await handle.sendStdin(opts.input.slice(i, i + STDIN_CHUNK));
-      // the payload can exit the moment it reads the last byte; closing the
-      // stdin of an already-finished process answers not_found, not an error
-      await handle.closeStdin().catch(() => {});
-      raw = await raceDeadline(handle.wait(), timeoutMs + 45_000);
+      raw = await runWithStdin(sbx, wrapped, opts.input, timeoutMs, opts.env);
     } else {
       raw = await raceDeadline(sbx.commands.run(wrapped, { timeoutMs: timeoutMs + 30_000, envs: opts.env }), timeoutMs + 45_000);
     }
