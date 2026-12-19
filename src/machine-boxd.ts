@@ -45,8 +45,12 @@ export function boxdClientFromEnv(): Boxd {
 
 /** The in-box exec wrapper. Proven live 2026-11-07: rc/out/err propagate,
  *  the deadline TERM→KILLs the whole group, zero orphans, streams always EOF. */
-export function execWrapper(payloadB64: string, timeoutMs: number, nonce: string): string {
+export function execWrapper(payloadB64: string, timeoutMs: number, nonce: string, opts: { keepStdin?: boolean } = {}): string {
   const deadline = Date.now() + timeoutMs; // box clocks are NTP'd real time
+  // piping the script into bash consumes the command's stdin; a caller that
+  // streams data to the payload (e2b stage payloads) needs the script on disk
+  // so the payload inherits stdin
+  const run = opts.keepStdin ? `base64 -d $U.b64 > $U.sh; bash $U.sh` : `base64 -d $U.b64 | bash`;
   return `
 set -u
 # exec hands the box a minimal env — no login shell, so ~/.bun/bin (pi) is
@@ -55,7 +59,7 @@ set -u
 export PATH="$HOME/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 U=/tmp/.pdf-${nonce}-$$
 printf %s '${payloadB64}' > $U.b64
-setsid bash -c "base64 -d $U.b64 | bash > $U.out 2> $U.err; echo \\$? > $U.rc" &
+setsid bash -c "${run} > $U.out 2> $U.err; echo \\$? > $U.rc" ${opts.keepStdin ? "0<&0" : ""} &
 WP=$!
 PG=$(ps -o pgid= -p $WP 2>/dev/null | tr -d ' ')
 DEAD=${deadline}
@@ -77,7 +81,7 @@ echo "PDFE-${nonce}-START"
 head -c ${STDERR_CAP} $U.err 2>/dev/null
 echo
 echo "PDFE-${nonce}-END"
-rm -f $U.b64 $U.out $U.err $U.rc
+rm -f $U.b64 $U.sh $U.out $U.err $U.rc
 `;
 }
 

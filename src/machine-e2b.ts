@@ -34,11 +34,12 @@ import {
   InfraUnavailableError,
   isInfraTransportText,
   outcomeFromRun,
+  STAGE_DRIVER,
   type LapMachineLike,
   type MachineStageResult,
   type ShRes,
 } from "./machine";
-import { execWrapper, parseWrap, raceDeadline, stageScriptFor } from "./machine-boxd";
+import { execWrapper, parseWrap, raceDeadline } from "./machine-boxd";
 import { machineNameFor } from "./instabox";
 import { resolveSnapshotName } from "./sharedbase";
 import { buildPiArgs } from "./pi";
@@ -93,21 +94,44 @@ export function e2bTtlMs(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_TTL_MS;
 }
 
+/** stdin chunks stay well under any gRPC message limit. */
+const STDIN_CHUNK = 256 * 1024;
+
 /** Run a script inside an E2B sandbox. Same ShRes shape as every other
- *  transport. rc 124 = in-box deadline (timedOut), 125 = wrapper failed. */
+ *  transport. rc 124 = in-box deadline (timedOut), 125 = wrapper failed.
+ *
+ *  `input` feeds the script's stdin instead of an env var: a single env value
+ *  over the kernel's MAX_ARG_STRLEN (~128 KB) makes the E2B exec fail with
+ *  "[invalid_argument] error starting process … argument list too long"
+ *  (verified 2026-12-19), and a stage's env file + prompt easily exceed that.
+ *  stdin is a stream, so it has no such limit. */
 export async function e2bBash(
   sbx: { commands: { run(cmd: string, opts?: any): Promise<any> } },
   script: string,
-  opts: { timeoutMs?: number; env?: Record<string, string> } = {}
+  opts: { timeoutMs?: number; env?: Record<string, string>; input?: string } = {}
 ): Promise<ShRes> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
   const nonce = Math.random().toString(36).slice(2, 8);
-  const wrapped = execWrapper(Buffer.from(script, "utf8").toString("base64"), timeoutMs, nonce);
+  const wrapped = execWrapper(Buffer.from(script, "utf8").toString("base64"), timeoutMs, nonce, { keepStdin: opts.input !== undefined });
   let raw: any;
   try {
     // /bin/bash -l -c runs the string; server kill rides +30s behind the
     // in-box deadline so rc 124 owns the timeout verdict
-    raw = await raceDeadline(sbx.commands.run(wrapped, { timeoutMs: timeoutMs + 30_000, envs: opts.env }), timeoutMs + 45_000);
+    if (opts.input !== undefined) {
+      // stdin is only available on a background handle: a foreground run()
+      // resolves after the command exits, leaving nowhere to send the data.
+      const handle = await raceDeadline(
+        sbx.commands.run(wrapped, { timeoutMs: timeoutMs + 30_000, envs: opts.env, stdin: true, background: true }),
+        timeoutMs + 45_000
+      );
+      for (let i = 0; i < opts.input.length; i += STDIN_CHUNK) await handle.sendStdin(opts.input.slice(i, i + STDIN_CHUNK));
+      // the payload can exit the moment it reads the last byte; closing the
+      // stdin of an already-finished process answers not_found, not an error
+      await handle.closeStdin().catch(() => {});
+      raw = await raceDeadline(handle.wait(), timeoutMs + 45_000);
+    } else {
+      raw = await raceDeadline(sbx.commands.run(wrapped, { timeoutMs: timeoutMs + 30_000, envs: opts.env }), timeoutMs + 45_000);
+    }
   } catch (e: any) {
     // CommandExitError carries the CommandResult — the wrapper's framed
     // output is still in stdout; only a transport-shaped failure is infra
@@ -153,12 +177,15 @@ export async function callE2bStage(
       cwd: "",
       binary: "pi",
     } as any);
-    const env = {
-      PDF_L_ENV: `PDFENV ${Buffer.from(o.envFile, "utf8").toString("base64")}`,
-      PDF_L_ARGS: `PDFARGS ${Buffer.from(piArgs.join("\0"), "utf8").toString("base64")}`,
-      PDF_L_PROMPT: `PDFPROMPT ${Buffer.from(o.prompt, "utf8").toString("base64")}`,
-    };
-    const res = await e2bBash(sbx, stageScriptFor(), { timeoutMs: o.timeoutMs, env });
+    // the ssh wire protocol (three stdin lines) instead of env vars: E2B
+    // cannot exec a process whose env carries one value over ~128 KB
+    const payload =
+      [
+        `PDFENV ${Buffer.from(o.envFile, "utf8").toString("base64")}`,
+        `PDFARGS ${Buffer.from(piArgs.join("\0"), "utf8").toString("base64")}`,
+        `PDFPROMPT ${Buffer.from(o.prompt, "utf8").toString("base64")}`,
+      ].join("\n") + "\n";
+    const res = await e2bBash(sbx, STAGE_DRIVER, { timeoutMs: o.timeoutMs, input: payload });
     const r = outcomeFromRun(res, spec);
     tried.push({
       spec,

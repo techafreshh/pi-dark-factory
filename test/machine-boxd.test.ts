@@ -18,7 +18,16 @@ describe("execWrapper", () => {
     expect(w).toContain("echo 124 > $U.rc"); // the deadline's timeout verdict
     expect(w).toContain(`PDFRC-${N}:`);
     expect(w).toContain(`PDFO-${N}-START`);
-    expect(w).toContain(`rm -f $U.b64 $U.out $U.err $U.rc`);
+    expect(w).toContain(`rm -f $U.b64 $U.sh $U.out $U.err $U.rc`);
+  });
+
+  test("keepStdin runs the script from a file and keeps stdin attached for the payload", () => {
+    // piping the script into bash consumes stdin; a payload streamed over
+    // stdin (e2b stage payloads) needs both the file form and the explicit
+    // redirect that defeats the shell's /dev/null for background jobs
+    const w = execWrapper("ZWNjaCBoaQ==", 5000, N, { keepStdin: true });
+    expect(w).toContain("base64 -d $U.b64 > $U.sh; bash $U.sh");
+    expect(w).toContain("0<&0 &");
   });
 });
 

@@ -29,11 +29,21 @@ function stubClient(opts: { stdout?: string; rc?: number; runError?: Error; crea
     template,
     commands: {
       run: async (cmd: string, o: any) => {
-        calls.run.push({ cmd, o });
+        const entry: any = { cmd, o, stdin: "" };
+        calls.run.push(entry);
         if (opts.runError) throw opts.runError;
         const nonce = String(cmd).match(/PDFO-([a-z0-9]+)-START/)![1];
         const rc = opts.rc ?? 0;
         const stdout = `PDFRC-${nonce}:${rc}\nPDFO-${nonce}-START\n${opts.stdout ?? "hello"}\nPDFO-${nonce}-END\nPDFE-${nonce}-START\n\nPDFE-${nonce}-END`;
+        // the stdin transport runs in the background so the payload can be
+        // streamed in after start; wait() returns the framed result.
+        if (o?.stdin) {
+          return {
+            sendStdin: async (d: string) => { entry.stdin += d; entry.sends = (entry.sends ?? 0) + 1; },
+            closeStdin: async () => { entry.closed = true; },
+            wait: async () => ({ exitCode: rc, stdout, stderr: "" }),
+          };
+        }
         if (rc !== 0) {
           // CommandExitError implements CommandResult and is THROWN on non-zero
           const e: any = new Error(`exited with code ${rc}`);
@@ -100,6 +110,22 @@ describe("e2bBash", () => {
     const sbx = await client.create("t", { timeoutMs: 1000, metadata: {} });
     expect(e2bBash(sbx, "true")).rejects.toThrow(InfraUnavailableError);
   });
+
+  test("an oversized payload rides stdin in chunks instead of one giant env value", async () => {
+    // MAX_ARG_STRLEN: an env value over ~128 KB makes fork/exec fail with
+    // "argument list too long" (the kintsugi review-stage loop, 2026-12-19)
+    const { client, calls } = stubClient();
+    const sbx = await client.create("t", { timeoutMs: 1000, metadata: {} });
+    const input = "x".repeat(600_000);
+    const res = await e2bBash(sbx, "cat", { timeoutMs: 9000, input });
+    expect(res.code).toBe(0);
+    expect(calls.run[0].o.envs).toBeUndefined();
+    expect(calls.run[0].o.stdin).toBe(true);
+    expect(calls.run[0].o.background).toBe(true);
+    expect(calls.run[0].stdin).toBe(input);
+    expect(calls.run[0].sends).toBe(3); // 256 KB chunks
+    expect(calls.run[0].closed).toBe(true);
+  });
 });
 
 describe("E2bLapMachine", () => {
@@ -159,9 +185,13 @@ describe("E2bLapMachine", () => {
   });
 });
 
-describe("stage protocol over exec env", () => {
+describe("stage protocol over stdin", () => {
   const canned = `BOOTSTRAP_OK\nPDFRC=0\n${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "PI_OK" }] } })}\n`;
-  const stageEnv = (run: any) => Buffer.from(String(run.o.envs.PDF_L_ENV).replace(/^PDFENV /, ""), "base64").toString("utf8");
+  const stageEnv = (run: any) => {
+    const line = String(run.stdin).split("\n").find((l) => l.startsWith("PDFENV "));
+    if (!line) throw new Error("no PDFENV line on stdin");
+    return Buffer.from(line.slice("PDFENV ".length), "base64").toString("utf8");
+  };
   const run = async (stage: "plan" | "implement" | "review") => {
     const { client, calls } = stubClient({ stdout: canned });
     const m = new E2bLapMachine(e2bCfg(), 11, () => {}, 3, undefined, client);
