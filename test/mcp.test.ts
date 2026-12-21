@@ -106,6 +106,7 @@ describe("mcp config", () => {
     });
     expect(ctx).toContain("MCP servers configured: ui");
     expect(ctx).toContain("mcp__<server>__<tool>");
+    expect(ctx).toContain("primary discovery/lookup path");
   });
 
   test("mcpConfigPath honours the PDF_PI_MCP_CONFIG seam", () => {

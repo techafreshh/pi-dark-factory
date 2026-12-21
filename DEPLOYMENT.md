@@ -46,10 +46,10 @@ grep -q ".local/node/bin" ~factory/.profile || sed -i '1i export PATH="$HOME/.lo
 # Bun (official installer, needs unzip)
 curl -fsSL https://bun.sh/install | bash
 
-# Pi
+# Pi (>= 1.3 is required: built-in MCP is the fleet's primary catalog path)
 npm install -g @earendil-works/pi-coding-agent
 pi --version
-pi mcp --help >/dev/null || echo "pi lacks built-in MCP — upgrade to >= 1.3"
+pi mcp --help >/dev/null || { echo "pi >= 1.3 with built-in MCP is required"; exit 1; }
 
 # git + gh + curl (+ ssh for instabox repos)
 sudo apt-get install -y git gh curl openssh-client
@@ -81,15 +81,24 @@ If a project-trust prompt appears in headless runs, set default trust in
 `~/.pi/agent/settings.json` (or pass `--approve` via a repo's `pi.extra_args`). No unattended
 run may block on a question.
 
-**MCP servers (pi 1.3+ built-in).** Configure fleet MCP servers once as the `factory`
-user in `~/.pi/agent/mcp.json` (for example a UI catalog MCP: `sudo -u factory -H pi mcp
-add ui-catalog --url <https-url>` or a stdio server via `-- npx -y <package>`); validate with
-`sudo -u factory -H pi mcp list`. Host and compose stages read that file directly; machine
-stages receive `mcp.json` (and `mcp-auth.json`) over the stage env channel automatically.
-Use `"exposure": "direct"` for small tool sets (or `deferred`/`codemode`; the factory adds
-the needed `codemode`/`tool_search` tool names). `${VAR}` placeholders resolve from the repo's
-`pass_env` and declared secrets, so add the needed variable names there. Do not put MCP
-config in product repos or let agents edit it — see [docs/web-and-skills.md](docs/web-and-skills.md).
+**MCP servers (required; pi 1.3+ built-in).** MCP is the factory's primary
+catalog/discovery path, so configure the fleet UI catalog servers once as the
+`factory` user in `~/.pi/agent/mcp.json`:
+
+```sh
+sudo -u factory -H pi mcp add beui --url https://mcp.beui.dev/mcp --exposure deferred
+sudo -u factory -H pi mcp add spectrum-ui --exposure deferred -- npx -y @spectrumui/mcp
+sudo -u factory -H pi mcp add reui --url https://mcp.reui.io --exposure deferred   # then: pi mcp login reui
+sudo -u factory -H pi mcp list
+```
+
+Host and compose stages read that file directly; machine stages receive
+`mcp.json` (and `mcp-auth.json`) over the stage env channel automatically.
+Use `"exposure": "direct"` for small tool sets (or `deferred`/`codemode`; the
+factory adds the needed `codemode`/`tool_search` tool names). `${VAR}`
+placeholders resolve from the repo's `pass_env` and declared secrets, so add
+the needed variable names there. Do not put MCP config in product repos or let
+agents edit it — see [docs/web-and-skills.md](docs/web-and-skills.md).
 
 **Machine lanes.** Each lane's dev base is baked once with
 `foreman base bake --platform <p> --name factory-dev-<p>-r1`; it records
