@@ -50,10 +50,12 @@ describe("collectSkillsB64 (factory skills channel)", () => {
     const skill = readFileSync(join(skillsSourceDir(), "ui", "SKILL.md"), "utf8");
     expect(skill).toContain("name: ui");
     for (const lib of ["coss", "efferd", "Preline", "beUI", "transitions-dev", "web-design-guidelines"]) expect(skill).toContain(lib);
-    // the install surface: registry JSON URLs, not MCP config
+    // the install surface: MCP-first routing plus registry CLI fallbacks
     expect(skill).toContain("npx shadcn@latest add");
     expect(skill).toContain("npx shadcn@latest add @coss/<name>");
     expect(skill).toContain("Section-shaped pages start from blocks");
+    expect(skill).toContain("MCP is the fleet's primary catalog path");
+    expect(skill).toContain("mcp__<server>__<tool>");
     expect(skill).toContain("https://beui.dev/r");
     expect(skill).toContain("efferd.com/r/{style}/{name}.json");
     expect(skill).toContain("UI libraries: DISABLED for"); // names the runtime-context line it obeys

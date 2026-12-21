@@ -107,8 +107,8 @@ const DEV_TOOLS_INSTALL = [
   // to /usr/local first, keep the user-level install as the no-sudo fallback,
   // and link the npm prefix's binary when the fallback is what worked.
   `install_global() {`,
-  `  pkg="$1"; bin="$2"`,
-  `  command -v "$bin" >/dev/null 2>&1 && return 0`,
+  `  pkg="$1"; bin="$2"; force="\${3:-0}"`,
+  `  [ "$force" != "1" ] && command -v "$bin" >/dev/null 2>&1 && return 0`,
   `  $SUDO env NPM_CONFIG_PREFIX=/usr/local npm i -g "$pkg" >/dev/null 2>&1 || npm i -g "$pkg" >/dev/null 2>&1 || true`,
   `  if ! command -v "$bin" >/dev/null 2>&1; then`,
   `    GP=$(npm prefix -g 2>/dev/null || true)`,
@@ -219,8 +219,11 @@ const DEV_TOOLS_INSTALL = [
   `rm -f /tmp/pdf-docker-up`,
   `command -v docker >/dev/null 2>&1 && { pdf-docker-up || true; }`,
   // pi itself: every machine-mode stage execs $PI_BIN, and the stage driver
-  // does not ship the binary — the snapshot is the only place it can live
-  `install_global @earendil-works/pi-coding-agent pi`,
+  // does not ship the binary — the snapshot is the only place it can live.
+  // pi >= 1.3 (built-in MCP) is the fleet floor: upgrade a seed's older pi.
+  `if ! command -v pi >/dev/null 2>&1 || ! pi mcp --help >/dev/null 2>&1; then`,
+  `  install_global @earendil-works/pi-coding-agent pi 1`,
+  `fi`,
   // penthera: the per-merge scan runs host-side, but the base carries the
   // pinned scanner so in-box verification and a future box-side scan work
   `install_global ${escapeSh(pentheraSpec())} penthera`,
@@ -248,9 +251,9 @@ const DEV_TOOLS_SMOKE = [
   `  fail=1`,
   `fi`,
   `pi --version >/dev/null 2>&1 && echo "PI_OK $(pi --version 2>&1 | head -1)" || { echo PI_MISSING; fail=1; }`,
-  // MCP is optional (pi >= 1.3): older pi still bakes a working box, just
-  // without built-in MCP support. Record the marker without failing the bake.
-  `pi mcp --help >/dev/null 2>&1 && echo MCP_OK || echo MCP_MISSING`,
+  // MCP is the fleet floor (pi >= 1.3): a base without built-in MCP cannot run
+  // the factory's primary catalog/discovery path.
+  `pi mcp --help >/dev/null 2>&1 && echo MCP_OK || { echo MCP_MISSING; fail=1; }`,
   `penthera --version >/dev/null 2>&1 && echo "PENTHERA_OK $(penthera --version 2>&1 | head -1)" || { echo PENTHERA_MISSING; fail=1; }`,
   `[ "$fail" -eq 0 ] || { echo "DEV_TOOLS_FAILED: a required tool did not install (see the *_MISSING markers above)"; exit 32; }`,
   `echo DEV_TOOLS_OK`,

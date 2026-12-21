@@ -90,7 +90,7 @@ describe("the dev-base toolchain script", () => {
     expect(script).toContain(`NPM_CONFIG_PREFIX=/usr/local npm i -g "$pkg"`);
     expect(script).toContain(`GP=$(npm prefix -g`);
     expect(script).toContain(`ln -sf "$GP/bin/$bin" "/usr/local/bin/$bin"`);
-    expect(script).toContain("install_global @earendil-works/pi-coding-agent pi");
+    expect(script).toContain("install_global @earendil-works/pi-coding-agent pi 1");
     expect(script).toContain("install_global bun bun");
   });
 
@@ -106,9 +106,10 @@ describe("the dev-base toolchain script", () => {
     for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "MCP_OK", "DEV_TOOLS_OK"]) {
       expect(script).toContain(marker);
     }
-    // MCP is optional (pi >= 1.3): missing MCP is recorded but never fails the bake
-    expect(script).toContain("pi mcp --help >/dev/null 2>&1 && echo MCP_OK || echo MCP_MISSING");
-    expect(script).not.toContain("MCP_MISSING; fail=1");
+    // MCP is required (pi >= 1.3): a base without pi mcp fails the bake and
+    // an older seed's pi is upgraded in place.
+    expect(script).toContain("pi mcp --help >/dev/null 2>&1 && echo MCP_OK || { echo MCP_MISSING; fail=1; }");
+    expect(script).toContain("if ! command -v pi >/dev/null 2>&1 || ! pi mcp --help >/dev/null 2>&1; then");
     expect(script).toContain("exit 32");
     expect(script).toContain("exit 31");
   });

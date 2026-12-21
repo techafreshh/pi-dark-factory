@@ -11,20 +11,20 @@
       "url": "https://mcp.beui.dev/mcp",
       "exposure": "deferred",
       "description": "beUI animated React components and blocks",
-      "enabled": false
+      "enabled": true
     },
     "reui": {
       "url": "https://mcp.reui.io",
       "exposure": "deferred",
-      "description": "ReUI registry: scored search, previews, component APIs",
-      "enabled": false
+      "description": "ReUI registry: scored search, previews, component APIs (OAuth via pi mcp login reui)",
+      "enabled": true
     },
     "spectrum-ui": {
       "command": "npx",
       "args": ["-y", "@spectrumui/mcp"],
       "exposure": "deferred",
       "description": "Spectrum UI component registry browser/installer",
-      "enabled": false
+      "enabled": true
     }
   }
 }
