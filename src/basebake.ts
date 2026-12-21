@@ -248,6 +248,7 @@ const DEV_TOOLS_SMOKE = [
   `  fail=1`,
   `fi`,
   `pi --version >/dev/null 2>&1 && echo "PI_OK $(pi --version 2>&1 | head -1)" || { echo PI_MISSING; fail=1; }`,
+  `pi mcp --help >/dev/null 2>&1 && echo MCP_OK || { echo MCP_MISSING; fail=1; }`,
   `penthera --version >/dev/null 2>&1 && echo "PENTHERA_OK $(penthera --version 2>&1 | head -1)" || { echo PENTHERA_MISSING; fail=1; }`,
   `[ "$fail" -eq 0 ] || { echo "DEV_TOOLS_FAILED: a required tool did not install (see the *_MISSING markers above)"; exit 32; }`,
   `echo DEV_TOOLS_OK`,

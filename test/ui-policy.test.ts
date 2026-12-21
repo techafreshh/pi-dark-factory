@@ -495,7 +495,69 @@ describe("runUiGate (real git)", () => {
     execSync("git add -A && git commit -m 'react without library'", { cwd: wt });
     const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"]);
     expect(r.pass).toBe(false);
-    expect(r.failures.some((f) => f.detail.includes("none imports or adds an approved library component"))).toBe(true);
+    expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+  });
+
+  test("approved-library usage requires components/ui or registry imports — local imports, @ui-sdk-only and dead components/ui files fail", async () => {
+    const writeBase = (wt: string) => {
+      mkdirSync(join(wt, "web", "src"), { recursive: true });
+      writeFileSync(
+        join(wt, "package.json"),
+        JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+      );
+      writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+      mkdirSync(join(wt, "docs"), { recursive: true });
+      writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+      writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+      writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    };
+    const paths = ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"];
+
+    // hand-rolled local component import does not satisfy library usage
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Header } from "./components/Header";\nexport const App = () => <Header />;\n');
+      execSync("git add -A && git commit -m 'local component'", { cwd: wt });
+      const r = await gate(wt, paths);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // @ui-sdk is a behavior layer only — never styled-library evidence
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Popover } from "@ui-sdk/react";\nexport const App = () => <main><Popover /></main>;\n');
+      execSync("git add -A && git commit -m 'ui-sdk only'", { cwd: wt });
+      const r = await gate(wt, paths);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // a dead components/ui file cannot rescue a hand-rolled screen
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      mkdirSync(join(wt, "web", "components", "ui"), { recursive: true });
+      writeFileSync(join(wt, "web", "components", "ui", "dead.tsx"), "export const Dead = () => null;\n");
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Header } from "./components/Header";\nexport const App = () => <Header />;\n');
+      execSync("git add -A && git commit -m 'dead ui file'", { cwd: wt });
+      const r = await gate(wt, [...paths, "web/components/ui/dead.tsx"]);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // maintaining a vendored primitive alone needs no screen import
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      mkdirSync(join(wt, "web", "components", "ui"), { recursive: true });
+      writeFileSync(join(wt, "web", "components", "ui", "button.tsx"), "export const Button = () => <button />;\n");
+      execSync("git add -A && git commit -m 'primitive maintenance'", { cwd: wt });
+      const r = await gate(wt, [...paths.filter((p) => p !== "web/src/App.tsx"), "web/components/ui/button.tsx"]);
+      expect(r.pass).toBe(true);
+    }
   });
 
   test("machine refs (base...origin/branch) are judged from git, not the worktree", async () => {

@@ -103,7 +103,7 @@ describe("the dev-base toolchain script", () => {
   });
 
   test("smokes every tool and fails loudly instead of snapshotting a half-provisioned box", () => {
-    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "DEV_TOOLS_OK"]) {
+    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "MCP_OK", "DEV_TOOLS_OK"]) {
       expect(script).toContain(marker);
     }
     expect(script).toContain("exit 32");

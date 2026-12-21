@@ -749,6 +749,72 @@ const shQuote = (s: string) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const safeFile = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "shot";
 const BOX_TOUR_DIR = "/tmp/pdf-evidence-tour";
 
+export interface TourScriptOpts {
+  baseUrl: string;
+  dir: string;
+  planned: { route: TourRoute; file: string; viewport: "desktop" | "mobile" }[];
+  lane: "host" | "box";
+  setup?: string;
+  /** declared product secrets only; used only for box setup (host inherits
+   *  its env through the sh() env option, never through script text) */
+  setupEnv?: Record<string, string>;
+  fullPage?: boolean;
+  mobile?: boolean;
+}
+
+/** Pure script builder for captureTour — exported so tests can assert that
+ *  no credentials are embedded in the script unless a box-lane setup exists. */
+export function buildTourScript(opts: TourScriptOpts): string {
+  const url = new URL(opts.baseUrl);
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  const fullPage = opts.fullPage !== false;
+  const setup = opts.setup?.trim();
+  const lines = [
+    `command -v agent-browser >/dev/null 2>&1 || { echo TOUR_NO_BROWSER; exit 0; }`,
+    `mkdir -p ${shQuote(opts.dir)}`,
+    `shot() {`,
+    `  __u="$1"; __f="$2"; __w="$3"; __full="$4"`,
+    `  if timeout 30 agent-browser open "$__u" >/dev/null 2>&1; then`,
+    `    if [ -n "$__w" ]; then timeout 30 agent-browser wait "$__w" >/dev/null 2>&1 || true; fi`,
+    `    if [ "$__full" = "1" ]; then timeout 60 agent-browser screenshot "$__f" --full >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; else timeout 60 agent-browser screenshot "$__f" >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; fi`,
+    `  else echo "TOUR_FAIL $__u"; fi`,
+    `}`,
+    `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
+  ];
+  if (setup) {
+    // Host lane: BASE_URL/PORT + repo env ride the sh() env option; the
+    // script stays credential-free. Box lane: only declared product secrets +
+    // tour coordinates are exported, scoped to the setup subshell so later
+    // agent-browser shots don't inherit them.
+    let setupPrefix = "";
+    if (opts.lane === "box") {
+      const exports = [
+        `BASE_URL=${shQuote(opts.baseUrl)}`,
+        `PORT=${shQuote(port)}`,
+        ...Object.entries(opts.setupEnv ?? {})
+          .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+          .map(([k, v]) => `${k}=${shQuote(String(v))}`),
+      ];
+      setupPrefix = exports.map((e) => `export ${e}`).join("; ") + "; ";
+    }
+    lines.push(`if ! ( ${setupPrefix}bash -e -c ${shQuote(setup)} ); then echo TOUR_SETUP_FAILED; exit 0; fi`);
+  }
+  for (const p of opts.planned.filter((x) => x.viewport === "desktop")) {
+    const target = `${opts.baseUrl}${p.route.path}`;
+    const full = p.route.full_page ?? fullPage;
+    lines.push(`shot ${shQuote(target)} ${shQuote(join(opts.dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
+  }
+  if (opts.mobile) {
+    lines.push(`agent-browser set viewport 390 844 >/dev/null 2>&1 || true`);
+    for (const p of opts.planned.filter((x) => x.viewport === "mobile")) {
+      const target = `${opts.baseUrl}${p.route.path}`;
+      const full = p.route.full_page ?? fullPage;
+      lines.push(`shot ${shQuote(target)} ${shQuote(join(opts.dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
+    }
+  }
+  return lines.join("\n");
+}
+
 /**
  * Screenshot the product's key routes with agent-browser, in the lane the
  * suite just ran in. Every failure is per-shot and non-fatal: these images
@@ -763,7 +829,10 @@ export async function captureTour(opts: {
   outDir: string;
   lane: "host" | "box";
   machineBash?: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>;
+  /** host-lane child env (PATH/HOME + repo env); never embedded in script */
   env?: Record<string, string>;
+  /** declared product secrets for a box-lane setup script only */
+  setupEnv?: Record<string, string>;
   /** optional shell commands run in the same agent-browser session before
    *  the screenshots (screens.json `setup`); $BASE_URL and $PORT are set */
   setup?: string;
@@ -783,60 +852,16 @@ export async function captureTour(opts: {
     if (mobile) planned.push({ route, file: `${base}-mobile.png`, viewport: "mobile" });
   });
 
-  const url = new URL(opts.baseUrl);
-  const port = url.port || (url.protocol === "https:" ? "443" : "80");
-  // only the repo's pass_env / declared secrets + tour coordinates ride the
-  // setup script; never the host's PATH/HOME (the box has its own toolchain)
-  const systemEnv = new Set([
-    "PATH",
-    "HOME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
-    "LANG",
-    "LANGUAGE",
-    "TZ",
-    "TERM",
-    "COLORTERM",
-    "NO_COLOR",
-    "FORCE_COLOR",
-    "TMPDIR",
-    "TMP",
-    "TEMP",
-  ]);
-  const envExports = Object.entries({ ...(opts.env ?? {}), BASE_URL: opts.baseUrl, PORT: port })
-    .filter(([k]) => !systemEnv.has(k) && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-    .map(([k, v]) => `export ${k}=${shQuote(String(v))}`);
-  const lines = [
-    `command -v agent-browser >/dev/null 2>&1 || { echo TOUR_NO_BROWSER; exit 0; }`,
-    `mkdir -p ${shQuote(dir)}`,
-    ...envExports,
-    `shot() {`,
-    `  __u="$1"; __f="$2"; __w="$3"; __full="$4"`,
-    `  if timeout 30 agent-browser open "$__u" >/dev/null 2>&1; then`,
-    `    if [ -n "$__w" ]; then timeout 30 agent-browser wait "$__w" >/dev/null 2>&1 || true; fi`,
-    `    if [ "$__full" = "1" ]; then timeout 60 agent-browser screenshot "$__f" --full >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; else timeout 60 agent-browser screenshot "$__f" >/dev/null 2>&1 || echo "TOUR_FAIL $__u"; fi`,
-    `  else echo "TOUR_FAIL $__u"; fi`,
-    `}`,
-    `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
-    ...(opts.setup && opts.setup.trim()
-      ? [`if ! bash -e -c ${shQuote(opts.setup)}; then echo TOUR_SETUP_FAILED; exit 0; fi`]
-      : []),
-  ];
-  for (const p of planned.filter((x) => x.viewport === "desktop")) {
-    const target = `${opts.baseUrl}${p.route.path}`;
-    const full = p.route.full_page ?? fullPage;
-    lines.push(`shot ${shQuote(target)} ${shQuote(join(dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
-  }
-  if (mobile) {
-    lines.push(`agent-browser set viewport 390 844 >/dev/null 2>&1 || true`);
-    for (const p of planned.filter((x) => x.viewport === "mobile")) {
-      const target = `${opts.baseUrl}${p.route.path}`;
-      const full = p.route.full_page ?? fullPage;
-      lines.push(`shot ${shQuote(target)} ${shQuote(join(dir, p.file))} ${shQuote(p.route.wait_for ?? "")} ${full ? "1" : "0"}`);
-    }
-  }
-  const script = lines.join("\n");
+  const script = buildTourScript({
+    baseUrl: opts.baseUrl,
+    dir,
+    planned,
+    lane: opts.lane,
+    setup: opts.setup,
+    setupEnv: opts.setupEnv,
+    fullPage,
+    mobile,
+  });
 
   let stdout = "";
   try {
@@ -856,8 +881,11 @@ export async function captureTour(opts: {
         }
       }
     } else {
+      const url = new URL(opts.baseUrl);
+      const port = url.port || (url.protocol === "https:" ? "443" : "80");
       const res = await sh(["bash", "-c", script], {
-        env: opts.env,
+        // BASE_URL/PORT + repo env travel via the process env, never argv
+        env: { ...(opts.env ?? {}), BASE_URL: opts.baseUrl, PORT: port },
         inheritEnv: false,
         timeoutMs: opts.timeoutMs ?? 180_000,
         killGroup: true,
@@ -934,6 +962,7 @@ export function buildAcceptancePrompt(
   }
 ): string {
   const agentsDoc = formatAgentsDocForPrompt(o.agentsDoc);
+  const mcpNote = mcpPromptNote();
   return [
     `# PRD acceptance walk — ${cfg.repo}`,
     "",
@@ -947,7 +976,7 @@ export function buildAcceptancePrompt(
     "",
     `Read \`DESIGN.md\` at the repo root when present — it is the project's PRD-derived visual source of truth (visual direction, color tokens, typography, layout/spacing, components, motion, responsive, Do/Don't). Judge visible UI against both it and the PRD's design direction; record a gap when the live UI contradicts it or a web product has no DESIGN.md.`,
     "",
-    ...(mcpPromptNote() ? [`## MCP tools`, "", mcpPromptNote(), ""] : []),
+    ...(mcpNote ? [`## MCP tools`, "", mcpNote, ""] : []),
     ...(agentsDoc
       ? [
           `## Repo operating rules (AGENTS.md)`,
@@ -1032,7 +1061,8 @@ async function acceptanceWindow(
             outDir: join(args.runDir, "tour"),
             lane: args.machine ? "box" : "host",
             machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
-            env: acceptanceSuiteEnv(cfg, stateDir),
+            env: args.machine ? undefined : acceptanceSuiteEnv(cfg, stateDir),
+            setupEnv: readDeclaredRepoSecrets(stateDir, cfg),
             setup: loadScreensConfig(stateDir, slug).setup,
             fullPage: cfg.acceptance?.screens_full_page !== false,
             mobile: !!cfg.acceptance?.screens_mobile,

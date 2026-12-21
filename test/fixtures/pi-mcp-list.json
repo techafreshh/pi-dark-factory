@@ -1,0 +1,28 @@
+{
+  "_note": "Captured from pi 1.3.0: `pi mcp list --json` against a local fake stdio MCP server named ui-catalog with tools search_components/get_component. Keeps the MCP boundary tests pinned to a real pi wire shape.",
+  "config": {
+    "mcpServers": {
+      "ui-catalog": {
+        "command": "/usr/bin/python3",
+        "args": ["/tmp/pi-mcp-fixture/server.py"],
+        "exposure": "direct",
+        "description": "Fake UI catalog"
+      }
+    }
+  },
+  "output": {
+    "servers": [
+      {
+        "name": "ui-catalog",
+        "scope": "global",
+        "source": "/tmp/ubuntu-pi-home/.pi/agent/mcp.json",
+        "enabled": true,
+        "exposure": "direct",
+        "transport": "/usr/bin/python3 /tmp/pi-mcp-fixture/server.py",
+        "state": "connected",
+        "tools": ["search_components", "get_component"]
+      }
+    ],
+    "errors": []
+  }
+}

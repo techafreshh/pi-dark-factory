@@ -35,7 +35,7 @@ import { readAgentSecrets, readDeclaredRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
-import { mcpAuthPath, mcpConfigPath } from "./mcp";
+import { mcpAuthPath, mcpConfigPath, mcpEnabledServers } from "./mcp";
 import { branchName } from "./stages/intake";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveSnapshotName } from "./sharedbase";
@@ -308,17 +308,18 @@ export function buildMachineEnvFile(
       if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
     } catch {}
   }
-  // pi's built-in MCP: ship the operator's mcp.json (and any OAuth token
-  // store) over the same channel; the stage driver writes them under
-  // $HOME/.pi/agent before pi starts. The mcp.json env refs (${VAR}) resolve
-  // from the env.sh exports above (pass_env + declared repo secrets).
-  for (const [name, p] of [
-    ["PDF_PI_MCP_B64", mcpConfigPath()],
-    ["PDF_PI_MCP_AUTH_B64", mcpAuthPath()],
-  ] as const) {
-    try {
-      if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
-    } catch {}
+  // pi's built-in MCP: only agent stages need mcp.json, and only when at
+  // least one server is enabled (bootstrap/rebase/reset/scenario-test env
+  // files never invoke pi and must not carry MCP config or OAuth tokens).
+  if (stage.stageName && mcpEnabledServers().length > 0) {
+    for (const [name, p] of [
+      ["PDF_PI_MCP_B64", mcpConfigPath()],
+      ["PDF_PI_MCP_AUTH_B64", mcpAuthPath()],
+    ] as const) {
+      try {
+        if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
+      } catch {}
+    }
   }
   // web-grounding tools ride the same channel: the pi extension is embedded
   // base64 (when the repo wants web tools and the checkout carries it) and

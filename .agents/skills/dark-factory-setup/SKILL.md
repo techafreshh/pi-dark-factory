@@ -325,7 +325,7 @@ Verify with `id factory` and `loginctl show-user factory -p Linger`.
 sudo apt-get update -qq && sudo apt-get install -y git gh curl unzip
 sudo -u factory -H bash -lc 'command -v bun || curl -fsSL https://bun.sh/install | bash'
 sudo -u factory -H bash -lc 'command -v pi || ~/.bun/bin/bun add -g @earendil-works/pi-coding-agent'
-sudo -u factory -H bash -lc 'bun --version && pi --version && gh --version | head -1'
+sudo -u factory -H bash -lc 'bun --version && pi --version && pi mcp --help >/dev/null && gh --version | head -1'
 ```
 
 If node is installed for the factory user (`~/.local/node/bin`), that

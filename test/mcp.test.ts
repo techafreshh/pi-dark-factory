@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -110,5 +110,34 @@ describe("mcp config", () => {
   test("mcpConfigPath honours the PDF_PI_MCP_CONFIG seam", () => {
     const p = withConfig({ mcpServers: {} });
     expect(mcpConfigPath()).toBe(p);
+  });
+
+  test("hidden servers are excluded unless toolExposure surfaces a visible tool", () => {
+    withConfig({
+      mcpServers: {
+        secret: { url: "https://secret.example/mcp", exposure: "hidden" },
+        partial: { url: "https://partial.example/mcp", exposure: "hidden", toolExposure: { search: "direct", drop: "hidden" } },
+      },
+    });
+    expect(mcpStageToolEntries()).toEqual(["mcp__partial__*"]);
+    const note = mcpPromptNote();
+    expect(note).not.toContain("secret");
+    expect(note).toContain("partial");
+  });
+
+  test("the captured pi 1.3.0 mcp list fixture matches our server/tool naming assumptions", () => {
+    const fixture = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "pi-mcp-list.json"), "utf8")) as {
+      config: { mcpServers: Record<string, unknown> };
+      output: { servers: { name: string; tools: string[] }[] };
+    };
+    const server = fixture.output.servers[0];
+    expect(server.name).toBe("ui-catalog");
+    expect(server.tools).toEqual(["search_components", "get_component"]);
+    // pi's tool naming replaces '-' with '_' in the server segment; the
+    // captured output is the real wire shape we test against.
+    expect(mcpServerToolPattern(server.name)).toBe("mcp__ui_catalog__*");
+    const entries = mcpStageToolEntries(fixture.config as any);
+    expect(entries).toEqual(["mcp__ui_catalog__*"]);
+    expect(mcpPromptNote(fixture.config as any)).toContain("ui-catalog (stdio");
   });
 });

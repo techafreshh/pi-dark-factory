@@ -79,31 +79,48 @@ export function mcpServerToolPattern(name: string): string {
   return `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__*`;
 }
 
+/** Visible tool exposures a server can surface. A `hidden` server only
+ *  surfaces the tools its `toolExposure` map explicitly makes non-hidden. */
+function visibleExposures(entry: McpServerEntry): string[] {
+  const exposure = typeof entry.exposure === "string" ? entry.exposure : "codemode";
+  if (exposure !== "hidden") return [exposure];
+  const te = entry.toolExposure;
+  if (!te || typeof te !== "object" || Array.isArray(te)) return [];
+  return Object.values(te).filter((v): v is string => typeof v === "string" && v !== "hidden");
+}
+
+/** Enabled servers that actually surface tools to the model (hidden servers
+ *  with no visible toolExposure override are omitted from prompt/tool entries). */
+export function mcpExposedServers(cfg: McpConfig | null = readMcpConfig()): { name: string; entry: McpServerEntry }[] {
+  return mcpEnabledServers(cfg).filter(({ entry }) => visibleExposures(entry).length > 0);
+}
+
 /**
  * `--tools` additions for the configured MCP servers. Empty when no servers
  * are configured, so stages keep their exact existing argv.
  */
 export function mcpStageToolEntries(cfg: McpConfig | null = readMcpConfig()): string[] {
-  const servers = mcpEnabledServers(cfg);
+  const servers = mcpExposedServers(cfg);
   if (servers.length === 0) return [];
   const out = new Set<string>();
   for (const { name, entry } of servers) {
     out.add(mcpServerToolPattern(name));
-    const exposure = typeof entry.exposure === "string" ? entry.exposure : "codemode";
-    if (exposure === "deferred") out.add("tool_search");
-    else if (
-      (exposure === "codemode" || exposure === "codemode-deferred") &&
-      cfg?.autoEnableCodemode !== false
-    )
-      out.add("codemode");
-    // "direct" tools are declared like built-ins; the pattern above keeps them.
+    for (const exposure of visibleExposures(entry)) {
+      if (exposure === "deferred") out.add("tool_search");
+      else if (
+        (exposure === "codemode" || exposure === "codemode-deferred") &&
+        cfg?.autoEnableCodemode !== false
+      )
+        out.add("codemode");
+      // "direct" tools are declared like built-ins; the pattern above keeps them.
+    }
   }
   return [...out];
 }
 
 /** One-line runtime-context note naming the configured MCP servers; empty when none. */
 export function mcpPromptNote(cfg: McpConfig | null = readMcpConfig()): string {
-  const servers = mcpEnabledServers(cfg);
+  const servers = mcpExposedServers(cfg);
   if (servers.length === 0) return "";
   const names = servers
     .map(({ name, entry }) => {

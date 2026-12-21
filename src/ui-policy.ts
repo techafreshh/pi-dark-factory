@@ -79,9 +79,12 @@ export function isUiMarkupPath(path: string): boolean {
   return CLIENT_DIR_RE.test(p) && /\.(js|mjs|cjs)$/i.test(p);
 }
 
-/** Real evidence of component-library usage in markup/source at the head ref. */
+/** Real evidence of an approved styled component in markup/source at the head
+ *  ref: imports from the vendored components/ui directory or an approved
+ *  registry package. Local component/feature imports do NOT count, and
+ *  @ui-sdk is a behavior layer only — never styled-library evidence. */
 const LIB_IMPORT_RE =
-  /(?:from\s+["'][^"']*(?:components\/|features\/|@coss\/|@efferd\/|@beui\/|@ui-sdk\/)|import\s*\(\s*["'][^"']*(?:components\/|features\/|@coss\/|@efferd\/|@beui\/|@ui-sdk\/)|(?:^|\/)components\/ui\/)/i;
+  /(?:from\s+["'](?:[^"']*\/)?components\/ui\/|import\s*\(\s*["'](?:[^"']*\/)?components\/ui\/|from\s+["'](?:@coss|@efferd|@beui)\/|import\s*\(\s*["'](?:@coss|@efferd|@beui)\/)/i;
 const PRELINE_USAGE_RE =
   /(?:\bhs-[a-z0-9-]+|data-hs-[a-z0-9-]+|@preline\/|preline\/dist\/|preline\.js\b|\bfrom\s+["']preline|import\s+["']preline)/i;
 /** A CSS component layer that re-implements the primitives an approved
@@ -492,18 +495,22 @@ export async function runUiGate(opts: UiGateOpts): Promise<UiGateResult> {
     const text = await showAtRef(opts.cwd, opts.headRef, p);
     if (text !== null) markupContents.push({ path: p, text });
   }
-  const componentFileTouched = uiFiles.some((p) => /(^|\/)components\/ui\//.test(p));
-  const libraryImport = markupContents.some(({ text }) => LIB_IMPORT_RE.test(text));
+  const screenMarkupFiles = markupFiles.filter((p) => !/(^|\/)components\/ui\//.test(p));
+  const libraryImport = markupContents.some(
+    ({ path, text }) => !/(^|\/)components\/ui\//.test(path) && LIB_IMPORT_RE.test(text)
+  );
   const prelineUsage = markupContents.some(({ text }) => PRELINE_USAGE_RE.test(text));
   const templateFiles = markupFiles.filter((p) =>
     /\.(ejs|hbs|handlebars|mustache|twig|njk|liquid|erb|pug|jade|jinja|jinja2|haml|html?|vue|svelte|astro|php)$/i.test(p)
   );
   const claimedPreline = libraries.includes("Preline");
   if (markupFiles.length > 0) {
-    if (react && !componentFileTouched && !libraryImport) {
+    // A diff that only maintains vendored library primitives (components/ui)
+    // needs no screen import; any screen/component change must import one.
+    if (react && screenMarkupFiles.length > 0 && !libraryImport) {
       failures.push({
         gate: "ui",
-        detail: `React/Next UI change touches ${markupFiles.length} component/template file(s) (${markupFiles.slice(0, 4).join(", ")}) but none imports or adds an approved library component (no components/ui, @coss, @efferd or @beui usage).`,
+        detail: `React/Next UI change touches ${screenMarkupFiles.length} component/template file(s) (${screenMarkupFiles.slice(0, 4).join(", ")}) but none imports an approved library component (no components/ui, @coss, @efferd or @beui import).`,
         repair:
           repairIntro +
           "Import the approved components from the repo's vendored `components/ui/` (or a registry package like `@coss/...`) and compose the screen from them — do not hand-write every primitive. Install missing primitives with the registry CLI (`npx shadcn@latest add @coss/<name>`) and record them in `docs/UI_LIBRARY.md`.",

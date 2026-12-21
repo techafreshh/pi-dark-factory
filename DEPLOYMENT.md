@@ -49,6 +49,7 @@ curl -fsSL https://bun.sh/install | bash
 # Pi
 npm install -g @earendil-works/pi-coding-agent
 pi --version
+pi mcp --help >/dev/null || echo "pi lacks built-in MCP — upgrade to >= 1.3"
 
 # git + gh + curl (+ ssh for instabox repos)
 sudo apt-get install -y git gh curl openssh-client

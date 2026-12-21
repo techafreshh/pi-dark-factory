@@ -402,7 +402,8 @@ export async function runVerify(
           outDir: join(evidenceRunDir, "tour"),
           lane: opts.machine ? "box" : "host",
           machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
-          env: acceptanceSuiteEnv(cfg, opts.stateDir),
+          env: opts.machine ? undefined : acceptanceSuiteEnv(cfg, opts.stateDir),
+          setupEnv: readDeclaredRepoSecrets(opts.stateDir, cfg),
           setup: runtimeTourSetup,
           fullPage: cfg.acceptance?.screens_full_page !== false,
           // the visual gate always inspects desktop + 390×844 mobile

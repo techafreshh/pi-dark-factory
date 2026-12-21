@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, runSuiteInLane } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -321,6 +321,26 @@ describe("success tour (curated routes + probe paths)", () => {
 });
 
 describe("captureTour (evidence only, never a gate)", () => {
+  test("tour script never embeds credentials without a setup; host setup stays env-only, box setup scopes declared secrets", () => {
+    const planned = [{ route: { name: "home", path: "/" }, file: "01-home.png", viewport: "desktop" as const }];
+    const base = { baseUrl: "http://127.0.0.1:3000", dir: "/tmp/t", planned, setupEnv: { STRIPE_KEY: "sk_live_secret" } };
+    for (const lane of ["host", "box"] as const) {
+      const noSetup = buildTourScript({ ...base, lane });
+      expect(noSetup).not.toContain("export ");
+      expect(noSetup).not.toContain("STRIPE_KEY");
+    }
+    const host = buildTourScript({ ...base, lane: "host", setup: "echo hi" });
+    expect(host).toContain("bash -e -c 'echo hi'");
+    expect(host).not.toContain("export ");
+    expect(host).not.toContain("STRIPE_KEY");
+    const box = buildTourScript({ ...base, lane: "box", setup: "echo hi", setupEnv: { STRIPE_KEY: "sk_live_secret", "BAD-NAME": "x" } });
+    expect(box).toContain(
+      "if ! ( export BASE_URL='http://127.0.0.1:3000'; export PORT='3000'; export STRIPE_KEY='sk_live_secret'; bash -e -c 'echo hi' ); then"
+    );
+    expect(box).not.toContain("BAD-NAME");
+    expect(box).not.toContain("XDG_");
+  });
+
   const fakeBrowser = (dir: string) => {
     const bin = join(dir, "bin");
     mkdirSync(bin, { recursive: true });

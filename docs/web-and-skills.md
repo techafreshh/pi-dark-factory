@@ -32,17 +32,21 @@ by editing the file; `pi mcp list` validates the connections). Pi's own docs:
 
 - **Host + compose**: stages read `~/.pi/agent/mcp.json` directly (compose
   bind-mounts `~/.pi` at `/root/.pi`).
-- **Machine modes**: `buildMachineEnvFile` ships the factory user's `mcp.json`
-  and `mcp-auth.json` as `PDF_PI_MCP_B64` / `PDF_PI_MCP_AUTH_B64`; the stage
-  driver removes stale copies and materializes them under
-  `$HOME/.pi/agent/` before pi starts, so every machine lap sees the same
-  servers and OAuth tokens as the host.
+- **Machine modes**: for agent stages (plan/implement/review/acceptance), when
+  at least one MCP server is enabled, `buildMachineEnvFile` ships the factory
+  user's `mcp.json` and `mcp-auth.json` as `PDF_PI_MCP_B64` /
+  `PDF_PI_MCP_AUTH_B64`; the stage driver removes stale copies and materializes
+  them under `$HOME/.pi/agent/` before pi starts. Bootstrap/rebase/reset/
+  scenario-test env files never carry MCP config or OAuth tokens, and an
+  all-disabled config ships nothing.
 - **Tool exposure**: pi exposes tools as `mcp__<server>__<tool>`; server
   `exposure` is `codemode` (default), `deferred`, `direct`, or `hidden`.
-  `stageTools()` appends `mcp__<server>__*` for every enabled factory server
+  `stageTools()` appends `mcp__<server>__*` for every exposed factory server
   plus `codemode` / `tool_search` when the server's exposure needs them.
-  Because `--tools` filters MCP tools once an entry starts with `mcp__`, a
-  project's `.pi/mcp.json` cannot add extra MCP tools to a stage.
+  `hidden` servers are omitted from prompt/tool entries unless `toolExposure`
+  explicitly makes some tools non-hidden. Because `--tools` filters MCP tools
+  once an entry starts with `mcp__`, a project's `.pi/mcp.json` cannot add
+  extra MCP tools to a stage.
 - **Environment**: `${VAR}` placeholders in `mcp.json` resolve from the stage
   env (`pass_env` + declared repo secrets + `TINYFISH_API_KEY`); add any
   server-specific variable name to the repo's `pass_env`, or use pi's

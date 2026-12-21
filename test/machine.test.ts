@@ -406,11 +406,18 @@ describe("buildMachineEnvFile (token resolution)", () => {
     process.env.PDF_PI_MCP_CONFIG = mcp;
     process.env.PDF_PI_MCP_AUTH_CONFIG = auth;
     try {
-      const f = buildMachineEnvFile(miniCfg, { gates: true, branch: "factory/issue-1", base: "main" });
+      const f = buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" });
       expect(f).toMatch(/export PDF_PI_MCP_B64='[A-Za-z0-9+/=]+'/);
       expect(f).toMatch(/export PDF_PI_MCP_AUTH_B64='[A-Za-z0-9+/=]+'/);
       const m = f.match(/export PDF_PI_MCP_B64='([^']+)'/)!;
       expect(JSON.parse(Buffer.from(m[1], "base64").toString("utf8")).mcpServers.ui.url).toBe("https://ui.example/mcp");
+      // non-stage env files (bootstrap/rebase/reset/scenario test) never carry MCP config or OAuth tokens
+      expect(buildMachineEnvFile(miniCfg, { gates: false, branch: "factory/issue-1", base: "main" })).not.toContain("PDF_PI_MCP");
+      // all-disabled servers ship nothing either
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", enabled: false } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" })
+      ).not.toContain("PDF_PI_MCP");
       // driver materializes both before pi starts and clears stale copies first
       expect(STAGE_DRIVER).toContain('rm -f "$AD/mcp.json" "$AD/mcp-auth.json"');
       expect(STAGE_DRIVER).toContain("PDF_PI_MCP_B64");
