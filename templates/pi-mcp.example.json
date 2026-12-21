@@ -1,0 +1,30 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "ui-catalog": {
+      "url": "https://ui-mcp.example.com/mcp",
+      "exposure": "direct",
+      "description": "Search approved UI components/blocks and return install commands",
+      "enabled": false
+    },
+    "beui": {
+      "url": "https://mcp.beui.dev/mcp",
+      "exposure": "deferred",
+      "description": "beUI animated React components and blocks",
+      "enabled": false
+    },
+    "reui": {
+      "url": "https://mcp.reui.io",
+      "exposure": "deferred",
+      "description": "ReUI registry: scored search, previews, component APIs",
+      "enabled": false
+    },
+    "spectrum-ui": {
+      "command": "npx",
+      "args": ["-y", "@spectrumui/mcp"],
+      "exposure": "deferred",
+      "description": "Spectrum UI component registry browser/installer",
+      "enabled": false
+    }
+  }
+}

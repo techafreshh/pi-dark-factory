@@ -10,7 +10,7 @@ import { loadScenario, resolveScenarioPort, runScenario, runScenarioInMachine, t
 import { repoDirFor, escapeSh } from "../machine";
 import { findSecretValuesInAddedLines, readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { e2eSuiteExists } from "../acceptance-state";
-import { runSuiteInLane, shipSuiteInBox, captureTour, tourRoutesFor, BOX_SUITE_DIR, acceptanceSuiteEnv, type E2eSummary, type SuiteRunResult } from "./acceptance";
+import { runSuiteInLane, shipSuiteInBox, captureTour, tourRoutesFor, loadScreensConfig, BOX_SUITE_DIR, acceptanceSuiteEnv, type E2eSummary, type SuiteRunResult } from "./acceptance";
 import { evidenceDir, finalizeEvidence, newEvidenceRun, pruneEvidence, publishEvidence, type EvidenceBundle, type EvidenceManifest, type EvidenceShot } from "../evidence";
 import { runSecurityScan, mayFileSecurityFindings, type SecurityScanResult } from "../security";
 import { repoVisibility } from "../gh";
@@ -329,6 +329,7 @@ export async function runVerify(
   const evidenceRunDir = evidenceApplies ? evidenceDir(opts.stateDir, cfg.slug, evidenceRun) : "";
   // computed inside the runtime scenario loop, consumed by afterProbes
   let runtimeTourRoutes: ReturnType<typeof tourRoutesFor> = [];
+  let runtimeTourSetup: string | undefined;
   const extraTourRoutes = (opts.issueInfo ? uiRouteHints(opts.issueInfo) : []).map((path) => ({
     name: path.replace(/^\/+/, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "page",
     path,
@@ -402,6 +403,8 @@ export async function runVerify(
           lane: opts.machine ? "box" : "host",
           machineBash: opts.machine ? (script, o) => opts.machine!.bash(script, o) : undefined,
           env: opts.machine ? undefined : acceptanceSuiteEnv(cfg, opts.stateDir),
+          setupEnv: readDeclaredRepoSecrets(opts.stateDir, cfg),
+          setup: runtimeTourSetup,
           fullPage: cfg.acceptance?.screens_full_page !== false,
           // the visual gate always inspects desktop + 390×844 mobile
           mobile: visualGateApplies ? true : !!cfg.acceptance?.screens_mobile,
@@ -481,7 +484,10 @@ export async function runVerify(
     try {
       spec = loadScenario(path);
       spec.port = resolveScenarioPort(spec, cfg.scenario.ports);
-      if (key === "runtime" && (gateApplies || visualGateApplies)) runtimeTourRoutes = tourRoutesFor(cfg, opts.stateDir, spec, extraTourRoutes);
+      if (key === "runtime" && (gateApplies || visualGateApplies)) {
+        runtimeTourRoutes = tourRoutesFor(cfg, opts.stateDir, spec, extraTourRoutes);
+        runtimeTourSetup = loadScreensConfig(opts.stateDir, cfg.slug).setup;
+      }
     } catch (e: any) {
       failures.push({ gate: key, detail: `bad scenario file ${path}: ${e.message}` });
       continue;

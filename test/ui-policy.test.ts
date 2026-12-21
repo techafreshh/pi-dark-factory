@@ -42,6 +42,12 @@ describe("isUiPath", () => {
       "client/src/pages/Home.vue",
       "src/widgets/Chart.svelte",
       "pages/api/Widget.tsx",
+      "views/home.ejs",
+      "src/dashboard/links/list.ejs",
+      "src/dashboard/links/view-model.ts",
+      "src/dashboard/styles/app.css",
+      "public/js/create-link.js",
+      "templates/landing.hbs",
     ])
       expect(isUiPath(p), p).toBe(true);
     for (const p of [
@@ -49,6 +55,7 @@ describe("isUiPath", () => {
       "app/api/items/route.ts",
       "pages/api/users.ts",
       "src/pages/api/users.ts",
+      "src/views/render.ts",
       "src/styles.test.ts",
       "web/src/App.test.tsx",
       "dist/assets/index.js",
@@ -126,6 +133,8 @@ describe("uiContractLines", () => {
     expect(on).toContain("docs/UI_LIBRARY.md");
     expect(on).toContain("components.json");
     expect(on).toContain("Preline");
+    expect(on).toContain("npx shadcn@latest add @coss/<name>");
+    expect(on).toContain("section-shaped pages");
     expect(on).toContain("DESIGN.md");
     expect(on).toContain("@ui-sdk");
     expect(on).toContain("React 19+");
@@ -220,7 +229,7 @@ describe("runUiGate (real git)", () => {
   test("a UI diff without Tailwind/library ledger/components.json/DESIGN.md fails with actionable repairs", async () => {
     const { wt } = repo();
     mkdirSync(join(wt, "web", "src"), { recursive: true });
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>Hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     const r = await gate(wt, ["web/src/App.tsx"]);
     expect(r.pass).toBe(false);
@@ -247,7 +256,7 @@ describe("runUiGate (real git)", () => {
       "# UI library ledger\n## beUI (chosen 2026-12-14, issue #1)\n- Why: animated primitives needed\n- Installed: npx shadcn@latest add @beui/card\n"
     );
     writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main className=\"p-4\"><Button>Hi</Button></main>;\n");
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m 'complete ui'", { cwd: wt });
     const paths = ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"];
@@ -283,7 +292,7 @@ describe("runUiGate (real git)", () => {
     writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main className=\"p-4\"><Button>Hi</Button></main>;\n");
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m 'ui without design'", { cwd: wt });
     const paths = ["web/src/App.tsx", "DESIGN.md"];
@@ -329,7 +338,7 @@ describe("runUiGate (real git)", () => {
       "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n"
     );
     writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\" />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main className=\"p-4\"><Button>Hi</Button></main>;\n");
     writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
     execSync("git add -A && git commit -m 'ui-sdk without ledger'", { cwd: wt });
     const paths = ["web/src/App.tsx", "package.json", "docs/UI_LIBRARY.md", "DESIGN.md", "components.json"];
@@ -394,7 +403,7 @@ describe("runUiGate (real git)", () => {
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## beUI\nWe chose it because why not.\n");
     writeFileSync(join(wt, "web", "src", "index.css"), "/* not tailwindcss */\n");
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>Hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'fake setup'", { cwd: wt });
     const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "web/src/index.css"]);
     expect(r.pass).toBe(false);
@@ -410,7 +419,7 @@ describe("runUiGate (real git)", () => {
     writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## beUI\n- Why: animated primitives\n");
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>Hi</Button></main>;\n");
     writeFileSync(join(wt, "postcss.config.js"), "/* not really tailwindcss */\nmodule.exports = {};\n");
     execSync("git add -A && git commit -m 'config comment'", { cwd: wt });
     const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "postcss.config.js"]);
@@ -423,7 +432,10 @@ describe("runUiGate (real git)", () => {
     const { wt } = repo();
     writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy" }, null, 2));
     mkdirSync(join(wt, "public"), { recursive: true });
-    writeFileSync(join(wt, "public", "index.html"), '<link rel="stylesheet" href="/styles.css"><main class="p-4">Hi</main>');
+    writeFileSync(
+      join(wt, "public", "index.html"),
+      '<link rel="stylesheet" href="/styles.css"><main class="p-4">Hi</main><div class="hs-dropdown"><button class="hs-dropdown-toggle">Menu</button></div>'
+    );
     writeFileSync(join(wt, "public", "styles.css"), '@import "tailwindcss";\n');
     mkdirSync(join(wt, "docs"), { recursive: true });
     writeFileSync(
@@ -438,10 +450,120 @@ describe("runUiGate (real git)", () => {
     expect(r.libraries).toEqual(["Preline"]);
   });
 
+  test("EJS repo: template changes trigger the gate; Preline claimed without usage or with hand-rolled component CSS fails", async () => {
+    const { wt } = repo();
+    writeFileSync(join(wt, "package.json"), JSON.stringify({ name: "toy" }, null, 2));
+    mkdirSync(join(wt, "src", "dashboard", "styles"), { recursive: true });
+    mkdirSync(join(wt, "views"), { recursive: true });
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## Preline (chosen 2026-12-14, issue #1)\n- Why: plain Tailwind EJS app\n- Installed: preline\n");
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+    writeFileSync(join(wt, "src", "dashboard", "styles", "app.css"), '@import "tailwindcss";\n@import "preline/variants.css";\n@layer components {\n  .btn { color: red; }\n  .card { border: 1px solid; }\n}\n');
+    writeFileSync(join(wt, "views", "dashboard.ejs"), '<main><button class="btn">Save</button></main>');
+    execSync("git add -A && git commit -m 'ejs ui'", { cwd: wt });
+    const paths = ["views/dashboard.ejs", "src/dashboard/styles/app.css", "package.json", "docs/UI_LIBRARY.md", "DESIGN.md"];
+    const bad = await gate(wt, paths);
+    expect(bad.pass).toBe(false);
+    const detail = bad.failures.map((f) => f.detail).join("\n");
+    expect(detail).toContain("no Preline component markup");
+    expect(detail).toContain("hand-rolled component primitives");
+
+    // real Preline markup + token-only CSS passes
+    writeFileSync(
+      join(wt, "views", "dashboard.ejs"),
+      '<main><div class="hs-dropdown"><button class="hs-dropdown-toggle">Menu</button></div></main>'
+    );
+    writeFileSync(join(wt, "src", "dashboard", "styles", "app.css"), '@import "tailwindcss";\n@import "preline/variants.css";\n');
+    execSync("git add -A && git commit -m 'use preline markup'", { cwd: wt });
+    const ok = await gate(wt, paths);
+    expect(ok.pass).toBe(true);
+  });
+
+  test("React/Next UI change without any approved component import fails", async () => {
+    const { wt } = repo();
+    mkdirSync(join(wt, "web", "src"), { recursive: true });
+    writeFileSync(
+      join(wt, "package.json"),
+      JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+    );
+    writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+    mkdirSync(join(wt, "docs"), { recursive: true });
+    writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+    writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+    writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-4\">hand rolled</main>;\n");
+    execSync("git add -A && git commit -m 'react without library'", { cwd: wt });
+    const r = await gate(wt, ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"]);
+    expect(r.pass).toBe(false);
+    expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+  });
+
+  test("approved-library usage requires components/ui or registry imports — local imports, @ui-sdk-only and dead components/ui files fail", async () => {
+    const writeBase = (wt: string) => {
+      mkdirSync(join(wt, "web", "src"), { recursive: true });
+      writeFileSync(
+        join(wt, "package.json"),
+        JSON.stringify({ name: "toy", dependencies: { react: "^19.0.0" }, devDependencies: { tailwindcss: "^4.0.0" } }, null, 2)
+      );
+      writeFileSync(join(wt, "components.json"), JSON.stringify({ style: "new-york" }, null, 2));
+      mkdirSync(join(wt, "docs"), { recursive: true });
+      writeFileSync(join(wt, "docs", "UI_LIBRARY.md"), "# UI library ledger\n## coss (issue #1)\n- Why: primitives\n");
+      writeFileSync(join(wt, "DESIGN.md"), DESIGN_MD);
+      writeFileSync(join(wt, "web", "src", "index.css"), '@import "tailwindcss";\n');
+    };
+    const paths = ["web/src/App.tsx", "package.json", "components.json", "docs/UI_LIBRARY.md", "DESIGN.md", "web/src/index.css"];
+
+    // hand-rolled local component import does not satisfy library usage
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Header } from "./components/Header";\nexport const App = () => <Header />;\n');
+      execSync("git add -A && git commit -m 'local component'", { cwd: wt });
+      const r = await gate(wt, paths);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // @ui-sdk is a behavior layer only — never styled-library evidence
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Popover } from "@ui-sdk/react";\nexport const App = () => <main><Popover /></main>;\n');
+      execSync("git add -A && git commit -m 'ui-sdk only'", { cwd: wt });
+      const r = await gate(wt, paths);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // a dead components/ui file cannot rescue a hand-rolled screen
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      mkdirSync(join(wt, "web", "components", "ui"), { recursive: true });
+      writeFileSync(join(wt, "web", "components", "ui", "dead.tsx"), "export const Dead = () => null;\n");
+      writeFileSync(join(wt, "web", "src", "App.tsx"), 'import { Header } from "./components/Header";\nexport const App = () => <Header />;\n');
+      execSync("git add -A && git commit -m 'dead ui file'", { cwd: wt });
+      const r = await gate(wt, [...paths, "web/components/ui/dead.tsx"]);
+      expect(r.pass).toBe(false);
+      expect(r.failures.some((f) => f.detail.includes("none imports an approved library component"))).toBe(true);
+    }
+
+    // maintaining a vendored primitive alone needs no screen import
+    {
+      const { wt } = repo();
+      writeBase(wt);
+      mkdirSync(join(wt, "web", "components", "ui"), { recursive: true });
+      writeFileSync(join(wt, "web", "components", "ui", "button.tsx"), "export const Button = () => <button />;\n");
+      execSync("git add -A && git commit -m 'primitive maintenance'", { cwd: wt });
+      const r = await gate(wt, [...paths.filter((p) => p !== "web/src/App.tsx"), "web/components/ui/button.tsx"]);
+      expect(r.pass).toBe(true);
+    }
+  });
+
   test("machine refs (base...origin/branch) are judged from git, not the worktree", async () => {
     const { wt } = repo();
     mkdirSync(join(wt, "web", "src"), { recursive: true });
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>Hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     execSync("git checkout main", { cwd: wt });
     const r = await runUiGate({

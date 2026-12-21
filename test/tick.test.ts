@@ -1076,7 +1076,7 @@ Breakpoints sm 640px, md 768px, lg 1024px; sidebar collapses below 640px; 360px/
 `
         );
         writeFileSync(join(cwd, "web", "src", "index.css"), '@import "tailwindcss";\n');
-        writeFileSync(join(cwd, "web", "src", "App.tsx"), "export const App = () => <main className=\"p-8\">hello</main>;\n");
+        writeFileSync(join(cwd, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main className=\"p-8\"><Button>hello</Button></main>;\n");
         execSync(`git -C ${cwd} ${GIT_ID} add -A`);
         execSync(`git -C ${cwd} ${GIT_ID} commit --allow-empty -m 'build home page'`);
       };

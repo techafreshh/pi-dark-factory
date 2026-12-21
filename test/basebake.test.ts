@@ -103,9 +103,12 @@ describe("the dev-base toolchain script", () => {
   });
 
   test("smokes every tool and fails loudly instead of snapshotting a half-provisioned box", () => {
-    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "DEV_TOOLS_OK"]) {
+    for (const marker of ["NODE_OK", "PYTHON_OK", "GO_OK", "GIT_OK", "GH_OK", "BUN_OK", "DOCKER_OK", "COMPOSE_OK", "PI_OK", "MCP_OK", "DEV_TOOLS_OK"]) {
       expect(script).toContain(marker);
     }
+    // MCP is optional (pi >= 1.3): missing MCP is recorded but never fails the bake
+    expect(script).toContain("pi mcp --help >/dev/null 2>&1 && echo MCP_OK || echo MCP_MISSING");
+    expect(script).not.toContain("MCP_MISSING; fail=1");
     expect(script).toContain("exit 32");
     expect(script).toContain("exit 31");
   });

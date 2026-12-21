@@ -260,6 +260,10 @@ If a project-trust prompt appears, set default trust in
 `~/.pi/agent/settings.json` inside the container. Where they chose web
 grounding, run Phase 5f's check as
 `docker compose exec -T factoryd sh -c 'pi --mode json --no-session --tools read,web_search,web_fetch --extension pi-extensions/pdf-tinyfish.ts -p "Call web_search with query \"tinyfish api\" and reply COUNT=<n> only."' | grep -o 'COUNT=[0-9]*'`.
+Where they chose MCP servers, configure them once inside the container
+(`docker compose exec -T factoryd pi mcp add ...`, stored in the mounted
+`factory-pi` volume's `agent/mcp.json`); host/compose stages read it and
+machine stages receive it automatically.
 For a machine lane (InstaBox, boxd, Daytona, E2B, InstaVM or Docker Cloud), run Phase 5e's
 key and quota checks the same way, with the key read inside the container
 (`"$INSTABOX_API_KEY"` in a single-quoted `sh -c`). The base-snapshot file lives at
@@ -322,6 +326,8 @@ sudo apt-get update -qq && sudo apt-get install -y git gh curl unzip
 sudo -u factory -H bash -lc 'command -v bun || curl -fsSL https://bun.sh/install | bash'
 sudo -u factory -H bash -lc 'command -v pi || ~/.bun/bin/bun add -g @earendil-works/pi-coding-agent'
 sudo -u factory -H bash -lc 'bun --version && pi --version && gh --version | head -1'
+# MCP is optional (pi >= 1.3): warn, do not fail setup on older pi
+sudo -u factory -H bash -lc 'pi mcp --help >/dev/null 2>&1 || echo "pi lacks built-in MCP (optional; upgrade to >= 1.3 to use MCP servers)"'
 ```
 
 If node is installed for the factory user (`~/.local/node/bin`), that
@@ -375,6 +381,25 @@ is `{"providers": {"<id>": {"name", "baseUrl", "apiKey", "api", "models":
 Loose `.ts` extensions can go into `~/.pi/agent/extensions/`. A missing
 package never fails loudly (the stage just runs without it), so confirm every
 promised one appears in `pi list`.
+
+**4d-bis. MCP servers (optional; pi 1.3+ built-in MCP).** If the operator
+chose MCP servers (for example a UI catalog MCP), configure them once as the
+factory user:
+
+```sh
+sudo -u factory -H bash -lc 'pi mcp add <name> --url <https-url>'
+# or stdio: pi mcp add <name> -- npx -y <package>
+sudo -u factory -H bash -lc 'pi mcp list'
+```
+
+`pi mcp add` writes `~/.pi/agent/mcp.json`. Host and compose stages read it
+through the `~/.pi` mount; machine stages receive `mcp.json` (and
+`mcp-auth.json`) automatically over the stage env channel. Use
+`"exposure": "direct"` for small catalogs (or `deferred`/`codemode`; the
+factory adds the needed `codemode`/`tool_search` tool names). `${VAR}`
+placeholders resolve from the repo's `pass_env` and declared secrets — add
+any server-specific variable names there. Never put MCP config in product
+repos; agents must not edit `mcp.json`.
 
 **4e. Smoke every exact model string the repo configs will use:**
 

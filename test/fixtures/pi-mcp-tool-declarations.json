@@ -1,0 +1,117 @@
+{
+  "_note": "Captured from pi 1.3.0 (--offline --mode json --no-session --provider mock --model mock-model --tools <toolsArg> -p hi) against a local fake stdio MCP server (/tmp/pi-mcp-fixture/server.py exposing search_components/get_component). `declared` is the ordered list of model-visible request.tools[].function.name values sent to a mock openai-completions provider on the first request. Pins the real mcp__<server>__<tool> naming, hyphen→underscore server sanitization, --tools wildcard filtering, default codemode exposure, deferred exposure, and hidden/toolExposure behavior.",
+  "piVersion": "1.3.0",
+  "server": {
+    "command": "/usr/bin/python3",
+    "args": ["/tmp/pi-mcp-fixture/server.py"]
+  },
+  "cases": [
+    {
+      "name": "direct_wildcard",
+      "mcpServers": {
+        "ui-catalog": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "direct"
+        }
+      },
+      "toolsArg": "read,mcp__ui_catalog__*",
+      "declared": ["read", "mcp__ui_catalog__search_components", "mcp__ui_catalog__get_component"]
+    },
+    {
+      "name": "two_servers_filter",
+      "mcpServers": {
+        "ui-catalog": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "direct"
+        },
+        "other": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "direct"
+        }
+      },
+      "toolsArg": "read,mcp__ui_catalog__*",
+      "declared": ["read", "mcp__ui_catalog__search_components", "mcp__ui_catalog__get_component"]
+    },
+    {
+      "name": "hidden_tool_exposure_wildcard",
+      "mcpServers": {
+        "partial": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "hidden",
+          "toolExposure": {
+            "search_components": "direct",
+            "get_component": "hidden"
+          }
+        }
+      },
+      "toolsArg": "read,mcp__partial__*",
+      "declared": ["read", "mcp__partial__search_components"]
+    },
+    {
+      "name": "hidden_tool_exposure_explicit",
+      "mcpServers": {
+        "partial": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "hidden",
+          "toolExposure": {
+            "search_components": "direct",
+            "get_component": "hidden"
+          }
+        }
+      },
+      "toolsArg": "read,mcp__partial__search_components",
+      "declared": ["read", "mcp__partial__search_components"]
+    },
+    {
+      "name": "codemode_default",
+      "mcpServers": {
+        "code": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"]
+        }
+      },
+      "toolsArg": "read,codemode,mcp__code__*",
+      "declared": ["read", "codemode"]
+    },
+    {
+      "name": "codemode_default_without_codemode_tool",
+      "mcpServers": {
+        "code": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"]
+        }
+      },
+      "toolsArg": "read,mcp__code__*",
+      "declared": ["read"]
+    },
+    {
+      "name": "deferred_exposure",
+      "mcpServers": {
+        "ui-catalog": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "deferred"
+        }
+      },
+      "toolsArg": "read,tool_search,mcp__ui_catalog__*",
+      "declared": ["read", "tool_search"]
+    },
+    {
+      "name": "direct_without_wildcard",
+      "mcpServers": {
+        "ui-catalog": {
+          "command": "/usr/bin/python3",
+          "args": ["/tmp/pi-mcp-fixture/server.py"],
+          "exposure": "direct"
+        }
+      },
+      "toolsArg": "read",
+      "declared": ["read"]
+    }
+  ]
+}

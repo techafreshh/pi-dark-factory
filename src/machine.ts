@@ -35,6 +35,7 @@ import { readAgentSecrets, readDeclaredRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
+import { mcpAuthPath, mcpConfigPath, mcpExposedServers } from "./mcp";
 import { branchName } from "./stages/intake";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveSnapshotName } from "./sharedbase";
@@ -140,6 +141,12 @@ export const STAGE_DRIVER = [
   `AD="$HOME/.pi/agent"; mkdir -p "$AD"`,
   `[ -n "\${PDF_PI_AUTH_B64:-}" ] && printf %s "$PDF_PI_AUTH_B64" | base64 -d > "$AD/auth.json" || true`,
   `[ -n "\${PDF_PI_MODELS_B64:-}" ] && printf %s "$PDF_PI_MODELS_B64" | base64 -d > "$AD/models.json" || true`,
+  // pi's built-in MCP config (operator-managed ~/.pi/agent/mcp.json on the
+  // host): materialized before pi starts so every machine stage gets the same
+  // servers/tools; removed first so a reused box never keeps a stale config
+  `rm -f "$AD/mcp.json" "$AD/mcp-auth.json"`,
+  `[ -n "\${PDF_PI_MCP_B64:-}" ] && printf %s "$PDF_PI_MCP_B64" | base64 -d > "$AD/mcp.json" || true`,
+  `[ -n "\${PDF_PI_MCP_AUTH_B64:-}" ] && printf %s "$PDF_PI_MCP_AUTH_B64" | base64 -d > "$AD/mcp-auth.json" || true`,
   // web-grounding extension: materialized into pi's auto-discovery dir so
   // the stage's pi gets web_search/web_fetch (the --tools allowlist decides
   // whether the stage actually sees them). ONE file — pi auto-loads every
@@ -225,6 +232,10 @@ export function buildMachineEnvFile(
     /** the agent stage this env is for; omitted for scripts/bootstrap, which
      *  get the declared secrets but never the plan/review exclusion */
     stageName?: StageName;
+    /** whether this env invokes pi and should carry MCP config; defaults to
+     *  true when stageName is set. Bootstrap callers that only need the
+     *  stage-scoped secrets pass false. */
+    mcp?: boolean;
   },
   identity: { name: string; email: string } | null = readGitIdentity(),
   /** factory state dir: when present, the repo's own product secrets
@@ -300,6 +311,20 @@ export function buildMachineEnvFile(
       const p = join(homedir(), ".pi", "agent", file);
       if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
     } catch {}
+  }
+  // pi's built-in MCP: only agent stages that invoke pi need mcp.json, and
+  // only when at least one server actually exposes tools (bootstrap/rebase/
+  // reset/scenario-test env files never invoke pi and must not carry MCP
+  // config or OAuth tokens; hidden-only configs expose nothing).
+  if (stage.stageName && stage.mcp !== false && mcpExposedServers().length > 0) {
+    for (const [name, p] of [
+      ["PDF_PI_MCP_B64", mcpConfigPath()],
+      ["PDF_PI_MCP_AUTH_B64", mcpAuthPath()],
+    ] as const) {
+      try {
+        if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
+      } catch {}
+    }
   }
   // web-grounding tools ride the same channel: the pi extension is embedded
   // base64 (when the repo wants web tools and the checkout carries it) and

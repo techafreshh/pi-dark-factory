@@ -187,7 +187,7 @@ describe("runVerify UI contract gate", () => {
     const gh = { prHeadSha: async () => null } as any;
     execSync("git checkout -b factory/issue-1", { cwd: wt });
     mkdirSync(join(wt, "web", "src"), { recursive: true });
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main />;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>Hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     const bad = await runVerify(cfg, gh, { stateDir: state, issue: 1, worktree: wt, pr: null });
     expect(bad.pass).toBe(false);
@@ -259,7 +259,7 @@ describe("runVerify visual gate", () => {
     execSync(`git remote add origin ${origin}`, { cwd: wt });
     execSync("git push -u origin main", { cwd: wt });
     execSync("git checkout -b factory/issue-1", { cwd: wt });
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main>hi</main>;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     const p = await freePort();
     const p2 = await freePort();
@@ -337,7 +337,7 @@ describe("runVerify visual gate", () => {
     execSync(`git remote add origin ${origin}`, { cwd: wt });
     execSync("git push -u origin main", { cwd: wt });
     execSync("git checkout -b factory/issue-1", { cwd: wt });
-    writeFileSync(join(wt, "web", "src", "App.tsx"), "export const App = () => <main>hi</main>;\n");
+    writeFileSync(join(wt, "web", "src", "App.tsx"), "import { Button } from \"@/components/ui/button\";\nexport const App = () => <main><Button>hi</Button></main>;\n");
     execSync("git add -A && git commit -m 'add ui'", { cwd: wt });
     const p = await freePort();
     const p2 = await freePort();

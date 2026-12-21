@@ -119,7 +119,7 @@ bun src/foreman.ts host-tools                   # install/verify the host browse
   repos/<slug>/holdout.json  # adversarial acceptance, second port
   repos/<slug>/revives.json  # auto-revive bookkeeping (daily count, failure signatures, inputs epoch)
   repos/<slug>/paused        # present = ticks skip the repo; "<iso> <reason>" for a billing hold
-  repos/<slug>/screens.json  # success-tour routes for the PR evidence (docs/acceptance.md)
+  repos/<slug>/screens.json  # success-tour routes (+ optional auth setup) for the PR evidence (docs/acceptance.md)
   repos/<slug>/evidence/     # suite screenshots + tour captures, pruned (10 runs / 30 days)
   repos/<slug>/secrets.env   # per-repo PRODUCT secrets (600; names in config.json).
                              #   git-ignored, excluded from backups/snapshots — re-add after a restore

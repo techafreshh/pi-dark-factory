@@ -395,6 +395,59 @@ describe("buildMachineEnvFile (token resolution)", () => {
     expect(skillsIdx).toBeLessThan(STAGE_DRIVER.indexOf("PI_ARGS"));
   });
 
+  test("pi MCP config + auth tokens ride the env channel and the driver materializes them", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfmcp-machine-"));
+    const mcp = join(dir, "mcp.json");
+    const auth = join(dir, "mcp-auth.json");
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", exposure: "direct" } } }));
+    writeFileSync(auth, JSON.stringify({ ui: { token: "tok" } }));
+    const oldMcp = process.env.PDF_PI_MCP_CONFIG;
+    const oldAuth = process.env.PDF_PI_MCP_AUTH_CONFIG;
+    process.env.PDF_PI_MCP_CONFIG = mcp;
+    process.env.PDF_PI_MCP_AUTH_CONFIG = auth;
+    try {
+      const f = buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" });
+      expect(f).toMatch(/export PDF_PI_MCP_B64='[A-Za-z0-9+/=]+'/);
+      expect(f).toMatch(/export PDF_PI_MCP_AUTH_B64='[A-Za-z0-9+/=]+'/);
+      const m = f.match(/export PDF_PI_MCP_B64='([^']+)'/)!;
+      expect(JSON.parse(Buffer.from(m[1], "base64").toString("utf8")).mcpServers.ui.url).toBe("https://ui.example/mcp");
+      // non-stage env files (bootstrap/rebase/reset/scenario test) never carry MCP config or OAuth tokens
+      expect(buildMachineEnvFile(miniCfg, { gates: false, branch: "factory/issue-1", base: "main" })).not.toContain("PDF_PI_MCP");
+      // all-disabled servers ship nothing either
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", enabled: false } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" })
+      ).not.toContain("PDF_PI_MCP");
+      // hidden-only servers expose no tools, so they ship nothing either
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { secret: { url: "https://secret.example/mcp", exposure: "hidden" } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" })
+      ).not.toContain("PDF_PI_MCP");
+      // a bootstrap-style env that still needs stage-scoped secrets can opt out explicitly
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", exposure: "direct" } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, {
+          gates: false,
+          stageName: "acceptance",
+          mcp: false,
+          branch: "factory/issue-1",
+          base: "main",
+        })
+      ).not.toContain("PDF_PI_MCP");
+      // driver materializes both before pi starts and clears stale copies first
+      expect(STAGE_DRIVER).toContain('rm -f "$AD/mcp.json" "$AD/mcp-auth.json"');
+      expect(STAGE_DRIVER).toContain("PDF_PI_MCP_B64");
+      expect(STAGE_DRIVER).toContain("PDF_PI_MCP_AUTH_B64");
+      expect(STAGE_DRIVER.indexOf("PDF_PI_MCP_B64")).toBeLessThan(STAGE_DRIVER.indexOf("PI_ARGS"));
+    } finally {
+      if (oldMcp === undefined) delete process.env.PDF_PI_MCP_CONFIG;
+      else process.env.PDF_PI_MCP_CONFIG = oldMcp;
+      if (oldAuth === undefined) delete process.env.PDF_PI_MCP_AUTH_CONFIG;
+      else process.env.PDF_PI_MCP_AUTH_CONFIG = oldAuth;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("the repo's own secrets ride env.sh from its 600-mode state file, per slug", () => {
     const state = mkdtempSync(join(tmpdir(), "pdfsecrets-state-"));
     mkdirSync(join(state, "repos", "toy"), { recursive: true });
