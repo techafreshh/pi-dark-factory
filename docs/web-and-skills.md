@@ -37,16 +37,20 @@ by editing the file; `pi mcp list` validates the connections). Pi's own docs:
   user's `mcp.json` and `mcp-auth.json` as `PDF_PI_MCP_B64` /
   `PDF_PI_MCP_AUTH_B64`; the stage driver removes stale copies and materializes
   them under `$HOME/.pi/agent/` before pi starts. Bootstrap/rebase/reset/
-  scenario-test env files never carry MCP config or OAuth tokens, and an
-  all-disabled config ships nothing.
+  scenario-test env files never carry MCP config or OAuth tokens, and a
+  hidden-only or all-disabled config exposes no tools and ships nothing.
 - **Tool exposure**: pi exposes tools as `mcp__<server>__<tool>`; server
   `exposure` is `codemode` (default), `deferred`, `direct`, or `hidden`.
   `stageTools()` appends `mcp__<server>__*` for every exposed factory server
   plus `codemode` / `tool_search` when the server's exposure needs them.
   `hidden` servers are omitted from prompt/tool entries unless `toolExposure`
-  explicitly makes some tools non-hidden. Because `--tools` filters MCP tools
-  once an entry starts with `mcp__`, a project's `.pi/mcp.json` cannot add
-  extra MCP tools to a stage.
+  explicitly makes some tools non-hidden; in that case only the named visible
+  tools are allowlisted (`mcp__<server>__<tool>`), never a server wildcard.
+  Because `--tools` filters MCP tools once an entry starts with `mcp__`, a
+  project's `.pi/mcp.json` cannot add extra MCP tools to a stage. The committed
+  `test/fixtures/pi-mcp-tool-declarations.json` pins pi 1.3's real model-visible
+  naming, wildcard filtering, default `codemode` exposure, `deferred`, and
+  hidden/`toolExposure` behavior.
 - **Environment**: `${VAR}` placeholders in `mcp.json` resolve from the stage
   env (`pass_env` + declared repo secrets + `TINYFISH_API_KEY`); add any
   server-specific variable name to the repo's `pass_env`, or use pi's

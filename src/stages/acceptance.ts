@@ -425,7 +425,14 @@ export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: str
  *  Throws on transport/bootstrap failure. */
 export async function bootAcceptanceMachine(cfg: RepoConfig, machine: LapMachineLike, stateDir?: string): Promise<void> {
   await machine.ensure();
-  const envFile = buildMachineEnvFile(cfg, { gates: false, restore: false, stageName: "acceptance", branch: cfg.default_branch, base: cfg.default_branch }, undefined, stateDir);
+  // bootstrap is not an agent stage: keep the acceptance-scoped secrets but
+  // never ship MCP config/OAuth tokens with a script that does not invoke pi
+  const envFile = buildMachineEnvFile(
+    cfg,
+    { gates: false, restore: false, stageName: "acceptance", mcp: false, branch: cfg.default_branch, base: cfg.default_branch },
+    undefined,
+    stateDir
+  );
   const boot = await machine.bash(envFile + "\n" + bootstrapScriptFor(cfg, cfg.default_branch, { from: "branch" }), { timeoutMs: 10 * 60_000 });
   if (boot.code !== 0 || !boot.stdout.includes("BOOTSTRAP_OK")) {
     throw new Error(`acceptance machine bootstrap failed: ${(boot.stderr.trim() || boot.stdout.trim()).slice(0, 300)}`);
@@ -641,7 +648,8 @@ export interface ScreensConfig {
   /** Optional shell commands run in the tour's agent-browser session before
    *  screenshots — sign in through a dev-login/credentials flow, seed a demo
    *  record, etc. `$BASE_URL` and `$PORT` point at the running product; the
-   *  repo's pass_env and declared secrets are exported too. */
+   *  repo's declared secrets are exported too (never pass_env or factory
+   *  service credentials). */
   setup?: string;
 }
 
@@ -748,6 +756,16 @@ export function tourRoutesFor(
 const shQuote = (s: string) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const safeFile = (s: string) => s.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "shot";
 const BOX_TOUR_DIR = "/tmp/pdf-evidence-tour";
+const TOUR_COORD_KEYS = new Set(["BASE_URL", "PORT"]);
+
+/** Declared product secrets that are safe to export into a tour setup
+ *  subshell. Tour coordinates are always set by the factory last, so a
+ *  same-named declared secret cannot redirect setup away from the product. */
+function tourSetupEnvPairs(setupEnv: Record<string, string> | undefined): [string, string][] {
+  return Object.entries(setupEnv ?? {})
+    .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && !TOUR_COORD_KEYS.has(k))
+    .map(([k, v]) => [k, String(v)]);
+}
 
 export interface TourScriptOpts {
   baseUrl: string;
@@ -755,8 +773,8 @@ export interface TourScriptOpts {
   planned: { route: TourRoute; file: string; viewport: "desktop" | "mobile" }[];
   lane: "host" | "box";
   setup?: string;
-  /** declared product secrets only; used only for box setup (host inherits
-   *  its env through the sh() env option, never through script text) */
+  /** declared product secrets only; exported for setup on both lanes (host
+   *  through the sh() env option, box through the setup subshell). */
   setupEnv?: Record<string, string>;
   fullPage?: boolean;
   mobile?: boolean;
@@ -782,18 +800,17 @@ export function buildTourScript(opts: TourScriptOpts): string {
     `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
   ];
   if (setup) {
-    // Host lane: BASE_URL/PORT + repo env ride the sh() env option; the
-    // script stays credential-free. Box lane: only declared product secrets +
+    // Host lane: BASE_URL/PORT + declared secrets ride the sh() env option;
+    // the script stays credential-free. Box lane: declared product secrets +
     // tour coordinates are exported, scoped to the setup subshell so later
-    // agent-browser shots don't inherit them.
+    // agent-browser shots don't inherit them. Coordinates go last so a
+    // declared secret named BASE_URL/PORT can never redirect setup.
     let setupPrefix = "";
     if (opts.lane === "box") {
       const exports = [
+        ...tourSetupEnvPairs(opts.setupEnv).map(([k, v]) => `${k}=${shQuote(v)}`),
         `BASE_URL=${shQuote(opts.baseUrl)}`,
         `PORT=${shQuote(port)}`,
-        ...Object.entries(opts.setupEnv ?? {})
-          .filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
-          .map(([k, v]) => `${k}=${shQuote(String(v))}`),
       ];
       setupPrefix = exports.map((e) => `export ${e}`).join("; ") + "; ";
     }
@@ -829,9 +846,10 @@ export async function captureTour(opts: {
   outDir: string;
   lane: "host" | "box";
   machineBash?: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>;
-  /** host-lane child env (PATH/HOME + repo env); never embedded in script */
+  /** host-lane base env (PATH/HOME etc); only the system allowlist + declared
+   *  setup secrets + tour coordinates reach the setup script, never pass_env */
   env?: Record<string, string>;
-  /** declared product secrets for a box-lane setup script only */
+  /** declared product secrets for the setup script (both lanes) */
   setupEnv?: Record<string, string>;
   /** optional shell commands run in the same agent-browser session before
    *  the screenshots (screens.json `setup`); $BASE_URL and $PORT are set */
@@ -883,9 +901,19 @@ export async function captureTour(opts: {
     } else {
       const url = new URL(opts.baseUrl);
       const port = url.port || (url.protocol === "https:" ? "443" : "80");
+      // Host parity with the box lane: keep only the system allowlist from
+      // opts.env (PATH/HOME/etc), overlay declared product secrets, and set
+      // tour coordinates last. pass_env/model/GitHub credentials never reach
+      // an agent-authored setup script.
+      const hostEnv = {
+        ...agentEnv([], opts.env ?? process.env, { always: false }),
+        ...Object.fromEntries(tourSetupEnvPairs(opts.setupEnv)),
+        BASE_URL: opts.baseUrl,
+        PORT: port,
+      };
       const res = await sh(["bash", "-c", script], {
-        // BASE_URL/PORT + repo env travel via the process env, never argv
-        env: { ...(opts.env ?? {}), BASE_URL: opts.baseUrl, PORT: port },
+        // declared setup secrets + coordinates travel via process env, never argv
+        env: hostEnv,
         inheritEnv: false,
         timeoutMs: opts.timeoutMs ?? 180_000,
         killGroup: true,
@@ -995,7 +1023,7 @@ export function buildAcceptancePrompt(
     "",
     `## Success tour routes`,
     "",
-    `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover — or if key screens sit behind a login — also write a \`screens.json\` into ${o.outDir}. It is either the legacy array [{"name":"checkout","path":"/checkout","wait_for":"main"}] or an object {"setup":"<shell commands>","routes":[...]}. \`setup\` runs in the tour's agent-browser session before the screenshots with \`$BASE_URL\` and \`$PORT\` set (and the repo's pass_env/declared secrets in the environment) — use it to sign in (e.g. open a dev-login route or fill the login form with a seeded account) so protected screens like /dashboard or /app are captured as the real UI instead of the login redirect. Never hardcode credential values in screens.json; reference environment variables. path must start with /; wait_for and full_page are optional. The factory stores it in factory state and tours those routes on every green run.`,
+    `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover — or if key screens sit behind a login — also write a \`screens.json\` into ${o.outDir}. It is either the legacy array [{"name":"checkout","path":"/checkout","wait_for":"main"}] or an object {"setup":"<shell commands>","routes":[...]}. \`setup\` runs in the tour's agent-browser session before the screenshots with \`$BASE_URL\` and \`$PORT\` set (and the repo's declared secrets in the environment — put credentials in \`secrets\`, not \`pass_env\`) — use it to sign in (e.g. open a dev-login route or fill the login form with a seeded account) so protected screens like /dashboard or /app are captured as the real UI instead of the login redirect. Never hardcode credential values in screens.json; reference environment variables. path must start with /; wait_for and full_page are optional. The factory stores it in factory state and tours those routes on every green run.`,
     "",
     renderRequiredSkills(cfg, { title: "PRD acceptance walk", body: "" }, "acceptance"),
     "",

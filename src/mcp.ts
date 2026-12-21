@@ -16,10 +16,13 @@ import { join } from "node:path";
  *  - machine stages get `mcp.json` and `mcp-auth.json` shipped over the stage
  *    env channel (see src/machine.ts) and materialized under
  *    `$HOME/.pi/agent/` before pi starts;
- *  - stage `--tools` allowlists include `mcp__<server>__*` for every enabled
+ *  - stage `--tools` allowlists include `mcp__<server>__*` for every exposed
  *    factory server (plus `codemode`/`tool_search` when the server's exposure
- *    needs them). Once an entry starts with `mcp__`, pi filters MCP tools too,
- *    so a repo's project config cannot add extra MCP tools to a stage.
+ *    needs them). A `hidden` server that exposes selected tools through
+ *    `toolExposure` gets explicit `mcp__<server>__<tool>` entries instead of a
+ *    wildcard, so its hidden tools are never allowlisted. Once an entry starts
+ *    with `mcp__`, pi filters MCP tools too, so a repo's project config cannot
+ *    add extra MCP tools to a stage.
  */
 
 export interface McpServerEntry {
@@ -79,6 +82,14 @@ export function mcpServerToolPattern(name: string): string {
   return `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__*`;
 }
 
+/** Explicit model-visible name for one server tool. Preserves `*` so a
+ *  toolExposure key can itself be a pattern. */
+export function mcpToolEntry(server: string, tool: string): string {
+  const safeServer = server.replace(/[^A-Za-z0-9_]/g, "_");
+  const safeTool = tool.replace(/[^A-Za-z0-9_*]/g, "_");
+  return `mcp__${safeServer}__${safeTool}`;
+}
+
 /** Visible tool exposures a server can surface. A `hidden` server only
  *  surfaces the tools its `toolExposure` map explicitly makes non-hidden. */
 function visibleExposures(entry: McpServerEntry): string[] {
@@ -87,6 +98,11 @@ function visibleExposures(entry: McpServerEntry): string[] {
   const te = entry.toolExposure;
   if (!te || typeof te !== "object" || Array.isArray(te)) return [];
   return Object.values(te).filter((v): v is string => typeof v === "string" && v !== "hidden");
+}
+
+function toolExposureMap(entry: McpServerEntry): Record<string, string> {
+  const te = entry.toolExposure;
+  return te && typeof te === "object" && !Array.isArray(te) ? te : {};
 }
 
 /** Enabled servers that actually surface tools to the model (hidden servers
@@ -103,16 +119,33 @@ export function mcpStageToolEntries(cfg: McpConfig | null = readMcpConfig()): st
   const servers = mcpExposedServers(cfg);
   if (servers.length === 0) return [];
   const out = new Set<string>();
+  const addExposureTools = (exposure: string) => {
+    if (exposure === "deferred") out.add("tool_search");
+    else if (
+      (exposure === "codemode" || exposure === "codemode-deferred") &&
+      cfg?.autoEnableCodemode !== false
+    )
+      out.add("codemode");
+    // "direct" tools are declared like built-ins; the pattern above keeps them.
+  };
   for (const { name, entry } of servers) {
+    const exposure = typeof entry.exposure === "string" ? entry.exposure : "codemode";
+    const te = toolExposureMap(entry);
+    if (exposure === "hidden") {
+      // explicit per-tool entries only: a server wildcard would also admit
+      // tools that toolExposure deliberately keeps hidden.
+      for (const [tool, mode] of Object.entries(te)) {
+        if (typeof mode !== "string" || mode === "hidden") continue;
+        out.add(mcpToolEntry(name, tool));
+        addExposureTools(mode);
+      }
+      continue;
+    }
     out.add(mcpServerToolPattern(name));
-    for (const exposure of visibleExposures(entry)) {
-      if (exposure === "deferred") out.add("tool_search");
-      else if (
-        (exposure === "codemode" || exposure === "codemode-deferred") &&
-        cfg?.autoEnableCodemode !== false
-      )
-        out.add("codemode");
-      // "direct" tools are declared like built-ins; the pattern above keeps them.
+    addExposureTools(exposure);
+    // per-tool overrides can still need codemode/tool_search on a visible server
+    for (const mode of Object.values(te)) {
+      if (typeof mode === "string" && mode !== "hidden") addExposureTools(mode);
     }
   }
   return [...out];

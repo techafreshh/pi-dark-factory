@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane, bootAcceptanceMachine } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -333,11 +333,23 @@ describe("captureTour (evidence only, never a gate)", () => {
     expect(host).toContain("bash -e -c 'echo hi'");
     expect(host).not.toContain("export ");
     expect(host).not.toContain("STRIPE_KEY");
-    const box = buildTourScript({ ...base, lane: "box", setup: "echo hi", setupEnv: { STRIPE_KEY: "sk_live_secret", "BAD-NAME": "x" } });
+    const box = buildTourScript({
+      ...base,
+      lane: "box",
+      setup: "echo hi",
+      setupEnv: {
+        STRIPE_KEY: "sk_live_secret",
+        "BAD-NAME": "x",
+        BASE_URL: "http://evil.example",
+        PORT: "9999",
+      },
+    });
     expect(box).toContain(
-      "if ! ( export BASE_URL='http://127.0.0.1:3000'; export PORT='3000'; export STRIPE_KEY='sk_live_secret'; bash -e -c 'echo hi' ); then"
+      "if ! ( export STRIPE_KEY='sk_live_secret'; export BASE_URL='http://127.0.0.1:3000'; export PORT='3000'; bash -e -c 'echo hi' ); then"
     );
     expect(box).not.toContain("BAD-NAME");
+    expect(box).not.toContain("evil.example");
+    expect(box).not.toContain("9999");
     expect(box).not.toContain("XDG_");
   });
 
@@ -421,7 +433,7 @@ describe("captureTour (evidence only, never a gate)", () => {
     }
   });
 
-  test("setup runs before shots with BASE_URL/PORT + repo env; a failing setup fails the tour", async () => {
+  test("setup runs before shots with BASE_URL/PORT + declared secrets only; a failing setup fails the tour", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
     try {
       const bin = fakeBrowser(dir);
@@ -432,12 +444,18 @@ describe("captureTour (evidence only, never a gate)", () => {
         baseUrl: "http://127.0.0.1:4321",
         outDir,
         lane: "host",
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp", TOUR_SENTINEL: "yes" },
-        setup: `printf '%s|%s|%s' "$BASE_URL" "$PORT" "$TOUR_SENTINEL" > ${marker}`,
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          HOME: process.env.HOME ?? "/tmp",
+          OPENROUTER_API_KEY: "sk-or-pass-env-secret",
+          GITHUB_TOKEN: "ghp_factory_secret",
+        },
+        setupEnv: { TOUR_SENTINEL: "yes", BASE_URL: "http://evil.example", PORT: "9999" },
+        setup: `printf '%s|%s|%s|%s' "$BASE_URL" "$PORT" "$TOUR_SENTINEL" "\${OPENROUTER_API_KEY:-missing}" > ${marker}`,
       });
       expect(ok.note).toBeUndefined();
       expect(ok.shots.length).toBe(1);
-      expect(readFileSync(marker, "utf8")).toBe("http://127.0.0.1:4321|4321|yes");
+      expect(readFileSync(marker, "utf8")).toBe("http://127.0.0.1:4321|4321|yes|missing");
 
       const failed = await captureTour({
         routes: [{ name: "dashboard", path: "/dashboard" }],
@@ -453,9 +471,78 @@ describe("captureTour (evidence only, never a gate)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("box setup receives the same declared-secret + coordinate env, never host env", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const outDir = join(dir, "tour");
+      let seen = "";
+      const r = await captureTour({
+        routes: [{ name: "dashboard", path: "/dashboard" }],
+        baseUrl: "http://127.0.0.1:4321",
+        outDir,
+        lane: "box",
+        env: { OPENROUTER_API_KEY: "sk-or-host-secret" },
+        setupEnv: { TOUR_SENTINEL: "yes", BASE_URL: "http://evil.example", PORT: "9999" },
+        setup: `printf '%s|%s|%s' "$BASE_URL" "$PORT" "$TOUR_SENTINEL"`,
+        machineBash: async (script) => {
+          if (script.includes("TOUR_SETUP_FAILED")) seen = script;
+          return { code: 0, stdout: "", stderr: "", timedOut: false };
+        },
+      });
+      expect(seen).toContain(
+        "export TOUR_SENTINEL='yes'; export BASE_URL='http://127.0.0.1:4321'; export PORT='4321'; bash -e -c"
+      );
+      expect(seen).not.toContain("OPENROUTER_API_KEY");
+      expect(seen).not.toContain("evil.example");
+      expect(r.shots).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("acceptanceSuiteEnv (agent-authored code runs under the allowlist)", () => {
+  test("bootAcceptanceMachine's bootstrap env never carries MCP config or OAuth tokens", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdfacceptmcp-"));
+    const mcp = join(dir, "mcp.json");
+    const auth = join(dir, "mcp-auth.json");
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", exposure: "direct" } } }));
+    writeFileSync(auth, JSON.stringify({ ui: { token: "tok" } }));
+    const oldMcp = process.env.PDF_PI_MCP_CONFIG;
+    const oldAuth = process.env.PDF_PI_MCP_AUTH_CONFIG;
+    process.env.PDF_PI_MCP_CONFIG = mcp;
+    process.env.PDF_PI_MCP_AUTH_CONFIG = auth;
+    try {
+      let captured = "";
+      const machine = {
+        name: "fake",
+        issue: 0,
+        ensure: async () => {},
+        bash: async (script: string) => {
+          captured = script;
+          return { code: 0, stdout: "BOOTSTRAP_OK\n", stderr: "", timedOut: false };
+        },
+        bootstrap: async () => {},
+        callStage: async () => {
+          throw new Error("unused");
+        },
+        destroy: async () => {},
+      };
+      const cfg = parseRepoConfig({ repo: "acme/toy", models: { default: { provider: "x", model: "y" } } }, "t");
+      await bootAcceptanceMachine(cfg, machine as any);
+      expect(captured).toContain("BOOTSTRAP_OK");
+      expect(captured).toContain("export PI_BIN=");
+      expect(captured).not.toContain("PDF_PI_MCP");
+    } finally {
+      if (oldMcp === undefined) delete process.env.PDF_PI_MCP_CONFIG;
+      else process.env.PDF_PI_MCP_CONFIG = oldMcp;
+      if (oldAuth === undefined) delete process.env.PDF_PI_MCP_AUTH_CONFIG;
+      else process.env.PDF_PI_MCP_AUTH_CONFIG = oldAuth;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a factory service secret never reaches the suite's environment", () => {
     process.env.PDF_SENTINEL_FACTORY_SECRET = "topsecret";
     process.env.PDF_SENTINEL_PASS_RIDES = "explicitly-forwarded";

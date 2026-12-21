@@ -35,7 +35,7 @@ import { readAgentSecrets, readDeclaredRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
-import { mcpAuthPath, mcpConfigPath, mcpEnabledServers } from "./mcp";
+import { mcpAuthPath, mcpConfigPath, mcpExposedServers } from "./mcp";
 import { branchName } from "./stages/intake";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveSnapshotName } from "./sharedbase";
@@ -232,6 +232,10 @@ export function buildMachineEnvFile(
     /** the agent stage this env is for; omitted for scripts/bootstrap, which
      *  get the declared secrets but never the plan/review exclusion */
     stageName?: StageName;
+    /** whether this env invokes pi and should carry MCP config; defaults to
+     *  true when stageName is set. Bootstrap callers that only need the
+     *  stage-scoped secrets pass false. */
+    mcp?: boolean;
   },
   identity: { name: string; email: string } | null = readGitIdentity(),
   /** factory state dir: when present, the repo's own product secrets
@@ -308,10 +312,11 @@ export function buildMachineEnvFile(
       if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
     } catch {}
   }
-  // pi's built-in MCP: only agent stages need mcp.json, and only when at
-  // least one server is enabled (bootstrap/rebase/reset/scenario-test env
-  // files never invoke pi and must not carry MCP config or OAuth tokens).
-  if (stage.stageName && mcpEnabledServers().length > 0) {
+  // pi's built-in MCP: only agent stages that invoke pi need mcp.json, and
+  // only when at least one server actually exposes tools (bootstrap/rebase/
+  // reset/scenario-test env files never invoke pi and must not carry MCP
+  // config or OAuth tokens; hidden-only configs expose nothing).
+  if (stage.stageName && stage.mcp !== false && mcpExposedServers().length > 0) {
     for (const [name, p] of [
       ["PDF_PI_MCP_B64", mcpConfigPath()],
       ["PDF_PI_MCP_AUTH_B64", mcpAuthPath()],

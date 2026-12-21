@@ -248,7 +248,9 @@ const DEV_TOOLS_SMOKE = [
   `  fail=1`,
   `fi`,
   `pi --version >/dev/null 2>&1 && echo "PI_OK $(pi --version 2>&1 | head -1)" || { echo PI_MISSING; fail=1; }`,
-  `pi mcp --help >/dev/null 2>&1 && echo MCP_OK || { echo MCP_MISSING; fail=1; }`,
+  // MCP is optional (pi >= 1.3): older pi still bakes a working box, just
+  // without built-in MCP support. Record the marker without failing the bake.
+  `pi mcp --help >/dev/null 2>&1 && echo MCP_OK || echo MCP_MISSING`,
   `penthera --version >/dev/null 2>&1 && echo "PENTHERA_OK $(penthera --version 2>&1 | head -1)" || { echo PENTHERA_MISSING; fail=1; }`,
   `[ "$fail" -eq 0 ] || { echo "DEV_TOOLS_FAILED: a required tool did not install (see the *_MISSING markers above)"; exit 32; }`,
   `echo DEV_TOOLS_OK`,

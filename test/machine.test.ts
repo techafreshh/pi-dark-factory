@@ -418,6 +418,22 @@ describe("buildMachineEnvFile (token resolution)", () => {
       expect(
         buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" })
       ).not.toContain("PDF_PI_MCP");
+      // hidden-only servers expose no tools, so they ship nothing either
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { secret: { url: "https://secret.example/mcp", exposure: "hidden" } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, { gates: true, stageName: "implement", branch: "factory/issue-1", base: "main" })
+      ).not.toContain("PDF_PI_MCP");
+      // a bootstrap-style env that still needs stage-scoped secrets can opt out explicitly
+      writeFileSync(mcp, JSON.stringify({ mcpServers: { ui: { url: "https://ui.example/mcp", exposure: "direct" } } }));
+      expect(
+        buildMachineEnvFile(miniCfg, {
+          gates: false,
+          stageName: "acceptance",
+          mcp: false,
+          branch: "factory/issue-1",
+          base: "main",
+        })
+      ).not.toContain("PDF_PI_MCP");
       // driver materializes both before pi starts and clears stale copies first
       expect(STAGE_DRIVER).toContain('rm -f "$AD/mcp.json" "$AD/mcp-auth.json"');
       expect(STAGE_DRIVER).toContain("PDF_PI_MCP_B64");
