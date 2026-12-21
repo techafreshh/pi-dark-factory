@@ -80,6 +80,16 @@ If a project-trust prompt appears in headless runs, set default trust in
 `~/.pi/agent/settings.json` (or pass `--approve` via a repo's `pi.extra_args`). No unattended
 run may block on a question.
 
+**MCP servers (pi 1.3+ built-in).** Configure fleet MCP servers once as the `factory`
+user in `~/.pi/agent/mcp.json` (for example a UI catalog MCP: `sudo -u factory -H pi mcp
+add ui-catalog --url <https-url>` or a stdio server via `-- npx -y <package>`); validate with
+`sudo -u factory -H pi mcp list`. Host and compose stages read that file directly; machine
+stages receive `mcp.json` (and `mcp-auth.json`) over the stage env channel automatically.
+Use `"exposure": "direct"` for small tool sets (or `deferred`/`codemode`; the factory adds
+the needed `codemode`/`tool_search` tool names). `${VAR}` placeholders resolve from the repo's
+`pass_env` and declared secrets, so add the needed variable names there. Do not put MCP
+config in product repos or let agents edit it — see [docs/web-and-skills.md](docs/web-and-skills.md).
+
 **Machine lanes.** Each lane's dev base is baked once with
 `foreman base bake --platform <p> --name factory-dev-<p>-r1`; it records
 `shared-base.platforms.<p>` in `state/base-snapshot.json`, and repos on

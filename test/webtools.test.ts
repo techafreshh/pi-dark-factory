@@ -6,6 +6,9 @@ import { loadRepoConfig } from "../src/config";
 import { extensionPresent, stageTools, webToggle, webPromptNote } from "../src/webtools";
 import type { RepoConfig } from "../src/types";
 
+// keep the stageTools expectations hermetic even on a host with ~/.pi/agent/mcp.json
+process.env.PDF_PI_MCP_CONFIG = join(tmpdir(), `pdf-no-mcp-${process.pid}.json`);
+
 /** the real checkout always carries the extension pair */
 const HAS_EXT = extensionPresent();
 

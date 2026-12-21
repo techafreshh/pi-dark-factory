@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, captureTour, runSuiteInLane } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, runSuiteInLane } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -293,6 +293,31 @@ describe("success tour (curated routes + probe paths)", () => {
       rmSync(state, { recursive: true, force: true });
     }
   });
+
+  test("object form carries an auth setup script plus routes; legacy array still loads", () => {
+    const state = mkdtempSync(join(tmpdir(), "pdftour-"));
+    try {
+      mkdirSync(join(state, "repos", "toy"), { recursive: true });
+      writeFileSync(
+        join(state, "repos", "toy", "screens.json"),
+        JSON.stringify({
+          setup: 'agent-browser open "$BASE_URL/dev-login"',
+          routes: [{ name: "dashboard", path: "/dashboard", wait_for: "main" }],
+        })
+      );
+      const cfg = parseRepoConfig({ repo: "acme/toy", models: { default: { provider: "x", model: "y" } } }, "t");
+      const loaded = loadScreensConfig(state, "toy");
+      expect(loaded.setup).toContain("/dev-login");
+      expect(loaded.routes.map((r) => r.path)).toEqual(["/dashboard"]);
+      expect(tourRoutesFor(cfg, state).map((r) => r.path)).toEqual(["/dashboard", "/"]);
+
+      writeFileSync(join(state, "repos", "toy", "screens.json"), JSON.stringify([{ name: "home", path: "/home" }]));
+      expect(loadScreensConfig(state, "toy").setup).toBeUndefined();
+      expect(loadScreensConfig(state, "toy").routes.map((r) => r.path)).toEqual(["/home"]);
+    } finally {
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("captureTour (evidence only, never a gate)", () => {
@@ -371,6 +396,39 @@ describe("captureTour (evidence only, never a gate)", () => {
       });
       expect(r.shots).toEqual([]);
       expect(r.note).toContain("agent-browser is not installed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("setup runs before shots with BASE_URL/PORT + repo env; a failing setup fails the tour", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const bin = fakeBrowser(dir);
+      const outDir = join(dir, "tour");
+      const marker = join(dir, "setup.txt");
+      const ok = await captureTour({
+        routes: [{ name: "dashboard", path: "/dashboard" }],
+        baseUrl: "http://127.0.0.1:4321",
+        outDir,
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp", TOUR_SENTINEL: "yes" },
+        setup: `printf '%s|%s|%s' "$BASE_URL" "$PORT" "$TOUR_SENTINEL" > ${marker}`,
+      });
+      expect(ok.note).toBeUndefined();
+      expect(ok.shots.length).toBe(1);
+      expect(readFileSync(marker, "utf8")).toBe("http://127.0.0.1:4321|4321|yes");
+
+      const failed = await captureTour({
+        routes: [{ name: "dashboard", path: "/dashboard" }],
+        baseUrl: "http://127.0.0.1:4321",
+        outDir: join(dir, "tour2"),
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        setup: "exit 3",
+      });
+      expect(failed.shots).toEqual([]);
+      expect(failed.note).toContain("tour setup failed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

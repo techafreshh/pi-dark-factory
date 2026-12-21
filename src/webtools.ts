@@ -25,6 +25,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RepoConfig, StageName } from "./types";
+import { mcpStageToolEntries } from "./mcp";
 
 /** names pi's extension registers — must match pi-extensions/pdf-tinyfish.ts */
 export const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
@@ -109,13 +110,20 @@ export function webToggle(cfg: RepoConfig): WebToggle {
  */
 export function stageTools(cfg: RepoConfig, stage: StageName, hasExtension: boolean): string[] {
   const base = stage === "implement" ? cfg.pi.tools : cfg.pi.plan_tools;
-  if (!hasExtension) return base;
-  const t = webToggle(cfg);
-  const names = [
-    ...(t.search ? ["web_search"] : []),
-    ...(t.fetch ? ["web_fetch"] : []),
-  ];
-  return names.length === 0 ? base : [...base, ...names];
+  let names: string[] = [...base];
+  if (hasExtension) {
+    const t = webToggle(cfg);
+    names = [
+      ...names,
+      ...(t.search ? ["web_search"] : []),
+      ...(t.fetch ? ["web_fetch"] : []),
+    ];
+  }
+  // MCP is independent of the TinyFish extension: pi ships MCP built in and
+  // reads ~/.pi/agent/mcp.json; the entries keep the configured servers'
+  // tools and filter out any project-config server that is not factory-approved.
+  names = [...names, ...mcpStageToolEntries()];
+  return names;
 }
 
 /** one-line note for stage prompts / runtime context; empty when disabled */

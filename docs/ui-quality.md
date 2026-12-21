@@ -30,10 +30,12 @@ The fix has four layers:
    The full `SKILL.md` body is embedded in a `## REQUIRED SKILLS` section, and
    each stage also gets explicit UI obligations.
 2. **A deterministic UI contract gate in verify** (`src/ui-policy.ts`). For any
-   diff touching frontend files (`.tsx/.jsx/.vue/.svelte/.html/.css`,
-   `web/`, `components/`, `pages/`, …) the gate reads git refs and requires:
-   - Tailwind CSS installed/configured (dependency or `@tailwind`/`@import
-     "tailwindcss"` directives);
+   diff touching frontend files (`.tsx/.jsx/.vue/.svelte/.html/.css`, EJS /
+   Handlebars / Twig / Nunjucks / Liquid templates, `web/`, `components/`,
+   `pages/`, `dashboard/`, client scripts under `public/js` or `static/js`, …)
+   the gate reads git refs and requires:
+   - Tailwind CSS installed/configured (dependency or `@tailwindcss` /
+     `@import "tailwindcss"` directives);
    - `docs/UI_LIBRARY.md` recording an approved library (`coss`, `efferd`,
      `beUI`, `Preline`) with a `Why:` rationale;
    - `components.json` for React/Next repos;
@@ -44,7 +46,16 @@ The fix has four layers:
      it up with the `design` verb (drafts from the PRD with the plan model,
      validates via the same `evaluateDesignDoc` rules, `--lint` for edits);
      the onboarding flow commits it before the backlog/first lap and the gate
-     is the backstop for older repos.
+     is the backstop for older repos;
+   - **real component usage in the changed UI files** — React/Next: at least
+     one changed component/template imports or adds an approved component
+     (`components/ui/`, `@coss/`, `@efferd/`, `@beui/`, `@ui-sdk/`); plain
+     Tailwind: Preline markup/plugin usage (`hs-*`/`data-hs-*` classes,
+     `preline/dist` or `@preline/` imports) in the changed templates/scripts;
+     and no changed CSS may define a hand-rolled component layer
+     (`.btn/.card/.field/.badge/.alert/.skeleton/...`) while the ledger claims
+     an approved library. The ledger must describe what the code actually
+     uses, not just name a library.
    Failures enter the existing repair loop with a repair text naming the shape
    of the fix. Git read errors fail closed. `ui.enabled=false` disables the
    prompt injection and all UI gates for legacy/no-frontend repos.
@@ -57,7 +68,22 @@ The fix has four layers:
    `@ui-sdk` behavior-layer record (with `Why:`) in `docs/UI_LIBRARY.md`; it
    never satisfies the approved-library ledger requirement on its own. The
    `ui` skill carries the install/docs/testing rules (bundled `llms.txt`
-   docs, `@ui-sdk/core/testing`, no `npx skills` installer, no MCP).
+   docs, `@ui-sdk/core/testing`, no `npx skills` installer, no project/agent
+   MCP config — use only factory-configured MCP servers).
+
+   **MCP catalog tools (pi built-in MCP).** Pi 1.3+ ships MCP support: the
+   operator configures servers once in the factory user's
+   `~/.pi/agent/mcp.json` (e.g. a UI catalog MCP for search/get/install
+   commands). Host/compose stages read it through the `~/.pi` bind mount;
+   machine stages receive `mcp.json` + `mcp-auth.json` over the stage env
+   channel and the driver materializes them under `$HOME/.pi/agent/` before
+   pi starts. Stage `--tools` allowlists include `mcp__<server>__*` for every
+   enabled factory server (plus `codemode`/`tool_search` when the server's
+   exposure needs them), so MCP tools are available while project `.pi/mcp.json`
+   cannot add unapproved servers. The runtime brief names the configured
+   servers; the `ui` skill tells the agent to use catalog MCP tools for
+   discovery first and still install via the CLI, read/own the landed source
+   and record the pick in `docs/UI_LIBRARY.md`.
 3. **A visual gate in verify**. On UI diffs, verify reuses `captureTour`
    (desktop 1280×720 + mobile 390×844) in the runtime product-up window —
    even when no e2e suite exists — using routes from `screens.json`, scenario
@@ -65,6 +91,20 @@ The fix has four layers:
    the normal evidence run and passed by path into the review prompt. Zero
    shots (browser missing, app/boot/render failure) is a `visual` GateFailure;
    `ui.visual_gate=false` is the explicit opt-out.
+   - **Authenticated screens:** `screens.json` may be an object
+     `{ "setup": "<shell commands>", "routes": [...] }` (legacy array still
+     works). `setup` runs inside the tour's agent-browser session before the
+     screenshots with `$BASE_URL` and `$PORT` set and the repo's `pass_env` /
+     declared secrets exported — sign in through a dev-login route or a seeded
+     login form so `/dashboard`, `/app/*` and other protected screens are
+     captured as the real UI instead of the login redirect. A failing setup
+     fails the visual gate with a clear note; the acceptance walk prompt tells
+     the agent to author `setup` and the authenticated routes when the product
+     has a login. Never put literal credentials in `screens.json`; reference
+     env vars.
+   - The tour is still anonymous when no setup is provided — the old behavior
+     is the default, not a requirement. Repos with login-gated key screens
+     should author `setup` and the protected routes.
 4. **The reviewer must judge the UI** (`src/stages/review.ts`, `tick.ts`).
    UI issues get inlined skills and a `## UI / visual review` contract:
    raw controls, missing layout/padding, typography/token drift, absent
@@ -82,8 +122,14 @@ early design-foundation issue, create `components.json` + `docs/UI_LIBRARY.md`
 brief as source of truth), establish tokens/typography/app shell/navigation/IA/
 responsive 360px/states, and every UI issue carries a `## UI` section naming
 screens/routes, component reuse from `DESIGN.md`/`docs/UI_LIBRARY.md` and
-visible acceptance. The acceptance walk also judges visible UI quality
-against the PRD's design direction and `DESIGN.md`, not only API endpoints.
+visible acceptance. Approved installs go through the registry CLI
+(`npx shadcn@latest add @coss/<name>`, `@efferd/<block>`, `@beui/<slug>`), not
+hand-fetched raw registry JSON; landing/marketing/pricing pages on React/Next
+start from approved section blocks (efferd/beUI) instead of hand-composing
+primitives; plain-Tailwind repos use Preline markup/plugins instead of a
+custom `.btn/.card/...` CSS layer. The acceptance walk also judges visible UI
+quality against the PRD's design direction and `DESIGN.md`, not only API
+endpoints.
 
 ## Config
 

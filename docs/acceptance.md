@@ -46,8 +46,11 @@ or file issues; the `security_public` sub-flag defaults ON):
 - `state/repos/<slug>/acceptance.json` — the verdicts: `{gen, last
   (PRD walk), last_security (penthera), runs (daily counters)}`.
 - `state/repos/<slug>/screens.json` — the success tour's curated routes
-  (`[{name, path, wait_for?, full_page?}]`); the acceptance agent may author
-  it during a walk.
+  (`[{name, path, wait_for?, full_page?}]` or `{setup?, routes}`; `setup` is a
+  shell snippet run in the tour's agent-browser session before screenshots,
+  with `$BASE_URL`/`$PORT` and the repo's `pass_env`/declared secrets in the
+  environment — sign in there to capture protected screens); the acceptance
+  agent may author it during a walk.
 - `state/repos/<slug>/evidence/<run>/` — the visual evidence of one suite run:
   `report.json`, `manifest.json`, `artifacts/**` (runner screenshots) and
   `tour/**` (success-tour captures). Disposable, pruned by count and age.
@@ -182,9 +185,15 @@ renders the images in the same PR evidence comment:
   commands), `readiness_path`, `/`, and any curated `screens.json` routes.
   Knobs: `screens_max` (default 8), `screens_mobile` (390×844 second shot),
   `screens_full_page` (default true). No agent-browser → skip with a receipt;
-  a route that fails to load skips one shot. The tour browses anonymously —
-  a route behind a login captures the login page; auth-gated flows belong in
-  the authored suite, which gets the repo's secrets.
+  a route that fails to load skips one shot. **Authenticated screens:**
+  `screens.json` may be an object `{ "setup": "<shell commands>", "routes":
+  [...] }`; `setup` runs in the same agent-browser session before the
+  screenshots with `$BASE_URL`/`$PORT` and the repo's `pass_env`/declared
+  secrets exported (sign in via a dev-login route or seeded login form; never
+  hardcode credentials). A failing setup fails the tour with a clear note.
+  Without `setup` the tour browses anonymously — a route behind a login
+  captures the login page, so author `setup` + protected routes when the
+  product has login-gated key screens.
 - **Storage and publishing** — each run lands in
   `state/repos/<slug>/evidence/<run>/` and is pruned to the newest
   `PDF_EVIDENCE_KEEP` runs (10) and `PDF_EVIDENCE_DAYS` (30). With an

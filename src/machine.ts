@@ -35,6 +35,7 @@ import { readAgentSecrets, readDeclaredRepoSecrets } from "./secrets";
 import type { ModelSpec, RepoConfig, StageModels, StageName } from "./types";
 import { extensionFiles, webToggle } from "./webtools";
 import { collectSkillsB64 } from "./skills";
+import { mcpAuthPath, mcpConfigPath } from "./mcp";
 import { branchName } from "./stages/intake";
 import { existsSync, readFileSync } from "node:fs";
 import { resolveSnapshotName } from "./sharedbase";
@@ -140,6 +141,12 @@ export const STAGE_DRIVER = [
   `AD="$HOME/.pi/agent"; mkdir -p "$AD"`,
   `[ -n "\${PDF_PI_AUTH_B64:-}" ] && printf %s "$PDF_PI_AUTH_B64" | base64 -d > "$AD/auth.json" || true`,
   `[ -n "\${PDF_PI_MODELS_B64:-}" ] && printf %s "$PDF_PI_MODELS_B64" | base64 -d > "$AD/models.json" || true`,
+  // pi's built-in MCP config (operator-managed ~/.pi/agent/mcp.json on the
+  // host): materialized before pi starts so every machine stage gets the same
+  // servers/tools; removed first so a reused box never keeps a stale config
+  `rm -f "$AD/mcp.json" "$AD/mcp-auth.json"`,
+  `[ -n "\${PDF_PI_MCP_B64:-}" ] && printf %s "$PDF_PI_MCP_B64" | base64 -d > "$AD/mcp.json" || true`,
+  `[ -n "\${PDF_PI_MCP_AUTH_B64:-}" ] && printf %s "$PDF_PI_MCP_AUTH_B64" | base64 -d > "$AD/mcp-auth.json" || true`,
   // web-grounding extension: materialized into pi's auto-discovery dir so
   // the stage's pi gets web_search/web_fetch (the --tools allowlist decides
   // whether the stage actually sees them). ONE file — pi auto-loads every
@@ -298,6 +305,18 @@ export function buildMachineEnvFile(
   ] as const) {
     try {
       const p = join(homedir(), ".pi", "agent", file);
+      if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
+    } catch {}
+  }
+  // pi's built-in MCP: ship the operator's mcp.json (and any OAuth token
+  // store) over the same channel; the stage driver writes them under
+  // $HOME/.pi/agent before pi starts. The mcp.json env refs (${VAR}) resolve
+  // from the env.sh exports above (pass_env + declared repo secrets).
+  for (const [name, p] of [
+    ["PDF_PI_MCP_B64", mcpConfigPath()],
+    ["PDF_PI_MCP_AUTH_B64", mcpAuthPath()],
+  ] as const) {
+    try {
       if (existsSync(p)) lines.push(`export ${name}=${escapeSh(readFileSync(p).toString("base64"))}`);
     } catch {}
   }
