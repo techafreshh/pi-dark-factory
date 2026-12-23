@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane, bootAcceptanceMachine } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane, bootAcceptanceMachine, runTourSetup } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -345,7 +345,7 @@ describe("captureTour (evidence only, never a gate)", () => {
       },
     });
     expect(box).toContain(
-      "if ! ( export STRIPE_KEY='sk_live_secret'; export BASE_URL='http://127.0.0.1:3000'; export PORT='3000'; bash -e -c 'echo hi' ); then"
+      "( export STRIPE_KEY='sk_live_secret'; export BASE_URL='http://127.0.0.1:3000'; export PORT='3000'; bash -e -c 'echo hi' )"
     );
     expect(box).not.toContain("BAD-NAME");
     expect(box).not.toContain("evil.example");
@@ -467,6 +467,57 @@ describe("captureTour (evidence only, never a gate)", () => {
       });
       expect(failed.shots).toEqual([]);
       expect(failed.note).toContain("tour setup failed");
+      expect(failed.note).toContain("exit 3");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("setup failure surfaces its stderr/stdout tail with declared secrets redacted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftourrun-"));
+    try {
+      const bin = fakeBrowser(dir);
+      const failed = await captureTour({
+        routes: [{ name: "dashboard", path: "/dashboard" }],
+        baseUrl: "http://127.0.0.1:4321",
+        outDir: join(dir, "tour"),
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        setupEnv: { TOUR_TOKEN: "s3cr3t-token-value" },
+        setup: `echo "login rejected token=s3cr3t-token-value" >&2; exit 7`,
+      });
+      expect(failed.shots).toEqual([]);
+      expect(failed.note).toContain("tour setup failed");
+      expect(failed.note).toContain("exit 7");
+      expect(failed.note).toContain("login rejected token=***");
+      expect(failed.note).not.toContain("s3cr3t-token-value");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("runTourSetup validates with the same sandboxed env and reports failures", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pdftoursetup-"));
+    try {
+      const bin = fakeBrowser(dir);
+      const ok = await runTourSetup({
+        baseUrl: "http://127.0.0.1:4321",
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        setupEnv: { TOUR_TOKEN: "declared-secret" },
+        setup: `test "$BASE_URL" = "http://127.0.0.1:4321" && test "$TOUR_TOKEN" = "declared-secret"`,
+      });
+      expect(ok).toEqual({ ok: true });
+
+      const bad = await runTourSetup({
+        baseUrl: "http://127.0.0.1:4321",
+        lane: "host",
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: process.env.HOME ?? "/tmp" },
+        setup: `echo "cannot find login form" >&2; exit 9`,
+      });
+      expect(bad.ok).toBe(false);
+      expect(bad.detail).toContain("exit 9");
+      expect(bad.detail).toContain("cannot find login form");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1402,6 +1453,77 @@ describe("the walk's host lane never leaks the service env into the suite", () =
   });
 });
 
+describe("acceptance walk screens.json validation (host lane)", () => {
+  function hostWalkWorld(port: number, screensBefore?: unknown) {
+    const w = makeMachineWorld();
+    w.cfg.env.mode = "host";
+    w.cfg.scenario = { ports: [port, port + 1], runtime: "runtime.json", holdout: undefined as any };
+    w.cfg.acceptance = { e2e: true, prd_check: true, security: false };
+    w.cfg.secrets = ["WALK_TOKEN"];
+    writeFileSync(
+      join(w.stateDir, "repos", "toy", "runtime.json"),
+      JSON.stringify({
+        name: "runtime",
+        port,
+        start: "python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1",
+        readiness_path: "/",
+        probes: [{ id: "root", description: "serves", command: "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/", expect: "status:200" }],
+      })
+    );
+    writeFileSync(prdPath(w.stateDir, "toy"), "# PRD\n\n- it serves\n");
+    writeFileSync(join(w.stateDir, "repos", "toy", "secrets.env"), "WALK_TOKEN=verysecretwalktoken\n");
+    if (screensBefore !== undefined) {
+      writeFileSync(join(w.stateDir, "repos", "toy", "screens.json"), JSON.stringify(screensBefore));
+    }
+    return w;
+  }
+  slowTest("a failing walk-authored setup is rejected, redacted, and the previous screens.json survives", async () => {
+    const port = 20500 + (process.pid % 200);
+    const w = hostWalkWorld(port, { routes: [{ name: "old", path: "/old" }] });
+    const callStage: CallStageFn = async (_stage, a) => {
+      mkdirSync(join(a.cwd, "e2e-out"), { recursive: true });
+      writeFileSync(
+        join(a.cwd, "e2e-out", "screens.json"),
+        JSON.stringify({
+          setup: `echo "login failed token=$WALK_TOKEN" >&2; exit 11`,
+          routes: [{ name: "new", path: "/new" }],
+        })
+      );
+      return { outcome: { kind: "ok", text: "VERDICT: DELIVERED", usage: { input_tokens: 1, output_tokens: 1 } }, modelsTried: [] } as any;
+    };
+    const r = await runPrdAcceptance(w.cfg, { stateDir: w.stateDir, gh: w.gh, ledger: w.ledger, callStage, log: () => {} });
+    expect(r.pass).toBe(true);
+    expect(loadScreensConfig(w.stateDir, "toy").routes.map((x) => x.path)).toEqual(["/old"]);
+    expect(loadScreensConfig(w.stateDir, "toy").setup).toBeUndefined();
+    const log = readFileSync(join(w.stateDir, "laps.log"), "utf8");
+    expect(log).toContain("walk-authored screens.json setup FAILED");
+    expect(log).toContain("exit 11");
+    expect(log).toContain("login failed token=***");
+    expect(log).not.toContain("verysecretwalktoken");
+  });
+
+  slowTest("a working walk-authored setup is validated against the live product and installed", async () => {
+    const port = 20750 + (process.pid % 200);
+    const w = hostWalkWorld(port, { routes: [{ name: "old", path: "/old" }] });
+    const callStage: CallStageFn = async (_stage, a) => {
+      mkdirSync(join(a.cwd, "e2e-out"), { recursive: true });
+      writeFileSync(
+        join(a.cwd, "e2e-out", "screens.json"),
+        JSON.stringify({
+          setup: `test -n "$WALK_TOKEN" && test "$BASE_URL" = "http://127.0.0.1:$PORT"`,
+          routes: [{ name: "new", path: "/new" }],
+        })
+      );
+      return { outcome: { kind: "ok", text: "VERDICT: DELIVERED", usage: { input_tokens: 1, output_tokens: 1 } }, modelsTried: [] } as any;
+    };
+    const r = await runPrdAcceptance(w.cfg, { stateDir: w.stateDir, gh: w.gh, ledger: w.ledger, callStage, log: () => {} });
+    expect(r.pass).toBe(true);
+    const installed = loadScreensConfig(w.stateDir, "toy");
+    expect(installed.routes.map((x) => x.path)).toEqual(["/new"]);
+    expect(installed.setup).toContain("WALK_TOKEN");
+  });
+});
+
 // ── prompts ─────────────────────────────────────────────────────────────────
 
 describe("prioritizeDiscoveries + the acceptance classes", () => {
@@ -1539,10 +1661,50 @@ describe("collectSuiteFromBox (authoring safety net across candidate roots)", ()
     mkdirSync(join(outDir, "tests"), { recursive: true });
     writeFileSync(join(outDir, "tests", "a.e2e.ts"), "test('a', () => {});");
     writeFileSync(join(outDir, "e2e.config.ts"), "export default {};");
-    expect(collectFromHostDir(outDir, stateDir, "toy")).toBe(true);
+    expect(await collectFromHostDir(outDir, stateDir, "toy")).toBe(true);
     const suite = join(stateDir, "repos", "toy", "e2e");
     expect(existsSync(join(suite, "tests", "a.e2e.ts"))).toBe(true);
     expect(existsSync(join(suite, "e2e.config.ts"))).toBe(true);
+  });
+
+  test("an unapproved screens.json is not installed and the previous curated file survives", async () => {
+    const stateDir = tmp();
+    mkdirSync(join(stateDir, "repos", "toy"), { recursive: true });
+    const screens = join(stateDir, "repos", "toy", "screens.json");
+    writeFileSync(screens, JSON.stringify({ routes: [{ name: "old", path: "/old" }] }));
+    const outDir = join(stateDir, "scratch", "e2e-out");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "screens.json"), JSON.stringify({ setup: "exit 5", routes: [{ name: "new", path: "/new" }] }));
+    let seen: any;
+    expect(await collectFromHostDir(outDir, stateDir, "toy", (raw) => ((seen = raw), false))).toBe(false);
+    expect(seen.setup).toBe("exit 5");
+    expect(loadScreensConfig(stateDir, "toy").routes.map((r) => r.path)).toEqual(["/old"]);
+    expect(loadScreensConfig(stateDir, "toy").setup).toBeUndefined();
+
+    expect(await collectFromHostDir(outDir, stateDir, "toy", () => true)).toBe(true);
+    expect(loadScreensConfig(stateDir, "toy").routes.map((r) => r.path)).toEqual(["/new"]);
+    expect(loadScreensConfig(stateDir, "toy").setup).toBe("exit 5");
+  });
+
+  test("box collection passes the authored screens.json through approval before installing", async () => {
+    const stateDir = tmp();
+    mkdirSync(join(stateDir, "repos", "toy"), { recursive: true });
+    const screens = join(stateDir, "repos", "toy", "screens.json");
+    writeFileSync(screens, JSON.stringify([{ name: "old", path: "/old" }]));
+    const m = stubMachine(
+      tarB64({
+        "e2e-out/screens.json": JSON.stringify({ setup: "exit 6", routes: [{ name: "new", path: "/new" }] }),
+        "e2e-out/tests/a.e2e.ts": "test('a', () => {});",
+      })
+    );
+    let rejected = false;
+    const got = await collectSuiteFromBox(m, stateDir, "toy", (raw: any) => {
+      rejected = raw?.setup === "exit 6";
+      return false;
+    });
+    expect(rejected).toBe(true);
+    expect(got.got).toBe(true); // the suite still lands
+    expect(loadScreensConfig(stateDir, "toy").routes.map((r) => r.path)).toEqual(["/old"]);
   });
 
   test("nothing in any root → got:false; the searched roots are named", async () => {

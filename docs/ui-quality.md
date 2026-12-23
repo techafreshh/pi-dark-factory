@@ -99,9 +99,14 @@ The fix has four layers:
      machine lanes — sign in through a dev-login route or a seeded login form
      so `/dashboard`, `/app/*` and other protected screens are captured as the
      real UI instead of the login redirect. A failing setup fails the visual
-     gate with a clear note; the acceptance walk prompt tells the agent to
+     gate with a clear note that includes the script's exit code and its
+     redacted stdout/stderr tail; the acceptance walk prompt tells the agent to
      author `setup` and the authenticated routes when the product has a login.
-     Never put literal credentials in `screens.json`; reference env vars.
+     A walk-authored `screens.json` is validated by running its `setup` against
+     the live product before it is installed: a failing setup is rejected (the
+     previous factory-state file stays in place and the receipt names the
+     redacted detail), so one bad tour setup cannot wedge every later visual
+     gate. Never put literal credentials in `screens.json`; reference env vars.
    - The tour is still anonymous when no setup is provided — the old behavior
      is the default, not a requirement. Repos with login-gated key screens
      should author `setup` and the protected routes.

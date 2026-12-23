@@ -436,9 +436,10 @@ export async function runVerify(
         failures.push({
           gate: "visual",
           detail: visualHolder.result.summary,
-          repair:
-            `The visual gate requires real desktop (1280×720) and mobile (390×844) screenshots of the changed UI. ${tourNote ? `Capture failed: ${tourNote}. ` : ""}` +
-            "Ensure the app boots, the changed routes render, and agent-browser is available in this lane (host/compose: `foreman host-tools`; machine: re-bake the snapshot). If this repo genuinely cannot be screenshotted, set `ui.visual_gate=false` explicitly with a reason.",
+          repair: tourNote?.includes("tour setup failed")
+            ? `The factory-state screens.json setup script failed: ${tourNote}. That file is operator-owned state (state/repos/${cfg.slug}/screens.json) outside the repo — fix its setup or remove the \`setup\` key, or set \`ui.visual_gate=false\` if this repo genuinely cannot be screenshotted.`
+            : `The visual gate requires real desktop (1280×720) and mobile (390×844) screenshots of the changed UI. ${tourNote ? `Capture failed: ${tourNote}. ` : ""}` +
+              "Ensure the app boots, the changed routes render, and agent-browser is available in this lane (host/compose: `foreman host-tools`; machine: re-bake the snapshot). If this repo genuinely cannot be screenshotted, set `ui.visual_gate=false` explicitly with a reason.",
         });
       }
     }

@@ -355,16 +355,32 @@ function collectWalk(dir: string, dest: string, rel = ""): boolean {
   return copied;
 }
 
-/** Install a walk-authored screens.json (the success tour's route list).
- *  Validated as an array (legacy) or `{ setup?, routes }`; a bad file is
- *  ignored, never breaks collection. */
-function installScreens(from: string, stateDir: string, slug: string): boolean {
+/** A walk-authored screens.json is only installed after the caller approves it
+ *  (the acceptance walk exercises a `setup` script against the live product
+ *  first). A rejected or malformed file never breaks collection. */
+export type ScreensApprove = (raw: unknown) => boolean | Promise<boolean>;
+
+function screensSetupOf(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const setupRaw = (raw as { setup?: unknown }).setup;
+  const setup = (
+    Array.isArray(setupRaw)
+      ? setupRaw.filter((s): s is string => typeof s === "string").join("\n")
+      : typeof setupRaw === "string"
+        ? setupRaw
+        : ""
+  ).trim();
+  return setup || undefined;
+}
+
+async function installScreens(from: string, stateDir: string, slug: string, approve?: ScreensApprove): Promise<boolean> {
   try {
     const raw = JSON.parse(readFileSync(from, "utf8"));
     const valid =
       Array.isArray(raw) ||
       (!!raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray((raw as { routes?: unknown }).routes));
     if (!valid) return false;
+    if (approve && !(await approve(raw))) return false;
     writeFileSync(screensPath(stateDir, slug), JSON.stringify(raw, null, 2) + "\n");
     return true;
   } catch {
@@ -373,9 +389,14 @@ function installScreens(from: string, stateDir: string, slug: string): boolean {
 }
 
 /** Host-lane collection: the walk agent writes into `outDir` on the VPS. */
-export function collectFromHostDir(outDir: string, stateDir: string, slug: string): boolean {
+export async function collectFromHostDir(
+  outDir: string,
+  stateDir: string,
+  slug: string,
+  approve?: ScreensApprove
+): Promise<boolean> {
   try {
-    const screens = installScreens(join(outDir, "screens.json"), stateDir, slug);
+    const screens = await installScreens(join(outDir, "screens.json"), stateDir, slug, approve);
     const suite = collectWalk(outDir, e2eSuiteDir(stateDir, slug));
     return suite || screens;
   } catch {
@@ -387,7 +408,12 @@ export function collectFromHostDir(outDir: string, stateDir: string, slug: strin
  *  factory state (discoveries-<attempt>.json rides back the same way):
  *  find the suite-shaped files across every candidate root, tar exactly
  *  those, copy them path-preserved into factory state. */
-export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: string, slug: string): Promise<{ got: boolean; where: string }> {
+export async function collectSuiteFromBox(
+  machine: LapMachineLike,
+  stateDir: string,
+  slug: string,
+  approve?: ScreensApprove
+): Promise<{ got: boolean; where: string }> {
   const roots = BOX_AUTHORING_ROOTS.join(" ");
   const res = await machine.bash(
     [
@@ -408,7 +434,7 @@ export async function collectSuiteFromBox(machine: LapMachineLike, stateDir: str
       join(tmp, "tmp/pdf-e2e-out/screens.json"),
       join(tmp, "e2e-out/screens.json"),
     ]) {
-      if (existsSync(cand)) installScreens(cand, stateDir, slug);
+      if (existsSync(cand)) await installScreens(cand, stateDir, slug, approve);
     }
     // tar members arrive root-prefixed (`tmp/pdf-e2e-out/tests/home.e2e.ts`,
     // `e2e-out/...`) or repo-relative — suiteRelPath strips the known roots
@@ -688,13 +714,8 @@ export function loadScreensConfig(stateDir: string, slug: string): ScreensConfig
     const raw = JSON.parse(readFileSync(p, "utf8"));
     if (Array.isArray(raw)) return { routes: parseTourRoutes(raw) };
     if (!raw || typeof raw !== "object") return { routes: [] };
-    const obj = raw as { routes?: unknown; setup?: unknown };
-    const setupRaw = Array.isArray(obj.setup)
-      ? obj.setup.filter((s): s is string => typeof s === "string").join("\n")
-      : typeof obj.setup === "string"
-        ? obj.setup
-        : "";
-    const setup = setupRaw.trim();
+    const obj = raw as { routes?: unknown };
+    const setup = screensSetupOf(raw);
     return { routes: parseTourRoutes(obj.routes), ...(setup ? { setup } : {}) };
   } catch {
     return { routes: [] };
@@ -780,11 +801,141 @@ export interface TourScriptOpts {
   mobile?: boolean;
 }
 
+const TOUR_SETUP_DETAIL_BEGIN = "TOUR_SETUP_DETAIL_BEGIN";
+const TOUR_SETUP_DETAIL_END = "TOUR_SETUP_DETAIL_END";
+
+/** Redact declared secret values from a setup diagnostic before it reaches a
+ *  receipt, evidence manifest, or repair prompt. */
+function redactTourSecrets(text: string, setupEnv?: Record<string, string>): string {
+  let out = text;
+  for (const v of Object.values(setupEnv ?? {})) {
+    if (typeof v === "string" && v.length >= 4) out = out.split(v).join("***");
+  }
+  return out;
+}
+
+/** The setup script's combined stderr/stdout tail (from the marker block),
+ *  falling back to the transport's stderr, redacted and bounded. */
+export function tourSetupDetail(stdout: string, stderr: string, setupEnv?: Record<string, string>): string | undefined {
+  let detail = "";
+  const b = stdout.indexOf(`${TOUR_SETUP_DETAIL_BEGIN}\n`);
+  if (b >= 0) {
+    const after = stdout.slice(b + TOUR_SETUP_DETAIL_BEGIN.length + 1);
+    const e = after.indexOf(`\n${TOUR_SETUP_DETAIL_END}`);
+    detail = (e >= 0 ? after.slice(0, e) : after).trim();
+  }
+  if (!detail) detail = stderr.trim();
+  if (!detail) return undefined;
+  const clean = redactTourSecrets(detail, setupEnv).replace(/\s+/g, " ").trim();
+  return clean.length > 700 ? `…${clean.slice(-700)}` : clean;
+}
+
+/** The setup script block shared by the tour and its pre-install validation.
+ *  Output is captured to a temp log so the failure detail can be surfaced, and
+ *  a non-zero exit reports its code + merged stdout/stderr tail instead of a
+ *  bare failure banner. */
+function tourSetupLines(opts: {
+  baseUrl: string;
+  lane: "host" | "box";
+  setup: string;
+  setupEnv?: Record<string, string>;
+}): string[] {
+  const url = new URL(opts.baseUrl);
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  let setupPrefix = "";
+  if (opts.lane === "box") {
+    // Host lane: BASE_URL/PORT + declared secrets ride the sh() env option;
+    // the script stays credential-free. Box lane: declared product secrets +
+    // tour coordinates are exported, scoped to the setup subshell so later
+    // agent-browser shots don't inherit them. Coordinates go last so a
+    // declared secret named BASE_URL/PORT can never redirect setup.
+    const exports = [
+      ...tourSetupEnvPairs(opts.setupEnv).map(([k, v]) => `${k}=${shQuote(v)}`),
+      `BASE_URL=${shQuote(opts.baseUrl)}`,
+      `PORT=${shQuote(port)}`,
+    ];
+    setupPrefix = exports.map((e) => `export ${e}`).join("; ") + "; ";
+  }
+  return [
+    `umask 077`,
+    `__tour_log="\${TMPDIR:-/tmp}/pdf-tour-setup-$$.log"`,
+    `( ${setupPrefix}bash -e -c ${shQuote(opts.setup.trim())} ) >"$__tour_log" 2>&1`,
+    `__tour_rc=$?`,
+    `if [ "$__tour_rc" -ne 0 ]; then`,
+    `  echo TOUR_SETUP_FAILED`,
+    `  echo TOUR_SETUP_RC=$__tour_rc`,
+    `  if [ -s "$__tour_log" ]; then echo ${TOUR_SETUP_DETAIL_BEGIN}; tail -c 1600 "$__tour_log"; echo; echo ${TOUR_SETUP_DETAIL_END}; fi`,
+    `  rm -f "$__tour_log"`,
+    `  exit 0`,
+    `fi`,
+    `rm -f "$__tour_log"`,
+  ];
+}
+
+/** Run a screens.json setup against the live product with the exact env the
+ *  tour uses (never pass_env or factory credentials) and report the failure
+ *  detail. Used to validate a walk-authored screens.json before it can
+ *  replace the factory's tour config. */
+export async function runTourSetup(opts: {
+  baseUrl: string;
+  lane: "host" | "box";
+  machineBash?: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>;
+  env?: Record<string, string>;
+  setupEnv?: Record<string, string>;
+  setup: string;
+  timeoutMs?: number;
+}): Promise<{ ok: boolean; detail?: string }> {
+  const setup = opts.setup.trim();
+  if (!setup) return { ok: true };
+  const timeoutMs = opts.timeoutMs ?? 90_000;
+  const hostDir = opts.lane === "host" ? mkdtempSync(join(tmpdir(), "pdf-tour-setup-")) : "";
+  const dir = opts.lane === "box" ? BOX_TOUR_DIR : hostDir;
+  const script = [
+    `mkdir -p ${shQuote(dir)}`,
+    ...tourSetupLines({ baseUrl: opts.baseUrl, lane: opts.lane, setup, setupEnv: opts.setupEnv }),
+    `echo TOUR_SETUP_OK`,
+  ].join("\n");
+  try {
+    let res: ShRes;
+    if (opts.lane === "box") {
+      if (!opts.machineBash) return { ok: false, detail: "no machine transport for setup validation" };
+      res = await opts.machineBash(script, { timeoutMs });
+    } else {
+      res = await sh(["bash", "-c", script], {
+        env: hostTourEnv({ baseUrl: opts.baseUrl, env: opts.env, setupEnv: opts.setupEnv }),
+        inheritEnv: false,
+        timeoutMs,
+        killGroup: true,
+      });
+    }
+    if (res.stdout.includes("TOUR_SETUP_OK") && !res.stdout.includes("TOUR_SETUP_FAILED")) return { ok: true };
+    if (res.timedOut) return { ok: false, detail: `setup timed out after ${Math.round(timeoutMs / 1000)}s` };
+    const rc = /TOUR_SETUP_RC=(\d+)/.exec(res.stdout)?.[1];
+    const detail = tourSetupDetail(res.stdout, res.stderr, opts.setupEnv);
+    return { ok: false, detail: [rc ? `exit ${rc}` : "", detail].filter(Boolean).join(": ") || undefined };
+  } catch (e) {
+    return { ok: false, detail: `setup transport error: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
+  } finally {
+    if (hostDir) rmSync(hostDir, { recursive: true, force: true });
+  }
+}
+
+/** The host-lane env for setup: system allowlist + declared product secrets +
+ *  tour coordinates (never pass_env/model/GitHub credentials). */
+function hostTourEnv(opts: { baseUrl: string; env?: Record<string, string>; setupEnv?: Record<string, string> }): Record<string, string> {
+  const url = new URL(opts.baseUrl);
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  return {
+    ...agentEnv([], opts.env ?? process.env, { always: false }),
+    ...Object.fromEntries(tourSetupEnvPairs(opts.setupEnv)),
+    BASE_URL: opts.baseUrl,
+    PORT: port,
+  };
+}
+
 /** Pure script builder for captureTour — exported so tests can assert that
  *  no credentials are embedded in the script unless a box-lane setup exists. */
 export function buildTourScript(opts: TourScriptOpts): string {
-  const url = new URL(opts.baseUrl);
-  const port = url.port || (url.protocol === "https:" ? "443" : "80");
   const fullPage = opts.fullPage !== false;
   const setup = opts.setup?.trim();
   const lines = [
@@ -800,21 +951,7 @@ export function buildTourScript(opts: TourScriptOpts): string {
     `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
   ];
   if (setup) {
-    // Host lane: BASE_URL/PORT + declared secrets ride the sh() env option;
-    // the script stays credential-free. Box lane: declared product secrets +
-    // tour coordinates are exported, scoped to the setup subshell so later
-    // agent-browser shots don't inherit them. Coordinates go last so a
-    // declared secret named BASE_URL/PORT can never redirect setup.
-    let setupPrefix = "";
-    if (opts.lane === "box") {
-      const exports = [
-        ...tourSetupEnvPairs(opts.setupEnv).map(([k, v]) => `${k}=${shQuote(v)}`),
-        `BASE_URL=${shQuote(opts.baseUrl)}`,
-        `PORT=${shQuote(port)}`,
-      ];
-      setupPrefix = exports.map((e) => `export ${e}`).join("; ") + "; ";
-    }
-    lines.push(`if ! ( ${setupPrefix}bash -e -c ${shQuote(setup)} ); then echo TOUR_SETUP_FAILED; exit 0; fi`);
+    lines.push(...tourSetupLines({ baseUrl: opts.baseUrl, lane: opts.lane, setup, setupEnv: opts.setupEnv }));
   }
   for (const p of opts.planned.filter((x) => x.viewport === "desktop")) {
     const target = `${opts.baseUrl}${p.route.path}`;
@@ -882,10 +1019,12 @@ export async function captureTour(opts: {
   });
 
   let stdout = "";
+  let stderr = "";
   try {
     if (box) {
       const res = await opts.machineBash!(script, { timeoutMs: opts.timeoutMs ?? 180_000 });
       stdout = res.stdout;
+      stderr = res.stderr;
       if (!stdout.includes("TOUR_NO_BROWSER") && !stdout.includes("TOUR_SETUP_FAILED")) {
         // per-file fetch: the 4 MB stdout cap cannot carry a tar of full-page
         // shots, and readRegularFile refuses anything but a real image
@@ -899,33 +1038,32 @@ export async function captureTour(opts: {
         }
       }
     } else {
-      const url = new URL(opts.baseUrl);
-      const port = url.port || (url.protocol === "https:" ? "443" : "80");
       // Host parity with the box lane: keep only the system allowlist from
       // opts.env (PATH/HOME/etc), overlay declared product secrets, and set
       // tour coordinates last. pass_env/model/GitHub credentials never reach
       // an agent-authored setup script.
-      const hostEnv = {
-        ...agentEnv([], opts.env ?? process.env, { always: false }),
-        ...Object.fromEntries(tourSetupEnvPairs(opts.setupEnv)),
-        BASE_URL: opts.baseUrl,
-        PORT: port,
-      };
       const res = await sh(["bash", "-c", script], {
         // declared setup secrets + coordinates travel via process env, never argv
-        env: hostEnv,
+        env: hostTourEnv({ baseUrl: opts.baseUrl, env: opts.env, setupEnv: opts.setupEnv }),
         inheritEnv: false,
         timeoutMs: opts.timeoutMs ?? 180_000,
         killGroup: true,
       });
       stdout = res.stdout;
+      stderr = res.stderr;
     }
   } catch (e) {
     return { shots: [], skipped: [], note: `tour transport error: ${e instanceof Error ? e.message.slice(0, 200) : e}` };
   }
   if (stdout.includes("TOUR_NO_BROWSER")) return { shots: [], skipped: [], note: "agent-browser is not installed in this lane" };
   if (stdout.includes("TOUR_SETUP_FAILED")) {
-    return { shots: [], skipped: [], note: "tour setup failed (screens.json setup script exited non-zero)" };
+    const rc = /TOUR_SETUP_RC=(\d+)/.exec(stdout)?.[1];
+    const detail = tourSetupDetail(stdout, stderr, opts.setupEnv);
+    return {
+      shots: [],
+      skipped: [],
+      note: `tour setup failed (screens.json setup script exited non-zero${rc ? `, exit ${rc}` : ""})${detail ? `: ${detail}` : ""}`,
+    };
   }
 
   mkdirSync(opts.outDir, { recursive: true });
@@ -1023,7 +1161,7 @@ export function buildAcceptancePrompt(
     "",
     `## Success tour routes`,
     "",
-    `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover — or if key screens sit behind a login — also write a \`screens.json\` into ${o.outDir}. It is either the legacy array [{"name":"checkout","path":"/checkout","wait_for":"main"}] or an object {"setup":"<shell commands>","routes":[...]}. \`setup\` runs in the tour's agent-browser session before the screenshots with \`$BASE_URL\` and \`$PORT\` set (and the repo's declared secrets in the environment — put credentials in \`secrets\`, not \`pass_env\`) — use it to sign in (e.g. open a dev-login route or fill the login form with a seeded account) so protected screens like /dashboard or /app are captured as the real UI instead of the login redirect. Never hardcode credential values in screens.json; reference environment variables. path must start with /; wait_for and full_page are optional. The factory stores it in factory state and tours those routes on every green run.`,
+    `The factory screenshots the product's key pages for the PR evidence. If the PRD names pages the scenario probes do not cover — or if key screens sit behind a login — also write a \`screens.json\` into ${o.outDir}. It is either the legacy array [{"name":"checkout","path":"/checkout","wait_for":"main"}] or an object {"setup":"<shell commands>","routes":[...]}. \`setup\` runs in the tour's agent-browser session before the screenshots with \`$BASE_URL\` and \`$PORT\` set (and the repo's declared secrets in the environment — put credentials in \`secrets\`, not \`pass_env\`) — use it to sign in (e.g. open a dev-login route or fill the login form with a seeded account) so protected screens like /dashboard or /app are captured as the real UI instead of the login redirect. Never hardcode credential values in screens.json; reference environment variables. The factory runs \`setup\` against the live product before accepting the file and rejects it (keeping the previous screens.json) if any command exits non-zero — keep it minimal, deterministic and idempotent. path must start with /; wait_for and full_page are optional. The factory stores it in factory state and tours those routes on every green run.`,
     "",
     renderRequiredSkills(cfg, { title: "PRD acceptance walk", body: "" }, "acceptance"),
     "",
@@ -1170,11 +1308,35 @@ async function acceptanceWindow(
   record("ok", res.outcome.usage, null, tried(res));
   deps.log(`acceptance walk stage ok (${res.outcome.usage?.output_tokens ?? 0} out tokens)`);
 
-  // 3. collect the authored suite files
+  // 3. validate + collect the authored suite files. A walk-authored
+  // screens.json whose setup fails against the live product is rejected
+  // (the existing curated tour config stays in place): installing it would
+  // fail every later visual gate with operator-owned state the implementer
+  // cannot see or fix.
+  const setupSecrets = readDeclaredRepoSecrets(stateDir, cfg);
+  const approveScreens: ScreensApprove = async (raw: unknown) => {
+    const setup = screensSetupOf(raw);
+    if (!setup) return true;
+    const probe = await runTourSetup({
+      baseUrl: `http://127.0.0.1:${args.port}`,
+      lane: args.machine ? "box" : "host",
+      machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
+      env: args.machine ? undefined : acceptanceSuiteEnv(cfg, stateDir),
+      setupEnv: setupSecrets,
+      setup,
+    });
+    if (probe.ok) return true;
+    const msg =
+      `acceptance: walk-authored screens.json setup FAILED against the live product — keeping the existing tour config` +
+      `${probe.detail ? `: ${probe.detail}` : ""}`;
+    deps.log(msg);
+    receipt(stateDir, msg, slug);
+    return false;
+  };
   if (args.machine) {
-    const got = await collectSuiteFromBox(args.machine, stateDir, slug);
+    const got = await collectSuiteFromBox(args.machine, stateDir, slug, approveScreens);
     if (got.got) deps.log("acceptance: authored suite files collected from the box into factory state");
-  } else if (collectFromHostDir(outDir, stateDir, slug)) {
+  } else if (await collectFromHostDir(outDir, stateDir, slug, approveScreens)) {
     deps.log("acceptance: authored suite files stored in factory state");
   }
   // an authoring walk that produced no suite is SILENT only once — the gate

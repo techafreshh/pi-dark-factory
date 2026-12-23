@@ -192,7 +192,11 @@ renders the images in the same PR evidence comment:
   exported on both host and machine lanes (put credentials in `secrets.env`,
   not `pass_env`; `$BASE_URL`/`$PORT` always win over same-named secrets). Sign
   in via a dev-login route or seeded login form; never hardcode credentials. A
-  failing setup fails the tour with a clear note.
+  failing setup fails the tour with a clear note carrying the exit code and
+  redacted output tail. A walk-authored `screens.json` is validated against the
+  live product during collection; if its setup fails it is rejected, the
+  previous factory-state file is kept, and a receipt records the redacted
+  failure.
   Without `setup` the tour browses anonymously — a route behind a login
   captures the login page, so author `setup` + protected routes when the
   product has login-gated key screens.
