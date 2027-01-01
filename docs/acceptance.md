@@ -41,8 +41,13 @@ or file issues; the `security_public` sub-flag defaults ON):
   visual companion the PRD walk reads alongside the PRD.
 - `state/repos/<slug>/e2e/` — the authored suite (`e2e.config.ts` +
   `*.e2e.ts`). Authored by the acceptance agent during the first walk; runs
-  are deterministic afterwards. The implementing agent can never tune against
-  this gate — same rule as `runtime.json`/`holdout.json`.
+  are deterministic afterwards. `e2e.config.ts` must default-export its config
+  with `satisfies E2EConfig` — `defineConfig` was removed in e2e 0.5, and
+  importing it makes config load fail (`CONFIG_LOAD_FAILED`), the run write no
+  report, and the gate skip as infra. A walk-authored suite is checked with
+  `e2e list` before it is installed; a config that fails to load is refused
+  and the previous suite stays in place. The implementing agent can never tune
+  against this gate — same rule as `runtime.json`/`holdout.json`.
 - `state/repos/<slug>/acceptance.json` — the verdicts: `{gen, last
   (PRD walk), last_security (penthera), runs (daily counters)}`.
 - `state/repos/<slug>/screens.json` — the success tour's curated routes

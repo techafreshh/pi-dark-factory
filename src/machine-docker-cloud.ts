@@ -30,6 +30,7 @@
  *     is the lap's worktree.
  */
 import { Sandboxes, pat } from "@docker/sandboxes";
+import { randomUUID } from "node:crypto";
 import {
   STAGE_DRIVER,
   buildMachineEnvFile,
@@ -395,6 +396,28 @@ export class DockerCloudLapMachine implements LapMachineLike {
     return e?.status === 404 || e?.httpStatus === 404 || /not.?found|404/i.test(String(e?.message ?? e));
   }
 
+  /** Our sandbox by display name, if one exists. The SDK addresses sandboxes
+   *  by RESOURCE name (`sandboxes/sbx_…`), not the display name, so a
+   *  `getSandbox(this.name)` lookup can never find one. */
+  private async findByDisplayName(api: DockerCloudApi): Promise<CloudSandbox | null> {
+    try {
+      const all = await api.listSandboxes();
+      return (all ?? []).find((s: any) => s?.displayName === this.name) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A fresh restore request key per call. The service replays an
+   *  Idempotency-Key's original result (even after that sandbox was deleted),
+   *  and an acceptance machine reuses its display name on every walk
+   *  (`pdf-<slug>-i0-g0`): the old deterministic key made every later run
+   *  within ~24h replay the deleted sandbox and fail `restore failed: notFound`.
+   *  The SDK's own retries inside one call still share this key. */
+  private restoreKey(): string {
+    return `docker-cloud-restore-${this.name}-${randomUUID()}`;
+  }
+
   async ensure(): Promise<CloudSandbox> {
     if (this.sandbox) return this.sandbox;
     const api = this.api();
@@ -404,21 +427,23 @@ export class DockerCloudLapMachine implements LapMachineLike {
 
     // a crashed earlier generation can leave the same display name behind;
     // cloud names are account-unique, so clear it before restoring
-    try {
-      const old = await api.getSandbox(this.name);
-      if (old) {
+    const stale = await this.findByDisplayName(api);
+    if (stale) {
+      // best-effort: a transient/auth error here must not pre-empt the
+      // restore (which maps platform failures to infra)
+      try {
         this.log(`docker-cloud sandbox ${this.name} already exists — removing the stale one before restore`);
-        await old.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
-        if (old.waitUntilDeleted) await old.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+        await stale.delete({ force: true }, { timeoutMs: 60_000 }).catch(() => {});
+        if (stale.waitUntilDeleted) await stale.waitUntilDeleted({ timeoutMs: 60_000 }).catch(() => {});
+      } catch {
+        // best-effort cleanup only
       }
-    } catch {
-      // best-effort: a 404 is the normal case, and a transient/auth error here
-      // must not pre-empt the restore (which maps platform failures to infra)
     }
 
     const deadline = Date.now() + Number(process.env.PDF_SLOT_QUEUE_DEADLINE_MS ?? 10 * 60_000);
     const delay = Number(process.env.PDF_SLOT_QUEUE_DELAY_MS ?? 60_000);
     let waits = 0;
+    let notFoundRetries = 0;
     for (;;) {
       // A missing snapshot is a repo/config error; a lookup 5xx/auth failure
       // and every restore/wait failure are platform failures that must defer
@@ -436,13 +461,19 @@ export class DockerCloudLapMachine implements LapMachineLike {
       }
       try {
         const launchOverrides = withNetworkPolicies({ labels: { ...labels } }, dockerCloudNetworkPolicies(), "networkPolicies");
-        const restored = await snap.restore(
-          { displayName: this.name, launchOverrides },
-          // stable per wait: a transport failure after the service accepted
-          // the restore replays the same sandbox; a quota retry gets a new key
-          // so it cannot replay a cached rejection
-          { timeoutMs: WAIT_MS, idempotencyKey: `docker-cloud-restore-${this.name}-w${waits}` }
-        );
+        let restored: CloudSandbox | null = null;
+        if (notFoundRetries > 0) {
+          // a retry after notFound may be read-after-write lag: if the restore
+          // did create the sandbox, adopt it instead of creating a second one
+          // under the same display name
+          restored = await this.findByDisplayName(api);
+        }
+        if (!restored) {
+          restored = await snap.restore(
+            { displayName: this.name, launchOverrides },
+            { timeoutMs: WAIT_MS, idempotencyKey: this.restoreKey() }
+          );
+        }
         await restored.waitUntilRunning({ timeoutMs: WAIT_MS });
         // set the billing bound AFTER the restore: the snapshot's own create
         // settings do not carry a factory TTL, and a wedged lap must die.
@@ -466,7 +497,22 @@ export class DockerCloudLapMachine implements LapMachineLike {
         return current;
       } catch (e: any) {
         const msg = String(e?.message ?? e);
-        if (!this.isQuota(e)) throw new InfraUnavailableError(`docker-cloud restore failed: ${msg.slice(0, 180)}`, "ssh");
+        const http = e?.httpStatus ?? e?.status;
+        // a read-after-write 404 right after restore (or a replayed stale
+        // response) is worth one fresh request before deferring the lap
+        if (this.isNotFound(e) && notFoundRetries < 2) {
+          notFoundRetries++;
+          this.log(
+            `docker-cloud restore answered notFound (retry ${notFoundRetries}/2) — retrying with a fresh request`
+          );
+          await new Promise((r) => setTimeout(r, 2_000));
+          continue;
+        }
+        if (!this.isQuota(e))
+          throw new InfraUnavailableError(
+            `docker-cloud restore failed: ${msg.slice(0, 180)}${http ? ` (HTTP ${http})` : ""}`,
+            "ssh"
+          );
         if (Date.now() + delay > deadline)
           throw new InfraUnavailableError(`machine-slot queue exhausted after ${waits} wait(s): ${msg.slice(0, 120)}`, "quota");
         waits++;
@@ -547,7 +593,7 @@ export class DockerCloudLapMachine implements LapMachineLike {
   async destroy(): Promise<void> {
     const api = this.client;
     try {
-      let target = this.sandbox ?? (api ? await api.getSandbox(this.name).catch(() => null) : null);
+      let target = this.sandbox ?? (api ? await this.findByDisplayName(api) : null);
       if (target) {
         // the handle can predate a renewTimeout/setOnTimeout; delete needs the
         // current ETag

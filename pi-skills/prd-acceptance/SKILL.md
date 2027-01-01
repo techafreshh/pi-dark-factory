@@ -34,8 +34,27 @@ directory it names (`e2e` framework shape):
 
 - `package.json` with `{"type":"module"}` (authoring only — the stored suite
   has one);
-- an `e2e.config.ts` whose target reads `process.env.APP_URL`
-  (`app: { url: process.env.APP_URL ?? "http://127.0.0.1:3000" }`);
+- an `e2e.config.ts` whose target reads `process.env.APP_URL`, default-exported
+  with `satisfies E2EConfig`:
+
+  ```ts
+  import type { E2EConfig } from "e2e";
+  import { web } from "@e2e-dev/web";
+
+  export default {
+    targets: [
+      {
+        engine: web(),
+        app: { url: process.env.APP_URL ?? "http://127.0.0.1:3000" },
+      },
+    ],
+  } satisfies E2EConfig;
+  ```
+
+  **Never use `defineConfig`** — it was removed in e2e 0.5. Importing it makes
+  the config fail to load (`CONFIG_LOAD_FAILED: … defineConfig was removed in
+  e2e 0.5: default-export the object and end it with satisfies E2EConfig`),
+  the run writes no report, and the gate silently skips every lap.
 - test files ending `.e2e.ts` using `test` from `@e2e-dev/web` and `expect`
   from `e2e`;
 - **layout is load-bearing**: the framework's default test glob is
@@ -46,9 +65,12 @@ directory it names (`e2e` framework shape):
 
 Symlink the installed toolchain so imports resolve:
 `ln -sfn <toolchain>/node_modules node_modules` (the prompt names the
-toolchain path). Encode ONLY behavior you actually saw work or fail;
-deterministic Playwright-style assertions first, `agent.act` steps only where
-a flow truly needs judgment. Never delete a test to make a run pass.
+toolchain path). Before finishing, confirm the suite loads with
+`npx --no-install e2e list` — the factory runs the same check before accepting
+a walk-authored suite and refuses one whose config fails to load. Encode ONLY
+behavior you actually saw work or fail; deterministic Playwright-style
+assertions first, `agent.act` steps only where a flow truly needs judgment.
+Never delete a test to make a run pass.
 
 The suite lives OUTSIDE the repo (factory state) on purpose: it is acceptance,
 and the implementing agent can never tune against its own gate.

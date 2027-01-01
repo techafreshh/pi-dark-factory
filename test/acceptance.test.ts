@@ -3,9 +3,9 @@ import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanupWorlds, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
+import { cleanupWorlds, FAKE_REPO_DIR, FakeGh, FakeMachine, makeMachineWorld, type World } from "./world";
 import { e2eSuiteExists, prdPath, readAcceptanceState, acceptanceRunsToday, recordAcceptanceRun, writeAcceptanceState, readPrd } from "../src/acceptance-state";
-import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane, bootAcceptanceMachine, runTourSetup } from "../src/stages/acceptance";
+import { parseAcceptanceVerdict, parseE2eReport, parseE2eRunOutput, e2eRunCommand, runPrdAcceptance, buildAcceptancePrompt, hostToolchainDir, boxToolchainDir, acceptanceSuiteEnv, collectSuiteFromBox, collectFromHostDir, BOX_AUTHORING_ROOTS, tourRoutesFor, loadScreensConfig, captureTour, buildTourScript, runSuiteInLane, bootAcceptanceMachine, runTourSetup, validateAuthoredSuite, authoredSuiteListScript, E2E_CONFIG_SHAPE } from "../src/stages/acceptance";
 import { parsePentheraReport, findingsAboveFloor, runSecurityScan, mayFileSecurityFindings, pentheraSpec } from "../src/security";
 import { fileFactoryIssues } from "../src/fileissues";
 import { maybeDrainAcceptance, openIssuesAllDeferred, runPostMergeExtras } from "../src/postmerge";
@@ -1016,10 +1016,99 @@ describe("runPrdAcceptance (the drain-time walk, fake machine lane)", () => {
     const r4 = await runPrdAcceptance(w.cfg, deps, { force: true });
     expect(r4.ran).toBe(true); // manual runs bypass the cap
   });
+
+  slowTest("a docker-cloud walk runs its scenario commands in env.docker_cloud.repo_dir", async () => {
+    // repoDir used to be read as cfg.env[cfg.env.mode] — "docker-cloud" is not
+    // a config key (docker_cloud is), so every docker-cloud walk ran `cd ''`
+    // and died with `bash: line 1: cd: null directory` (exit 95)
+    const { w, openMachineFor } = makeWalkWorld({ acceptance: () => "VERDICT: DELIVERED" });
+    w.cfg.env.mode = "docker-cloud";
+    (w.cfg.env as any).docker_cloud = { repo_dir: FAKE_REPO_DIR, snapshot: "shared-base", ttl_minutes: 60 };
+    mkdirSync(join(w.stateDir, "repos", "toy"), { recursive: true });
+    writeFileSync(prdPath(w.stateDir, "toy"), "# PRD\n\n- it serves\n");
+    const scripts: string[] = [];
+    const wrapped = (c: any, log?: any) => {
+      const m = openMachineFor(c, log);
+      const orig = m.bash.bind(m);
+      m.bash = async (s: string, o?: any) => {
+        scripts.push(s);
+        return orig(s, o);
+      };
+      return m;
+    };
+    const r = await runPrdAcceptance(w.cfg, {
+      stateDir: w.stateDir,
+      gh: w.gh,
+      ledger: w.ledger,
+      openMachine: wrapped,
+      log: () => {},
+    });
+    expect(r.ran).toBe(true);
+    expect(scripts.join("\n")).toContain(`cd '${FAKE_REPO_DIR}' || exit 95`);
+    expect(scripts.join("\n")).not.toContain("cd ''");
+  });
+
+  slowTest("host walk: a walk-authored suite whose config fails to load is refused and the previous suite stays", async () => {
+    const { w } = makeWalkWorld({});
+    w.cfg.env.mode = "host";
+    w.cfg.acceptance = { e2e: true, prd_check: true, security: false, screens: false };
+    mkdirSync(join(w.stateDir, "repos", "toy"), { recursive: true });
+    writeFileSync(prdPath(w.stateDir, "toy"), "# PRD\n\n- it serves\n");
+    const suite = join(w.stateDir, "repos", "toy", "e2e");
+    mkdirSync(join(suite, "tests"), { recursive: true });
+    writeFileSync(join(suite, "e2e.config.ts"), "export default {};");
+    writeFileSync(join(suite, "tests", "old.e2e.ts"), "test('old', async () => {});");
+    const tc = mkdtempSync(join(tmpdir(), "pdfwalktc-"));
+    mkdirSync(join(tc, "node_modules", ".bin"), { recursive: true });
+    const bin = join(tc, "node_modules", ".bin", "e2e");
+    writeFileSync(
+      bin,
+      [
+        "#!/bin/bash",
+        'if [ "$1" = "list" ]; then echo "CONFIG_LOAD_FAILED: defineConfig was removed in e2e 0.5" >&2; exit 2; fi',
+        "mkdir -p .e2e",
+        `cat > .e2e/report.json <<'JSON'`,
+        JSON.stringify({ run: { status: "passed", summary: { passed: 1, failed: 0, flaky: 0, skipped: 0 }, results: [] } }),
+        "JSON",
+        "exit 0",
+      ].join("\n")
+    );
+    chmodSync(bin, 0o755);
+    const oldTc = process.env.PDF_E2E_TOOLCHAIN_DIR;
+    process.env.PDF_E2E_TOOLCHAIN_DIR = tc;
+    try {
+      const r = await runPrdAcceptance(w.cfg, {
+        stateDir: w.stateDir,
+        gh: w.gh,
+        ledger: w.ledger,
+        callStage: async (_stage, o) => {
+          const dir = join(o.cwd, "e2e-out");
+          mkdirSync(join(dir, "tests"), { recursive: true });
+          writeFileSync(join(dir, "e2e.config.ts"), "import { defineConfig } from 'e2e'; export default defineConfig({});");
+          writeFileSync(join(dir, "tests", "new.e2e.ts"), "test('new', async () => {});");
+          return {
+            outcome: { kind: "ok", text: "VERDICT: DELIVERED", usage: { input_tokens: 1, output_tokens: 1 } },
+            modelsTried: [],
+          } as any;
+        },
+        log: () => {},
+      });
+      expect(r.ran).toBe(true);
+      expect(r.pass).toBe(true);
+      const log = readFileSync(join(w.stateDir, "laps.log"), "utf8");
+      expect(log).toContain("walk-authored e2e suite FAILED to load");
+      expect(log).toContain("CONFIG_LOAD_FAILED: defineConfig was removed in e2e 0.5");
+      expect(existsSync(join(suite, "tests", "old.e2e.ts"))).toBe(true);
+      expect(existsSync(join(suite, "tests", "new.e2e.ts"))).toBe(false);
+    } finally {
+      if (oldTc === undefined) delete process.env.PDF_E2E_TOOLCHAIN_DIR;
+      else process.env.PDF_E2E_TOOLCHAIN_DIR = oldTc;
+    }
+  });
 });
 
 describe("runVerify's e2e gate (the suite rides the lap's own machine)", () => {
-  function fakeBoxToolchain(outcome: "pass" | "fail" | "die" | "passedrc1" | "interrupted"): string {
+  function fakeBoxToolchain(outcome: "pass" | "fail" | "die" | "passedrc1" | "interrupted" | "configfail"): string {
     const dir = mkdtempSync(join(tmpdir(), "pdfboxtc-"));
     mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
     const report =
@@ -1041,6 +1130,8 @@ describe("runVerify's e2e gate (the suite rides the lap's own machine)", () => {
         "#!/bin/bash",
         ...(outcome === "die"
           ? ["exit 1"] // dies before writing any report — the stale-report hazard
+          : outcome === "configfail"
+            ? ["echo 'CONFIG_LOAD_FAILED: defineConfig was removed in e2e 0.5' >&2", "exit 2"] // config error: no report, log explains it
           : outcome === "interrupted"
             ? ["mkdir -p .e2e", `cat > .e2e/report.json <<'JSON'`, JSON.stringify({ run: { status: "interrupted", summary: { passed: 0, failed: 0, flaky: 0, skipped: 0 }, results: [] } }), "JSON", "exit 1"] // non-passed status, EMPTY failures — no actionable evidence
             : outcome === "passedrc1"
@@ -1237,6 +1328,23 @@ describe("runVerify's e2e gate (the suite rides the lap's own machine)", () => {
       expect(v.e2e).toBeUndefined();
       const log = readFileSync(join(w.stateDir, "laps.log"), "utf8");
       expect(log).toContain("e2e gate skipped (infra");
+    } finally {
+      delete process.env.PDF_E2E_BOX_TOOLCHAIN_DIR;
+    }
+  });
+
+  slowTest("a no-report run receipts the runner's own log tail, not just 'no parsable report'", async () => {
+    // the bare phrase hid CONFIG_LOAD_FAILED (the removed defineConfig
+    // import) on every prymal lap for days
+    const { w, machine, issue } = await gateWorld({ suite: true, e2eFlag: true });
+    process.env.PDF_E2E_BOX_TOOLCHAIN_DIR = fakeBoxToolchain("configfail");
+    try {
+      const v = await runVerify(w.cfg, w.gh, { stateDir: w.stateDir, issue, machine, pr: null, attempt: 1 });
+      expect(v.pass).toBe(true); // infra skip, not a gate failure
+      expect(v.e2e).toBeUndefined();
+      const log = readFileSync(join(w.stateDir, "laps.log"), "utf8");
+      expect(log).toContain("no parsable e2e report (rc 2)");
+      expect(log).toContain("CONFIG_LOAD_FAILED: defineConfig was removed in e2e 0.5");
     } finally {
       delete process.env.PDF_E2E_BOX_TOOLCHAIN_DIR;
     }
@@ -1584,6 +1692,9 @@ describe("buildAcceptancePrompt", () => {
     expect(p).toContain("VERDICT: DELIVERED");
     expect(p).toContain("Last deterministic run: suite passed: 3 passed, 0 failed");
     expect(p).not.toContain("Repo operating rules (AGENTS.md)");
+    // the extending walk is reminded of the e2e 0.23 config shape
+    expect(p).toContain("satisfies E2EConfig");
+    expect(p).toContain("never `defineConfig`");
     const pAgents = buildAcceptancePrompt(cfg, {
       prd: "# PRD\n\n- deliverable",
       url: "http://127.0.0.1:8123",
@@ -1604,8 +1715,52 @@ describe("buildAcceptancePrompt", () => {
     const p2 = buildAcceptancePrompt(cfg, { prd: "x", url: "u", suiteSummary: "s", outDir: "/o", authoring: true, inBox: true });
     expect(p2).toContain("AUTHOR one this run");
     expect(p2).toContain(boxToolchainDir());
+    // the exact e2e >= 0.5 config shape (defineConfig was removed)
+    expect(p2).toContain("satisfies E2EConfig");
+    expect(p2).toContain("CONFIG_LOAD_FAILED");
+    expect(p2).toContain(E2E_CONFIG_SHAPE);
     const p3 = buildAcceptancePrompt(cfg, { prd: "x", url: "u", suiteSummary: "s", outDir: "/o", authoring: true, inBox: false });
     expect(p3).toContain(hostToolchainDir());
+  });
+});
+
+describe("validateAuthoredSuite (walk-authored e2e configs must load before install)", () => {
+  function fakeToolchain(mode: "ok" | "configfail"): string {
+    const dir = mkdtempSync(join(tmpdir(), "pdftc-"));
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    const bin = join(dir, "node_modules", ".bin", "e2e");
+    writeFileSync(
+      bin,
+      mode === "ok"
+        ? "#!/bin/bash\necho 'tests/a.e2e.ts › a'\nexit 0\n"
+        : "#!/bin/bash\necho \"CONFIG_LOAD_FAILED: The requested module 'e2e' does not provide an export named 'defineConfig'\" >&2\nexit 2\n"
+    );
+    chmodSync(bin, 0o755);
+    return dir;
+  }
+
+  test("the script runs e2e list in every root that carries an e2e.config.ts", () => {
+    const s = authoredSuiteListScript({ roots: ["/tmp/pdf-e2e-out", "e2e-out"], toolchainDir: "/opt/pdf-e2e", port: 8200 });
+    expect(s).toContain("npx --no-install e2e list");
+    expect(s).toContain('[ -f "$d/e2e.config.ts" ] || continue');
+    expect(s).toContain("APP_URL='http://127.0.0.1:8200'");
+    expect(s).toContain("SUITE_LIST_OK");
+  });
+
+  test("a root whose config fails to load fails with the runner's own error; a good one passes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pdfsuite-"));
+    writeFileSync(join(root, "e2e.config.ts"), "export default {};");
+    expect((await validateAuthoredSuite({ lane: "host", roots: [root], toolchainDir: fakeToolchain("ok") })).ok).toBe(true);
+    const bad = await validateAuthoredSuite({ lane: "host", roots: [root], toolchainDir: fakeToolchain("configfail") });
+    expect(bad.ok).toBe(false);
+    expect(bad.detail).toContain("CONFIG_LOAD_FAILED");
+    expect(bad.detail).toContain("defineConfig");
+  });
+
+  test("a missing toolchain skips validation instead of refusing the suite", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pdfsuite-"));
+    writeFileSync(join(root, "e2e.config.ts"), "export default {};");
+    expect((await validateAuthoredSuite({ lane: "host", roots: [root], toolchainDir: join(root, "no-toolchain") })).ok).toBe(true);
   });
 });
 
@@ -1714,6 +1869,24 @@ describe("collectSuiteFromBox (authoring safety net across candidate roots)", ()
     expect(got.where).toBe("");
     expect(BOX_AUTHORING_ROOTS).toContain("/tmp/pdf-e2e-out");
     expect(BOX_AUTHORING_ROOTS).not.toContain("."); // a product's own *.e2e.ts must not be swept into the gate
+  });
+
+  test("skipSuite still installs screens.json but leaves the existing suite untouched", async () => {
+    const stateDir = tmp();
+    const suite = join(stateDir, "repos", "toy", "e2e");
+    mkdirSync(join(suite, "tests"), { recursive: true });
+    writeFileSync(join(suite, "tests", "old.e2e.ts"), "test('old', () => {});");
+    const m = stubMachine(
+      tarB64({
+        "e2e-out/screens.json": JSON.stringify([{ name: "new", path: "/new" }]),
+        "e2e-out/tests/new.e2e.ts": "test('new', () => {});",
+      })
+    );
+    const got = await collectSuiteFromBox(m, stateDir, "toy", undefined, { skipSuite: true });
+    expect(got.got).toBe(false);
+    expect(existsSync(join(suite, "tests", "old.e2e.ts"))).toBe(true);
+    expect(existsSync(join(suite, "tests", "new.e2e.ts"))).toBe(false);
+    expect(loadScreensConfig(stateDir, "toy").routes.map((r) => r.path)).toEqual(["/new"]);
   });
 
   test("a tar with no suite-shaped files copies nothing", async () => {

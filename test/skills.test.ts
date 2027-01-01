@@ -90,6 +90,17 @@ describe("collectSkillsB64 (factory skills channel)", () => {
     expect(swe).toContain("Fastify");
     expect(swe).toContain("Inherited debt");
   });
+
+  test("the shipped prd-acceptance skill teaches the e2e >= 0.5 config shape", () => {
+    // defineConfig was removed in e2e 0.5; a walk that imported it wrote a
+    // config that failed to load (CONFIG_LOAD_FAILED) and silently disabled
+    // the e2e gate on every later lap (prymal, Dec 2026)
+    const skill = readFileSync(join(skillsSourceDir(), "prd-acceptance", "SKILL.md"), "utf8");
+    expect(skill).toContain('import type { E2EConfig } from "e2e";');
+    expect(skill).toContain("satisfies E2EConfig;");
+    expect(skill).toContain("Never use `defineConfig`");
+    expect(skill).not.toContain('import { defineConfig }');
+  });
 });
 
 describe("syncHostSkills (host-side install)", () => {

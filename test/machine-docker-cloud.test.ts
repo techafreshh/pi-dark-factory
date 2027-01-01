@@ -79,7 +79,7 @@ function fakeProcess(stdout: string, rc = 0): { proc: CloudProcess; started: any
   return { proc, started };
 }
 
-function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Error; runError?: Error; stageRc?: number; snapshotError?: Error } = {}) {
+function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Error; restoreErrors?: Error[]; runError?: Error; stageRc?: number; snapshotError?: Error } = {}) {
   const calls: any = {
     getSnapshot: [] as string[],
     restores: [] as any[],
@@ -155,6 +155,8 @@ function fakeClient(opts: { runRc?: number; runOut?: string; restoreError?: Erro
     },
     async restore(input, options) {
       calls.restores.push({ input, options });
+      const next = opts.restoreErrors?.shift();
+      if (next) throw next;
       if (opts.restoreError) throw opts.restoreError;
       sandbox.displayName = input.displayName;
       return sandbox;
@@ -274,6 +276,49 @@ describe("DockerCloudLapMachine", () => {
     const broken = fakeClient({ restoreError: restore });
     const m2 = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, broken.client);
     await expect(m2.bash("true")).rejects.toBeInstanceOf(InfraUnavailableError);
+  });
+
+  test("restore idempotency keys are fresh across machines that reuse a display name", async () => {
+    // an acceptance machine is always pdf-<slug>-i0-g0: with the old
+    // deterministic key the API replayed a deleted sandbox's restore result
+    // (idempotency replay) and every later run within ~24h got notFound
+    const a = fakeClient();
+    const b = fakeClient();
+    const m1 = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, a.client);
+    const m2 = new DockerCloudLapMachine(cfgFor(), 11, () => {}, 3, undefined, b.client);
+    await m1.bash("true");
+    await m2.bash("true");
+    const k1 = a.calls.restores[0].options.idempotencyKey;
+    const k2 = b.calls.restores[0].options.idempotencyKey;
+    expect(k1).toContain("docker-cloud-restore-pdf-factory-smoke-9-i11-g3-");
+    expect(k2).toContain("docker-cloud-restore-pdf-factory-smoke-9-i11-g3-");
+    expect(k1).not.toBe(k2);
+  });
+
+  test("a notFound restore is retried with a fresh request and succeeds", async () => {
+    const notFound: any = new Error("notFound");
+    notFound.httpStatus = 404;
+    const logs: string[] = [];
+    const { client, calls } = fakeClient({ restoreErrors: [notFound] });
+    const m = new DockerCloudLapMachine(cfgFor(), 11, (l) => logs.push(l), 3, undefined, client);
+    const res = await m.bash("true");
+    expect(res.code).toBe(0);
+    expect(calls.restores.length).toBe(2);
+    expect(calls.restores[0].options.idempotencyKey).not.toBe(calls.restores[1].options.idempotencyKey);
+    expect(logs.join("\n")).toContain("retry 1/2");
+  });
+
+  test("a stale sandbox with the same display name is found by listing and deleted before restore", async () => {
+    // the SDK addresses sandboxes by resource name (sandboxes/sbx_…), so the
+    // old getSandbox(displayName) lookup could never find a stale one
+    const { client, calls, sandbox } = fakeClient();
+    sandbox.displayName = "pdf-factory-smoke-9-i11-g3";
+    const logs: string[] = [];
+    const m = new DockerCloudLapMachine(cfgFor(), 11, (l) => logs.push(l), 3, undefined, client);
+    await m.bash("true");
+    expect(calls.deletes.length).toBe(1);
+    expect(logs.join("\n")).toContain("already exists — removing the stale one");
+    expect(calls.restores.length).toBe(1);
   });
 
   test("bash maps the framed exec output onto ShRes", async () => {

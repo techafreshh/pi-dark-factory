@@ -38,7 +38,7 @@ import { fileFactoryIssues, WONTFIX_LABEL } from "../fileissues";
 import { ensureSource, sourceDir } from "../gitws";
 import { formatAgentsDocForPrompt, readAgentsDocFrom } from "../agents-doc";
 import type { GhApi } from "../gh";
-import { buildMachineEnvFile, bootstrapScriptFor, escapeSh, type LapMachineLike, type MachineStageResult } from "../machine";
+import { buildMachineEnvFile, bootstrapScriptFor, escapeSh, repoDirFor, type LapMachineLike, type MachineStageResult } from "../machine";
 import { readDeclaredRepoSecrets, renderSecretExports } from "../secrets";
 import { resolveModels } from "../config";
 import { PRD_GAP_LABEL } from "../security";
@@ -82,6 +82,24 @@ Rules:
 - Change nothing in the repo clone, and never fix code. You are a judge and a test author, not a builder.`;
 
 export const ACCEPTANCE_DAILY_CAP = 2;
+
+/** The one e2e.config.ts shape the installed e2e (0.23.x) accepts. The old
+ *  `defineConfig` helper was removed in e2e 0.5: importing it makes the config
+ *  fail to load (CONFIG_LOAD_FAILED) and the run writes no report, which
+ *  silently disabled the e2e gate on every later lap. */
+export const E2E_CONFIG_SHAPE = [
+  'import type { E2EConfig } from "e2e";',
+  'import { web } from "@e2e-dev/web";',
+  "",
+  "export default {",
+  "  targets: [",
+  "    {",
+  "      engine: web(),",
+  '      app: { url: process.env.APP_URL ?? "http://127.0.0.1:3000" },',
+  "    },",
+  "  ],",
+  "} satisfies E2EConfig;",
+].join("\n");
 
 /** Lenient verdict parser — the review verdict's discipline: structure is
  *  parsed from the model's final text, and when neither a VERDICT line nor
@@ -393,11 +411,12 @@ export async function collectFromHostDir(
   outDir: string,
   stateDir: string,
   slug: string,
-  approve?: ScreensApprove
+  approve?: ScreensApprove,
+  opts: { skipSuite?: boolean } = {}
 ): Promise<boolean> {
   try {
     const screens = await installScreens(join(outDir, "screens.json"), stateDir, slug, approve);
-    const suite = collectWalk(outDir, e2eSuiteDir(stateDir, slug));
+    const suite = opts.skipSuite ? false : collectWalk(outDir, e2eSuiteDir(stateDir, slug));
     return suite || screens;
   } catch {
     return false;
@@ -412,7 +431,8 @@ export async function collectSuiteFromBox(
   machine: LapMachineLike,
   stateDir: string,
   slug: string,
-  approve?: ScreensApprove
+  approve?: ScreensApprove,
+  opts: { skipSuite?: boolean } = {}
 ): Promise<{ got: boolean; where: string }> {
   const roots = BOX_AUTHORING_ROOTS.join(" ");
   const res = await machine.bash(
@@ -439,11 +459,92 @@ export async function collectSuiteFromBox(
     // tar members arrive root-prefixed (`tmp/pdf-e2e-out/tests/home.e2e.ts`,
     // `e2e-out/...`) or repo-relative — suiteRelPath strips the known roots
     // and keeps `tests/` intact
-    const got = collectWalk(tmp, dest);
+    const got = opts.skipSuite ? false : collectWalk(tmp, dest);
     return { got, where: got ? BOX_AUTHORING_ROOTS.join(", ") : "" };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+/** The shell that checks a walk-authored suite loads: `e2e list` evaluates
+ *  e2e.config.ts and collects tests without starting a browser or the product.
+ *  A config that fails to load (the removed `defineConfig` import, e2e 0.5+)
+ *  makes every later run write no report, which the verify gate can only skip
+ *  as infra — so a broken authored suite is refused at install time instead of
+ *  silently disabling the gate. Exits non-zero with the runner's own error
+ *  framed when a root's config breaks. */
+export function authoredSuiteListScript(opts: { roots: string[]; toolchainDir: string; port?: number }): string {
+  const nm = join(opts.toolchainDir, "node_modules");
+  const port = opts.port ?? 0;
+  return [
+    `if [ ! -d ${escapeSh(nm)} ]; then echo SUITE_LIST_SKIPPED_NO_TOOLCHAIN; exit 0; fi`,
+    `for d in ${opts.roots.map((r) => escapeSh(r)).join(" ")}; do`,
+    `  [ -f "$d/e2e.config.ts" ] || continue`,
+    `  ( cd "$d" || exit 91`,
+    `    ln -sfn ${escapeSh(nm)} node_modules`,
+    `    APP_URL=${escapeSh(`http://127.0.0.1:${port}`)} CI=1 npx --no-install e2e list > .pdf-suite-list.log 2>&1`,
+    `    rc=$?`,
+    `    if [ $rc -ne 0 ]; then`,
+    `      echo "SUITE_LIST_FAILED=$d:$rc"`,
+    `      echo SUITE_LIST_LOG_BEGIN`,
+    `      tail -c 1600 .pdf-suite-list.log 2>/dev/null`,
+    `      echo`,
+    `      echo SUITE_LIST_LOG_END`,
+    `      rm -f .pdf-suite-list.log`,
+    `      exit 1`,
+    `    fi`,
+    `    rm -f .pdf-suite-list.log`,
+    `  ) || exit 1`,
+    `done`,
+    `echo SUITE_LIST_OK`,
+  ].join("\n");
+}
+
+/** Validate every authored root's e2e config before its files are installed
+ *  into factory state. Returns ok:false with the redacted runner detail when
+ *  a root's config fails to load. */
+export async function validateAuthoredSuite(opts: {
+  lane: "host" | "box";
+  machineBash?: (script: string, opts?: { timeoutMs?: number }) => Promise<ShRes>;
+  roots: string[];
+  toolchainDir?: string;
+  port?: number;
+  setupEnv?: Record<string, string>;
+}): Promise<{ ok: boolean; detail?: string }> {
+  const script = authoredSuiteListScript({
+    roots: opts.roots,
+    toolchainDir: opts.toolchainDir ?? (opts.lane === "box" ? boxToolchainDir() : hostToolchainDir()),
+    port: opts.port,
+  });
+  let res: ShRes;
+  try {
+    if (opts.lane === "box") {
+      if (!opts.machineBash) return { ok: false, detail: "no machine transport for suite validation" };
+      res = await opts.machineBash(script, { timeoutMs: 90_000 });
+    } else {
+      res = await sh(["bash", "-c", script], {
+        env: agentEnv([], process.env, { always: false }),
+        inheritEnv: false,
+        timeoutMs: 90_000,
+        killGroup: true,
+      });
+    }
+  } catch (e) {
+    return { ok: false, detail: `suite validation transport error: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
+  }
+  if (res.stdout.includes("SUITE_LIST_OK") || res.stdout.includes("SUITE_LIST_SKIPPED_NO_TOOLCHAIN")) return { ok: true };
+  let detail = "";
+  const begin = res.stdout.indexOf("SUITE_LIST_LOG_BEGIN\n");
+  if (begin >= 0) {
+    const after = res.stdout.slice(begin + "SUITE_LIST_LOG_BEGIN\n".length);
+    const end = after.indexOf("\nSUITE_LIST_LOG_END");
+    detail = (end >= 0 ? after.slice(0, end) : after).trim();
+  }
+  const failed = /SUITE_LIST_FAILED=([^\n]+)/.exec(res.stdout)?.[1];
+  if (detail) detail = failed ? `${failed}: ${detail}` : detail;
+  else detail = res.stderr.trim() || (failed ? `exit ${failed}` : `exit ${res.code}`);
+  const clean = redactTourSecrets(detail, opts.setupEnv).replace(/\s+/g, " ").trim();
+  return { ok: false, detail: clean.length > 700 ? `…${clean.slice(-700)}` : clean };
 }
 
 /** Boot + bootstrap an acceptance machine at origin/main (the scenario-test
@@ -1111,10 +1212,6 @@ export interface AcceptanceResult {
   suite?: SuiteRunResult | null;
 }
 
-function repoDirOf(cfg: RepoConfig): string {
-  return ((cfg.env as any)[cfg.env.mode as string]?.repo_dir as string) ?? "";
-}
-
 export function buildAcceptancePrompt(
   cfg: RepoConfig,
   o: {
@@ -1156,8 +1253,12 @@ export function buildAcceptancePrompt(
     `## Stored e2e suite`,
     "",
     o.authoring
-      ? `No suite exists yet. AUTHOR one this run: write e2e tests (the \`e2e\` framework; a toolchain is installed — create \`package.json\` with {"type":"module"}, symlink the toolchain's node_modules with \`ln -sfn ${o.inBox ? boxToolchainDir() : hostToolchainDir()}/node_modules node_modules\`, add an \`e2e.config.ts\` whose target app.url reads process.env.APP_URL) into: ${o.outDir}. LAYOUT IS LOAD-BEARING: the framework's default test glob is \`tests/**/*.e2e.ts\` — put test files under a \`tests/\` subdirectory of the suite dir (files at the suite root collect nothing and the run errors NO_TESTS); \`e2e.config.ts\` sits at the suite root.`
-      : `Last deterministic run: ${o.suiteSummary}. Extend or correct it in ${o.outDir} if it is stale against today's PRD — never delete tests to make a run pass. Keep the layout: tests under \`tests/\`, config at the suite root.`,
+      ? `No suite exists yet. AUTHOR one this run: write e2e tests (the \`e2e\` framework; a toolchain is installed — create \`package.json\` with {"type":"module"}, symlink the toolchain's node_modules with \`ln -sfn ${o.inBox ? boxToolchainDir() : hostToolchainDir()}/node_modules node_modules\`, add an \`e2e.config.ts\` whose target app.url reads process.env.APP_URL) into: ${o.outDir}. The config MUST default-export the object with \`satisfies E2EConfig\` (never \`defineConfig\` — removed in e2e 0.5; importing it fails config load with CONFIG_LOAD_FAILED and the run writes no report):
+\`\`\`ts
+${E2E_CONFIG_SHAPE}
+\`\`\`
+LAYOUT IS LOAD-BEARING: the framework's default test glob is \`tests/**/*.e2e.ts\` — put test files under a \`tests/\` subdirectory of the suite dir (files at the suite root collect nothing and the run errors NO_TESTS); \`e2e.config.ts\` sits at the suite root.`
+      : `Last deterministic run: ${o.suiteSummary}. Extend or correct it in ${o.outDir} if it is stale against today's PRD — never delete tests to make a run pass. Keep the layout: tests under \`tests/\`, config at the suite root, default-exported with \`satisfies E2EConfig\` (never \`defineConfig\` — removed in e2e 0.5 and the run then writes no report).`,
     "",
     `## Success tour routes`,
     "",
@@ -1333,10 +1434,29 @@ async function acceptanceWindow(
     receipt(stateDir, msg, slug);
     return false;
   };
+  // A walk-authored suite whose config does not load would silently disable
+  // the e2e gate on every later lap (the runner writes no report). Validate
+  // it against the real e2e CLI first; a broken suite is not installed, the
+  // existing suite (if any) stays in place, and the receipt names the cause.
+  const suiteCheck = await validateAuthoredSuite({
+    lane: args.machine ? "box" : "host",
+    machineBash: args.machine ? (script, o) => args.machine!.bash(script, o) : undefined,
+    roots: args.machine ? BOX_AUTHORING_ROOTS : [outDir],
+    toolchainDir: args.machine ? boxToolchainDir() : hostToolchainDir(),
+    port: args.port,
+    setupEnv: setupSecrets,
+  });
+  if (!suiteCheck.ok) {
+    const msg =
+      `acceptance: walk-authored e2e suite FAILED to load — keeping the existing suite` +
+      `${suiteCheck.detail ? `: ${suiteCheck.detail}` : ""}`;
+    deps.log(msg);
+    receipt(stateDir, msg, slug);
+  }
   if (args.machine) {
-    const got = await collectSuiteFromBox(args.machine, stateDir, slug, approveScreens);
+    const got = await collectSuiteFromBox(args.machine, stateDir, slug, approveScreens, { skipSuite: !suiteCheck.ok });
     if (got.got) deps.log("acceptance: authored suite files collected from the box into factory state");
-  } else if (await collectFromHostDir(outDir, stateDir, slug, approveScreens)) {
+  } else if (await collectFromHostDir(outDir, stateDir, slug, approveScreens, { skipSuite: !suiteCheck.ok })) {
     deps.log("acceptance: authored suite files stored in factory state");
   }
   // an authoring walk that produced no suite is SILENT only once — the gate
@@ -1408,7 +1528,7 @@ export async function runPrdAcceptance(cfg: RepoConfig, deps: AcceptanceDeps, op
         if (e2eSuiteExists(stateDir, slug)) await shipSuiteInBox(machine, e2eSuiteDir(stateDir, slug), BOX_SUITE_DIR);
         const target = {
           bash: (script: string, t?: number) => machine!.bash(script, { timeoutMs: t }),
-          repoDir: repoDirOf(cfg),
+          repoDir: repoDirFor(cfg),
         };
         const result = await runScenarioInMachine({ ...spec, probes: [] }, target, {
           readinessSeconds: cfg.timeouts.readiness_seconds,

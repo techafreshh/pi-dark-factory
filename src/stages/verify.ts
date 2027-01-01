@@ -601,12 +601,16 @@ export async function runVerify(
     if (!e2e.pass && productFailure) {
       failures.push({ gate: "e2e", detail: e2e.summary, repair: repairForE2e(e2e.report) });
     } else if (!e2e.pass) {
+      const result = e2eHolder.result;
       e2e = undefined;
-      const why = !e2eHolder.result.report
-        ? "the suite produced no parsable report"
-        : e2eHolder.result.report.status === "passed"
-          ? "the suite passed but the runner exited nonzero"
-          : `the run ended without test failures (status ${e2eHolder.result.report.status})`;
+      // Carry the runner's own diagnosis (exit code + log tail) into the
+      // receipt: the bare phrase hid a CONFIG_LOAD_FAILED (the removed
+      // defineConfig import, e2e 0.5+) on every prymal lap for days.
+      const why = !result.report
+        ? result.summary
+        : result.report.status === "passed"
+          ? `the suite passed but the runner exited nonzero (${result.summary})`
+          : `the run ended without test failures (status ${result.report.status})${result.logTail ? ` — runner log: ${result.logTail.slice(0, 300)}` : ""}`;
       receipt(opts.stateDir, `e2e gate skipped (infra): ${why} — the next lap retries`, cfg.slug);
     }
   }
